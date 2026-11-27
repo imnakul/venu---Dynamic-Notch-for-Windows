@@ -281,17 +281,38 @@ fn override_or(value: u32, base: f32, floor: f32) -> f32 {
     }
 }
 
+/// Height of what a pod draws: one line or an icon.
+const POD_CONTENT_H: f32 = 18.0;
+
+/// Height of what a slide draws on the resting pill, in pixels, so padding
+/// can be kept above and below it. Zero for a picture, which fills the pill.
+pub(crate) fn pill_content_height(cfg: &AppConfig, slide: SlideKind) -> f32 {
+    match slide {
+        SlideKind::Wallpaper => 0.0,
+        // A small label over a large value.
+        SlideKind::Stats => 28.0,
+        // Moving text has its own font size.
+        SlideKind::Marquee => (cfg.marquee.pill_font(theme::SIZE_PILL) * 1.35).ceil(),
+        // One line of pill text.
+        _ => 18.0,
+    }
+}
+
 /// Collapsed size a single slide wants, in pixels.
 ///
 /// The moving-text slide can ask for its own: a scrolling line needs width to
 /// be readable in a way a clock does not. Because this is blended across the
 /// carousel, scrolling between slides while the notch is open resizes it
-/// smoothly rather than snapping when it finally closes.
+/// smoothly rather than snapping when it finally closes. The height is never
+/// less than the slide's content plus the pill padding.
 fn slide_collapsed_size(cfg: &AppConfig, slide: SlideKind) -> (f32, f32) {
     let base_w = cfg.notch.collapsed_width as f32;
     let base_h = cfg.notch.collapsed_height as f32;
+    let padded = cfg
+        .notch
+        .padded_pill_height(pill_content_height(cfg, slide));
 
-    match slide {
+    let (w, h) = match slide {
         SlideKind::Marquee => (
             override_or(cfg.marquee.collapsed_width, base_w, 40.0),
             override_or(cfg.marquee.collapsed_height, base_h, 16.0),
@@ -302,7 +323,8 @@ fn slide_collapsed_size(cfg: &AppConfig, slide: SlideKind) -> (f32, f32) {
         // Room for the wave, the title and three music controls.
         SlideKind::Media => (base_w.max(300.0), base_h),
         _ => (base_w, base_h),
-    }
+    };
+    (w, h.max(padded))
 }
 
 /// Expanded size a single slide wants, in pixels.
@@ -718,6 +740,14 @@ impl NotchWindow {
         // the panel never opens narrower than the pill it grows out of.
         let (split_l, split_r) = self.state.split_widths();
         let shut_w = shut_w + split_l + split_r;
+        // A side segment shares the pill's height, so its content gets the
+        // same padding, growing in as the segment does.
+        let shut_h = self.state.split.iter().fold(shut_h, |h, slot| {
+            slot.shown.map_or(h, |kind| {
+                let want = cfg.notch.padded_pill_height(pill_content_height(cfg, kind));
+                h.max(lerp(h, want, slot.amount()))
+            })
+        });
         let open_w = open_w.max(shut_w);
 
         let tp = self.state.toast_progress.value.clamp(0.0, 1.0);
@@ -848,7 +878,9 @@ impl NotchWindow {
             );
             // A pod is the pill's satellite: same height and corners as the
             // resting pill, its own smaller shoulders.
-            let pill_h = cfg.notch.collapsed_height as f32;
+            // Pods hold one line or an icon, padded like the pill.
+            let pill_h = (cfg.notch.collapsed_height as f32)
+                .max(cfg.notch.padded_pill_height(POD_CONTENT_H));
             let radius = cfg.notch.shape.radius_at(pill_h, 0.0);
             let floating = shape.flare <= 0.5;
             scene.pods[i] = Some(PodDraw {
@@ -2541,5 +2573,31 @@ impl Drop for NotchWindow {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_padding_grows_only_slides_that_need_it() {
+        let mut cfg = AppConfig::default();
+        cfg.notch.collapsed_height = 34;
+        // Default padding: a single line fits in 34, Stats grows to 28 + 12.
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 34.0);
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Stats).1, 40.0);
+        // A picture fills the pill, so padding never grows it.
+        cfg.notch.pill_padding = 16;
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Wallpaper).1, 34.0);
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
+        // No padding and a tall pill: the height setting wins.
+        cfg.notch.pill_padding = 0;
+        cfg.notch.collapsed_height = 60;
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Stats).1, 60.0);
+        // An out-of-range value from a hand-edited file is capped.
+        cfg.notch.pill_padding = 500;
+        cfg.notch.collapsed_height = 18;
+        assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
     }
 }

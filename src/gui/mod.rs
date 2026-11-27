@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use crate::config::{
     AppConfig, BorderEffect, BorderEffectConfig, CornerStyle, EffectScope, FlashAnim,
-    FlashBackground, FlashContent, FlashLayout, NotchAlign, NotchTheme, ShapeConfig, ShapePreset,
-    SlideKind, StatusItem,
+    FlashBackground, FlashContent, FlashLayout, NotchAlign, NotchConfig, NotchTheme, ShapeConfig,
+    ShapePreset, SlideKind, StatusItem,
 };
 
 mod color_picker;
@@ -332,7 +332,7 @@ const PAGES: &[Page] = &[
             },
             Tab {
                 title: "Size",
-                keywords: "width height collapsed expanded pill panel dimensions",
+                keywords: "width height padding spacing collapsed expanded pill panel dimensions",
                 draw: SettingsApp::tab_notch_size,
             },
             Tab {
@@ -3581,7 +3581,9 @@ impl SettingsApp {
         Self::section_title(ui, "SIZE");
 
         let n = &mut cfg.notch;
-        Self::row_stacked(ui, "Collapsed", Some("The resting pill."), |ui| {
+        let collapsed = "The resting pill. Padding is the room above and below what it \
+                         shows; the pill grows taller if it needs to.";
+        Self::row_stacked(ui, "Collapsed", Some(collapsed), |ui| {
             *changed |= Self::slider_line(
                 ui,
                 "Width",
@@ -3591,6 +3593,12 @@ impl SettingsApp {
                 ui,
                 "Height",
                 egui::Slider::new(&mut n.collapsed_height, 18..=120).suffix(" px"),
+            );
+            *changed |= Self::slider_line(
+                ui,
+                "Padding",
+                egui::Slider::new(&mut n.pill_padding, 0..=NotchConfig::MAX_PILL_PADDING)
+                    .suffix(" px"),
             );
         });
 

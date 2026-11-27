@@ -79,6 +79,10 @@ pub enum NotchAlign {
     Right,
 }
 
+fn default_pill_padding() -> u32 {
+    NotchConfig::DEFAULT_PILL_PADDING
+}
+
 fn default_theme() -> NotchTheme {
     NotchTheme::Dark
 }
@@ -1442,6 +1446,11 @@ pub struct NotchConfig {
     pub offset_y: i32,
     pub collapsed_width: u32,
     pub collapsed_height: u32,
+    /// Room above and below the pill's content, in pixels. The pill grows
+    /// taller than `collapsed_height` when its content plus this padding
+    /// needs it.
+    #[serde(default = "default_pill_padding")]
+    pub pill_padding: u32,
     pub expanded_width: u32,
     pub expanded_height: u32,
     pub slides: Vec<SlideKind>,
@@ -1525,6 +1534,7 @@ impl Default for NotchConfig {
             offset_y: 0,
             collapsed_width: 188,
             collapsed_height: 34,
+            pill_padding: default_pill_padding(),
             expanded_width: 760,
             expanded_height: 208,
             slides: SlideKind::default_deck(),
@@ -1560,6 +1570,19 @@ impl Default for NotchConfig {
 impl NotchConfig {
     /// Bump with each page that should appear once for existing users.
     pub const DECK_REVISION: u32 = 1;
+
+    /// Default and largest room above and below the pill's content.
+    pub const DEFAULT_PILL_PADDING: u32 = 6;
+    pub const MAX_PILL_PADDING: u32 = 16;
+
+    /// The shortest the resting pill can be for content `content` px tall:
+    /// the content plus the padding above and below it.
+    pub fn padded_pill_height(&self, content: f32) -> f32 {
+        if content <= 0.0 {
+            return 0.0;
+        }
+        content + 2.0 * self.pill_padding.min(Self::MAX_PILL_PADDING) as f32
+    }
 
     /// Add pages introduced since this config was last saved. Returns whether
     /// anything changed.
@@ -2198,13 +2221,14 @@ mod tests {
         // would have written it, and read it back.
         let mut value = serde_json::to_value(AppConfig::default()).unwrap();
         let notch = value["notch"].as_object_mut().unwrap();
-        for key in ["shape", "split", "pods"] {
+        for key in ["shape", "split", "pods", "pill_padding"] {
             assert!(notch.remove(key).is_some(), "{key} is serialised");
         }
         let old: AppConfig = serde_json::from_value(value).unwrap();
         assert_eq!(old.notch.shape, ShapeConfig::default());
         assert_eq!(old.notch.split, SplitConfig::default());
         assert_eq!(old.notch.pods, PodsConfig::default());
+        assert_eq!(old.notch.pill_padding, NotchConfig::DEFAULT_PILL_PADDING);
         assert!(
             !old.notch.split.enabled && !old.notch.pods.enabled,
             "both are opt-in"

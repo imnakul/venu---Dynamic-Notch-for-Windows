@@ -86,7 +86,10 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
     }
 
     // -- the pill, with whatever the layout puts beside and around it -------
-    let h = (cfg.notch.collapsed_height as f32).clamp(24.0, 52.0);
+    // At least one line of pill text plus the padding, as on the notch.
+    let h = (cfg.notch.collapsed_height as f32)
+        .max(cfg.notch.padded_pill_height(18.0))
+        .clamp(24.0, 52.0);
     let center_w = (cfg.notch.collapsed_width as f32).clamp(110.0, 240.0);
     let (left_kind, right_kind) = if content == Content::Layout {
         let [l, r] = layout::split_targets(&cfg.notch.split, None);

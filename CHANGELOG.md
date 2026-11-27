@@ -10,6 +10,10 @@ What's new in each version of Venu, written for the people who use it.
   corners, no marks) and **Slanted** (sides that lean in toward the bottom).
   A new **Corners** row lets you put round, cut or slanted corners on any
   style. They work attached to the top edge or floating.
+- **Padding for the resting pill.** Settings › Notch › Size › Collapsed has a
+  new Padding slider for the room above and below what the pill shows. The
+  pill grows taller when its content needs it, so the Stats pill no longer
+  touches its edges.
 
 ### Improved
 - When the notch floats, the notification glow now runs all the way round it,
