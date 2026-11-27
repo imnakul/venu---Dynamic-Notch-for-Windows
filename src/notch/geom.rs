@@ -33,6 +33,19 @@ const CORNER_REACH: f32 = 1.5;
 /// what makes the corner continuous with its edges.
 const CORNER_PULL: f32 = 0.82;
 
+/// Squircle corners start further along each edge and pull harder toward
+/// the corner, so the curve eases in over a longer run: a superellipse look.
+const SQUIRCLE_REACH: f32 = 2.4;
+const SQUIRCLE_PULL: f32 = 0.92;
+
+/// The tab under the pill: its flat bottom's width, in pixels.
+const TAB_WIDTH: f32 = 26.0;
+/// How far the tab hangs below the resting pill, in pixels.
+const TAB_DEPTH: f32 = 5.0;
+
+/// How far a HUD bracket runs past the end of its corner, in pixels.
+const BRACKET_ARM: f32 = 12.0;
+
 /// Samples per corner when the outline is flattened for the glow effects.
 const CORNER_SAMPLES: usize = 14;
 
@@ -53,10 +66,10 @@ enum Segment {
 /// Absent corners are zero-length lines, which Direct2D draws as nothing.
 struct Rim {
     start: Point,
-    segments: [Segment; 7],
+    segments: [Segment; 11],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NotchShape {
     pub left: f32,
     pub top: f32,
@@ -73,9 +86,32 @@ pub struct NotchShape {
     /// How far each side wall leans in from top to bottom, in pixels. Zero
     /// for straight walls.
     pub slant: f32,
+    /// Corners are longer, more gradual curves (a squircle). Ignored when cut.
+    pub squircle: bool,
+    /// Depth of a small tab under the middle of the bottom edge, in pixels.
+    /// Zero for none.
+    pub tab: f32,
 }
 
 impl NotchShape {
+    /// Apply the corner style, slant and tab from Appearance > Shape. `t` is
+    /// how far the notch is open: the tab belongs to the resting pill and
+    /// tucks away as it opens. Call once the slab's size is set, since the
+    /// slant follows its height.
+    pub fn styled(self, look: &crate::config::ShapeConfig, t: f32) -> NotchShape {
+        NotchShape {
+            cut: look.cut(),
+            squircle: look.corners == crate::config::CornerStyle::Squircle,
+            slant: look.slant_for(self.height()),
+            tab: if look.tab {
+                TAB_DEPTH * (1.0 - t.clamp(0.0, 1.0))
+            } else {
+                0.0
+            },
+            ..self
+        }
+    }
+
     pub fn width(&self) -> f32 {
         (self.right - self.left).max(0.0)
     }
@@ -126,8 +162,19 @@ impl NotchShape {
     fn reach(&self, radius: f32) -> f32 {
         if self.cut {
             radius.max(0.0)
+        } else if self.squircle {
+            radius.max(0.0) * SQUIRCLE_REACH
         } else {
             radius.max(0.0) * CORNER_REACH
+        }
+    }
+
+    /// How hard a curved corner's control points pull toward its apex.
+    fn pull(&self) -> f32 {
+        if self.squircle {
+            SQUIRCLE_PULL
+        } else {
+            CORNER_PULL
         }
     }
 
@@ -136,7 +183,7 @@ impl NotchShape {
         if self.cut {
             Segment::Line(to)
         } else {
-            corner(from, apex, to)
+            corner(from, apex, to, self.pull())
         }
     }
 
@@ -149,7 +196,7 @@ impl NotchShape {
     /// pixel of hover slop. Cut corners and slanted walls test against the
     /// flattened rim itself.
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        if self.cut || self.slant > MIN_RADIUS {
+        if self.cut || self.squircle || self.slant > MIN_RADIUS || self.tab > MIN_RADIUS {
             return self.rim_contains(x, y);
         }
         if x < self.left || x > self.right || y < self.top || y > self.bottom {
@@ -187,7 +234,11 @@ impl NotchShape {
     /// Even-odd point-in-polygon test against the rim, closed along the top.
     fn rim_contains(&self, x: f32, y: f32) -> bool {
         let reach = self.flare.max(0.0);
-        if x < self.left - reach || x > self.right + reach || y < self.top || y > self.bottom {
+        if x < self.left - reach
+            || x > self.right + reach
+            || y < self.top
+            || y > self.bottom + self.tab.max(0.0)
+        {
             return false;
         }
         let points = self.rim_points();
@@ -247,8 +298,8 @@ impl NotchShape {
         let (start, top_left, top_right) = if fused {
             (
                 (l - flare, t),
-                corner((l - flare, t), tl, left_top),
-                corner(right_top, tr, (r + flare, t)),
+                corner((l - flare, t), tl, left_top, CORNER_PULL),
+                corner(right_top, tr, (r + flare, t), CORNER_PULL),
             )
         } else {
             (
@@ -260,18 +311,42 @@ impl NotchShape {
 
         let left_bottom = along(bl, down_left, -by);
         let right_bottom = along(br, up_right, by);
+        let tab = self.tab_segments(bl.0 + bx, br.0 - bx, b);
         Rim {
             start,
             segments: [
                 top_left,
                 Segment::Line(left_bottom),
                 self.convex(left_bottom, bl, (bl.0 + bx, b)),
+                tab[0],
+                tab[1],
+                tab[2],
+                tab[3],
                 Segment::Line((br.0 - bx, b)),
                 self.convex((br.0 - bx, b), br, right_bottom),
                 Segment::Line(right_top),
                 top_right,
             ],
         }
+    }
+
+    /// The tab under the bottom edge, which runs from `from` to `to` at `y`:
+    /// a line to where it starts, an S-bend down, its flat bottom and an
+    /// S-bend back up. Zero-length lines when there is no tab or no room.
+    fn tab_segments(&self, from: f32, to: f32, y: f32) -> [Segment; 4] {
+        let d = self.tab.max(0.0);
+        let span = TAB_WIDTH + 4.0 * d;
+        if d <= MIN_RADIUS || to - from < span {
+            return [Segment::Line((from, y)); 4];
+        }
+        let a = (from + to - span) * 0.5;
+        let e = a + span;
+        [
+            Segment::Line((a, y)),
+            Segment::Cubic((a + d, y), (a + d, y + d), (a + 2.0 * d, y + d)),
+            Segment::Line((e - 2.0 * d, y + d)),
+            Segment::Cubic((e - d, y + d), (e - d, y), (e, y)),
+        ]
     }
 
     /// Build the filled silhouette.
@@ -358,6 +433,35 @@ impl NotchShape {
         points
     }
 
+    /// The four areas the outline is drawn in when it is only brackets round
+    /// the corners, as `(left, top, right, bottom)`: top-left, top-right,
+    /// bottom-left, bottom-right. Each covers its corner plus a short arm
+    /// along both edges, and never reaches the middle of an edge.
+    pub fn bracket_boxes(&self) -> [(f32, f32, f32, f32); 4] {
+        let (l, t, r, b) = (self.left, self.top, self.right, self.bottom);
+        let s = self.slant.clamp(0.0, self.width() * 0.25);
+        let flare = self.flare.max(0.0);
+        let reach = |radius: f32| self.reach(radius) + BRACKET_ARM;
+        let max_x = (self.width() * 0.5 - 4.0).max(0.0);
+        let max_y = (self.height() * 0.5 - 2.0).max(0.0);
+        let (top_x, top_y) = (
+            reach(self.radius_top).min(max_x),
+            reach(self.radius_top).min(max_y),
+        );
+        let (bot_x, bot_y) = (
+            (reach(self.radius_bottom) + s).min(max_x),
+            reach(self.radius_bottom).min(max_y),
+        );
+        // A little slack round the outside so the stroke's width is kept.
+        let e = 2.0;
+        [
+            (l - flare - e, t - e, l + top_x, t + top_y),
+            (r - top_x, t - e, r + flare + e, t + top_y),
+            (l - e, b - bot_y, l + bot_x, b + e),
+            (r - bot_x, b - bot_y, r + e, b + e),
+        ]
+    }
+
     /// The path the notification glow walks. Fused, that is the rim: the top
     /// is the screen's edge and never lights. Floating, the rim carries on
     /// back across the top to where it started, so the glow runs all the way
@@ -381,7 +485,7 @@ impl NotchShape {
 
 /// A smoothed corner from `from` (the previous segment's end) round `apex` to
 /// `to`. Collapses to a line when there is no room for a curve.
-fn corner(from: Point, apex: Point, to: Point) -> Segment {
+fn corner(from: Point, apex: Point, to: Point, pull_by: f32) -> Segment {
     let reach_in = (apex.0 - from.0).abs() + (apex.1 - from.1).abs();
     let reach_out = (apex.0 - to.0).abs() + (apex.1 - to.1).abs();
     if reach_in <= MIN_RADIUS || reach_out <= MIN_RADIUS {
@@ -389,8 +493,8 @@ fn corner(from: Point, apex: Point, to: Point) -> Segment {
     }
     let pull = |p: Point| {
         (
-            p.0 + (apex.0 - p.0) * CORNER_PULL,
-            p.1 + (apex.1 - p.1) * CORNER_PULL,
+            p.0 + (apex.0 - p.0) * pull_by,
+            p.1 + (apex.1 - p.1) * pull_by,
         )
     };
     Segment::Cubic(pull(from), pull(to), to)
@@ -425,12 +529,13 @@ pub fn slide_body(panel: NotchShape) -> D2D_RECT_F {
 }
 
 /// Previous / play-pause / next on the closed pill's right end, when it is
-/// showing Now Playing: centres and radius, left to right.
-pub fn pill_media_buttons(shape: NotchShape) -> [(f32, f32, f32); 3] {
+/// showing Now Playing: centres and radius, left to right. `pad` is the
+/// pill's horizontal padding.
+pub fn pill_media_buttons(shape: NotchShape, pad: f32) -> [(f32, f32, f32); 3] {
     let cy = (shape.top + shape.bottom) * 0.5;
     let r = 8.0;
     let step = 22.0;
-    let last = shape.right - super::theme::PILL_GUTTER - r;
+    let last = shape.right - pad - r;
     [
         (last - step * 2.0, cy, r),
         (last - step, cy, r),
@@ -632,8 +737,7 @@ mod tests {
             radius_top: 0.0,
             radius_bottom,
             flare,
-            cut: false,
-            slant: 0.0,
+            ..Default::default()
         }
     }
 
@@ -682,7 +786,9 @@ mod tests {
         // should sit where a circle of the same radius puts it: r(1 - 1/sqrt 2).
         let r = 20.0;
         let reach = r * CORNER_REACH;
-        let Segment::Cubic(c1, c2, to) = corner((0.0, reach), (0.0, 0.0), (reach, 0.0)) else {
+        let Segment::Cubic(c1, c2, to) =
+            corner((0.0, reach), (0.0, 0.0), (reach, 0.0), CORNER_PULL)
+        else {
             panic!("expected a curve");
         };
         let mid = cubic_at((0.0, reach), c1, c2, to, 0.5);
@@ -864,5 +970,73 @@ mod notification_layout_tests {
             notification_item_rect(body, 2).top,
             notification_item_rect(body, 2).bottom
         );
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// A floating slab, 200 x 60 at (100, 0), with all four corners `radius`.
+    fn floating(radius: f32, cut: bool, slant: f32) -> NotchShape {
+        NotchShape {
+            left: 100.0,
+            right: 300.0,
+            bottom: 60.0,
+            radius_top: radius,
+            radius_bottom: radius,
+            cut,
+            slant,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn squircle_corners_reach_further_than_round_ones() {
+        let round = floating(10.0, false, 0.0);
+        let squircle = NotchShape {
+            squircle: true,
+            ..round
+        };
+        assert!(squircle.reach(10.0) > round.reach(10.0));
+        // Both still stay inside the slab.
+        for (x, y) in squircle.rim_points() {
+            assert!((100.0..=300.0).contains(&x) && (0.0..=60.0).contains(&y));
+        }
+    }
+
+    #[test]
+    fn tab_hangs_below_the_middle_and_is_hoverable() {
+        let shape = NotchShape {
+            tab: 5.0,
+            ..floating(10.0, false, 0.0)
+        };
+        let points = shape.rim_points();
+        let lowest = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        assert!((lowest - 65.0).abs() < 1e-3);
+        // Only the middle of the bottom edge drops.
+        assert!(points
+            .iter()
+            .filter(|p| p.1 > 60.5)
+            .all(|p| (p.0 - 200.0).abs() < 30.0));
+        assert!(shape.contains(200.0, 63.0));
+        assert!(!shape.contains(130.0, 63.0));
+        // No tab: nothing below the slab.
+        let plain = floating(10.0, false, 0.0);
+        assert!(!plain.contains(200.0, 63.0));
+    }
+
+    #[test]
+    fn bracket_boxes_cover_corners_but_not_edge_middles() {
+        let shape = floating(10.0, false, 0.0);
+        let boxes = shape.bracket_boxes();
+        let inside = |x: f32, y: f32| {
+            boxes
+                .iter()
+                .any(|&(l, t, r, b)| x >= l && x <= r && y >= t && y <= b)
+        };
+        assert!(inside(100.0, 0.0) && inside(300.0, 60.0));
+        assert!(!inside(200.0, 0.0) && !inside(200.0, 60.0));
+        assert!(!inside(100.0, 30.0) && !inside(300.0, 30.0));
     }
 }

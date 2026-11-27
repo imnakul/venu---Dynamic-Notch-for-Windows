@@ -789,9 +789,9 @@ impl NotchWindow {
             radius_top,
             radius_bottom,
             flare,
-            cut: look.cut(),
-            slant: look.slant_at(base_h, t),
+            ..NotchShape::default()
         }
+        .styled(look, t)
     }
 
     /// The part of the layout frame the painter actually touches: the
@@ -885,6 +885,7 @@ impl NotchWindow {
             let floating = shape.flare <= 0.5;
             scene.pods[i] = Some(PodDraw {
                 kind,
+                // Pods share the corners and slant, never the tab.
                 shape: NotchShape {
                     left,
                     top: shape.top,
@@ -893,9 +894,9 @@ impl NotchWindow {
                     radius_top: if floating { radius } else { 0.0 },
                     radius_bottom: radius,
                     flare: if floating { 0.0 } else { pod_shoulder },
-                    cut: cfg.notch.shape.cut(),
-                    slant: cfg.notch.shape.slant_at(pill_h, 0.0),
-                },
+                    ..NotchShape::default()
+                }
+                .styled(&cfg.notch.shape, 1.0),
                 alpha: amount,
             });
         }
@@ -2062,7 +2063,7 @@ impl NotchWindow {
         if face.width() < crate::notch::paint::PILL_CONTROLS_MIN_W {
             return Vec::new();
         }
-        crate::notch::geom::pill_media_buttons(face)
+        crate::notch::geom::pill_media_buttons(face, cfg.notch.pill_inset_x())
             .into_iter()
             .enumerate()
             .map(|(i, (x, y, r))| Target::round(Hit::Pill(i as u8), (x, y, r - 2.0)))
@@ -2588,15 +2589,15 @@ mod tests {
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 34.0);
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Stats).1, 40.0);
         // A picture fills the pill, so padding never grows it.
-        cfg.notch.pill_padding = 16;
+        cfg.notch.pill_padding_y = 16;
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Wallpaper).1, 34.0);
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
         // No padding and a tall pill: the height setting wins.
-        cfg.notch.pill_padding = 0;
+        cfg.notch.pill_padding_y = 0;
         cfg.notch.collapsed_height = 60;
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Stats).1, 60.0);
         // An out-of-range value from a hand-edited file is capped.
-        cfg.notch.pill_padding = 500;
+        cfg.notch.pill_padding_y = 500;
         cfg.notch.collapsed_height = 18;
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
     }

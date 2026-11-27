@@ -5,15 +5,19 @@ What's new in each version of Venu, written for the people who use it.
 ## [Unreleased]
 
 ### New
-- **Three new notch shapes.** Settings › Notch › Appearance › Shape adds
-  **Tech** (cut corners with three small tick marks), **Tech clean** (cut
-  corners, no marks) and **Slanted** (sides that lean in toward the bottom).
-  A new **Corners** row lets you put round, cut or slanted corners on any
-  style. They work attached to the top edge or floating.
-- **Padding for the resting pill.** Settings › Notch › Size › Collapsed has a
-  new Padding slider for the room above and below what the pill shows. The
-  pill grows taller when its content needs it, so the Stats pill no longer
-  touches its edges.
+- **Seven new notch shapes.** Settings › Appearance › Shape adds
+  **Squircle** (longer, gentler curves), **Tech** (cut corners with three
+  small tick marks), **Tech clean** (cut corners, no marks), **HUD** (the
+  outline only round the corners), **Slanted** (sides that lean in toward the
+  bottom, open or closed), **Bevel** (a second line just inside the outline)
+  and **Tab** (a small handle under the middle of the resting pill). A
+  **Corners** row puts round, squircle, cut or slanted corners on any style,
+  and a **Details** row turns brackets, bevel and the tab on or off. They work
+  attached to the top edge or floating.
+- **Padding for the resting pill.** Settings › General › Size › Collapsed has
+  two new sliders: padding top & bottom, and padding left & right. The pill
+  grows taller when its content needs it, so the Stats pill no longer touches
+  its edges.
 
 ### Improved
 - When the notch floats, the notification glow now runs all the way round it,

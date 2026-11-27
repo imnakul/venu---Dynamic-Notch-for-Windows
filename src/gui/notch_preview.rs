@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2};
 
-use crate::config::{AppConfig, SlideKind};
+use crate::config::{AppConfig, ShapeConfig, SlideKind};
 use crate::notch::geom::NotchShape;
 use crate::notch::layout::{self, PodKind};
 use crate::notch::theme::Palette;
@@ -63,8 +63,8 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             look.radius_at(pill_h, 1.0) * 0.8,
             look.shoulder_at(1.0) * 0.8,
             floating,
-            look.cut(),
-            look.slant_at(pill_h, 1.0),
+            look,
+            1.0,
         );
         paint_slab(&painter, &shape, cfg, &pal, 1.0);
         let ink = rgba(pal.text_hi, 1.0);
@@ -144,7 +144,6 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
 
     let w = s(left_w + center_w + right_w);
     let radius = look.radius_at(h, 0.0);
-    let slant = look.slant_at(h, 0.0);
     let main = slab(
         cx - w * 0.5,
         top,
@@ -153,8 +152,8 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
         radius,
         shoulder,
         floating,
-        look.cut(),
-        slant,
+        look,
+        0.0,
     );
 
     // Pods first: in the notch they bud out from under the slab.
@@ -168,17 +167,7 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             s(kind.width()),
             pod_shoulder,
         );
-        let pod = slab(
-            l,
-            top,
-            r - l,
-            h,
-            radius,
-            pod_shoulder,
-            floating,
-            look.cut(),
-            slant,
-        );
+        let pod = slab(l, top, r - l, h, radius, pod_shoulder, floating, look, 1.0);
         paint_slab(&painter, &pod, cfg, &pal, 1.0);
         paint_pod_face(&painter, &pod, *kind, cfg, &pal);
     }
@@ -256,8 +245,8 @@ fn slab(
     radius: f32,
     shoulder: f32,
     floating: bool,
-    cut: bool,
-    slant: f32,
+    look: &ShapeConfig,
+    t: f32,
 ) -> NotchShape {
     NotchShape {
         left,
@@ -267,9 +256,9 @@ fn slab(
         radius_top: if floating { radius } else { 0.0 },
         radius_bottom: radius,
         flare: if floating { 0.0 } else { shoulder },
-        cut,
-        slant,
+        ..NotchShape::default()
     }
+    .styled(look, t)
 }
 
 /// A soft "desktop" behind the notch, so it reads as sitting on a screen.
@@ -338,10 +327,42 @@ fn paint_slab(
     // Hairline round the free edges (never along a fused top: that is the
     // screen's edge), then the specular lip across the top of the slab.
     let edge = rgba(pal.edge, alpha);
+    let look = &cfg.notch.shape;
     if edge.a() > 0 {
-        painter.add(Shape::line(rim.clone(), Stroke::new(1.0_f32, edge)));
+        let mut ring = rim.clone();
         if !shape.fused() {
-            painter.line_segment([rim[rim.len() - 1], rim[0]], Stroke::new(1.0_f32, edge));
+            ring.push(rim[0]);
+        }
+        if look.brackets {
+            // HUD: only the stretches of outline inside the corner boxes.
+            let boxes = shape.bracket_boxes();
+            let inside = |p: Pos2| {
+                boxes
+                    .iter()
+                    .any(|&(l, t, r, b)| p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+            };
+            for pair in ring.windows(2) {
+                if inside(pair[0]) && inside(pair[1]) {
+                    painter.line_segment([pair[0], pair[1]], Stroke::new(1.6_f32, edge));
+                }
+            }
+        } else {
+            painter.add(Shape::line(ring, Stroke::new(1.0_f32, edge)));
+        }
+    }
+    if look.bevel {
+        let inner_edge = rgba(pal.edge, alpha * 0.7);
+        if inner_edge.a() > 0 {
+            let mut inner: Vec<Pos2> = shape
+                .inset(crate::notch::paint::BEVEL_INSET)
+                .rim_points()
+                .into_iter()
+                .map(|(x, y)| Pos2::new(x, y))
+                .collect();
+            if !shape.fused() {
+                inner.push(inner[0]);
+            }
+            painter.add(Shape::line(inner, Stroke::new(1.0_f32, inner_edge)));
         }
     }
     let sheen = rgba(pal.sheen, alpha);

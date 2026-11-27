@@ -367,7 +367,8 @@ const PAGES: &[Page] = &[
                 title: "Shape",
                 keywords: "shape roundness rounded corners radius shoulders curve fused bezel \
                            outline border hairline sheen highlight shadow depth pill soft sharp \
-                           classic preset look tech cut chamfer ticks slanted slant trapezoid",
+                           classic preset look tech cut chamfer ticks slanted slant trapezoid \
+                           squircle hud brackets bevel tab handle",
                 draw: SettingsApp::tab_notch_shape,
             },
             Tab {
@@ -3581,8 +3582,8 @@ impl SettingsApp {
         Self::section_title(ui, "SIZE");
 
         let n = &mut cfg.notch;
-        let collapsed = "The resting pill. Padding is the room above and below what it \
-                         shows; the pill grows taller if it needs to.";
+        let collapsed = "The resting pill. Padding is the room round what it shows; the \
+                         pill grows taller if its content needs it.";
         Self::row_stacked(ui, "Collapsed", Some(collapsed), |ui| {
             *changed |= Self::slider_line(
                 ui,
@@ -3596,8 +3597,14 @@ impl SettingsApp {
             );
             *changed |= Self::slider_line(
                 ui,
-                "Padding",
-                egui::Slider::new(&mut n.pill_padding, 0..=NotchConfig::MAX_PILL_PADDING)
+                "Padding top & bottom",
+                egui::Slider::new(&mut n.pill_padding_y, 0..=NotchConfig::MAX_PILL_PADDING)
+                    .suffix(" px"),
+            );
+            *changed |= Self::slider_line(
+                ui,
+                "Padding left & right",
+                egui::Slider::new(&mut n.pill_padding_x, 0..=NotchConfig::MAX_PILL_PADDING_X)
                     .suffix(" px"),
             );
         });
@@ -4010,8 +4017,9 @@ impl SettingsApp {
             "Corners",
             Some(match look.corners {
                 CornerStyle::Round => "Smooth rounded corners.",
+                CornerStyle::Squircle => "Longer, more gradual curves that ease into the edges.",
                 CornerStyle::Cut => "Straight cuts across the corners. Attached to the top edge, the shoulders stay curved.",
-                CornerStyle::Slant => "The sides lean in toward the bottom: more on the pill, less on the open panel.",
+                CornerStyle::Slant => "The sides lean in toward the bottom, at the same angle open or closed.",
             }),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -4040,6 +4048,18 @@ impl SettingsApp {
                         _ => tuned = true,
                     }
                 }
+            },
+        );
+        Self::row_stacked(
+            ui,
+            "Details",
+            Some("Brackets draw the outline only round the corners. Bevel adds a second line just inside it. Tab hangs a small handle under the middle of the resting pill."),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    tuned |= ui.toggle(&mut look.brackets, "Brackets").changed();
+                    tuned |= ui.toggle(&mut look.bevel, "Bevel").changed();
+                    tuned |= ui.toggle(&mut look.tab, "Tab").changed();
+                });
             },
         );
         Self::row_stacked(

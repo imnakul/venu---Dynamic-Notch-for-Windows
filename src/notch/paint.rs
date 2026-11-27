@@ -207,6 +207,9 @@ struct IconCache {
 /// narrower and leave them out.
 pub const PILL_CONTROLS_MIN_W: f32 = 250.0;
 
+/// How far inside the outline the bevel's second line runs, in pixels.
+pub const BEVEL_INSET: f32 = 3.0;
+
 /// Local time, read once per frame.
 struct Clock {
     hour24: u32,
@@ -720,13 +723,29 @@ impl Painter {
         // Pods before the slab: while they bud out they are tucked under it.
         for (pod, geo) in scene.pods.iter().zip(&pod_geometry) {
             if let (Some(pod), Some(geo)) = (pod, geo) {
-                self.paint_glass(&t, &factory, &pod.shape, geo, cfg.notch.surface, pod.alpha);
+                self.paint_glass(
+                    &t,
+                    &factory,
+                    &pod.shape,
+                    geo,
+                    cfg.notch.surface,
+                    &cfg.notch.shape,
+                    pod.alpha,
+                );
             }
         }
 
         // The slab itself.
         if let Some(geometry) = geometry {
-            let outline = self.paint_glass(&t, &factory, &shape, &geometry, cfg.notch.surface, 1.0);
+            let outline = self.paint_glass(
+                &t,
+                &factory,
+                &shape,
+                &geometry,
+                cfg.notch.surface,
+                &cfg.notch.shape,
+                1.0,
+            );
             if cfg.notch.shape.ticks {
                 self.paint_tech_ticks(&t, &shape);
             }
@@ -1142,6 +1161,7 @@ impl Painter {
     /// The glass of one slab: tint, hairline edge and the specular lip, all
     /// at `alpha`. Shared by the notch and its pods so they are one material.
     /// Returns the edge outline, which the border effects trace.
+    #[allow(clippy::too_many_arguments)]
     fn paint_glass(
         &self,
         t: &ID2D1DCRenderTarget,
@@ -1149,6 +1169,7 @@ impl Painter {
         shape: &NotchShape,
         geometry: &ID2D1PathGeometry,
         surface: Rgba,
+        look: &crate::config::ShapeConfig,
         alpha: f32,
     ) -> Option<ID2D1PathGeometry> {
         if let Ok(fill) = self.brush(t, theme::fade(surface, alpha)) {
@@ -1160,7 +1181,34 @@ impl Painter {
         if let (Some(outline), Ok(edge)) =
             (&outline, self.brush(t, theme::fade(self.pal.edge, alpha)))
         {
-            unsafe { t.DrawGeometry(outline, &edge, 1.0, None) };
+            if look.brackets {
+                // HUD: the outline only round the corners, a touch bolder so
+                // the short marks still read.
+                for (left, top, right, bottom) in shape.bracket_boxes() {
+                    self.clip(
+                        t,
+                        D2D_RECT_F {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        },
+                    );
+                    unsafe { t.DrawGeometry(outline, &edge, 1.6, None) };
+                    self.unclip(t);
+                }
+            } else {
+                unsafe { t.DrawGeometry(outline, &edge, 1.0, None) };
+            }
+        }
+        // Bevel: a second, fainter outline just inside the first.
+        if look.bevel {
+            if let (Ok(inner), Ok(edge)) = (
+                shape.inset(BEVEL_INSET).build_edge(factory),
+                self.brush(t, theme::fade(self.pal.edge, alpha * 0.7)),
+            ) {
+                unsafe { t.DrawGeometry(&inner, &edge, 1.0, None) };
+            }
         }
         if let Ok(inner) = shape.inset(0.9).build_edge(factory) {
             if let Ok(sheen) = self.brush(t, theme::fade(self.pal.sheen, alpha)) {
@@ -1385,7 +1433,7 @@ impl Painter {
         generation: u64,
     ) {
         let family = &cfg.notch.font_family;
-        let pad = theme::PILL_GUTTER;
+        let pad = cfg.notch.pill_inset_x();
         let cx = (shape.left + shape.right) * 0.5;
         let cy = (shape.top + shape.bottom) * 0.5;
         let inner_w = (shape.width() - pad * 2.0).max(10.0);
@@ -1602,7 +1650,7 @@ impl Painter {
                 // right end; a side segment is too narrow for them.
                 let controls = now.has_session && shape.width() >= PILL_CONTROLS_MIN_W;
                 let right_edge = if controls {
-                    let buttons = crate::notch::geom::pill_media_buttons(shape);
+                    let buttons = crate::notch::geom::pill_media_buttons(shape, pad);
                     let glyphs = [
                         "\u{E892}",
                         if now.playing { "\u{E769}" } else { "\u{E768}" },
