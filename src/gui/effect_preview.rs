@@ -69,6 +69,12 @@ pub fn show(
         } else {
             look.shoulder_at(0.0)
         },
+        cut: look.cut(),
+        slant: if open {
+            look.slant_at(h, 1.0)
+        } else {
+            look.slant_at(h, 0.0)
+        },
     };
 
     // The slab: a fan from its centre round the rim and back along the top.

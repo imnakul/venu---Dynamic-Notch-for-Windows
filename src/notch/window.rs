@@ -759,6 +759,8 @@ impl NotchWindow {
             radius_top,
             radius_bottom,
             flare,
+            cut: look.cut(),
+            slant: look.slant_at(base_h, t),
         }
     }
 
@@ -859,6 +861,8 @@ impl NotchWindow {
                     radius_top: if floating { radius } else { 0.0 },
                     radius_bottom: radius,
                     flare: if floating { 0.0 } else { pod_shoulder },
+                    cut: cfg.notch.shape.cut(),
+                    slant: cfg.notch.shape.slant_at(pill_h, 0.0),
                 },
                 alpha: amount,
             });

@@ -436,6 +436,32 @@ impl Painter {
         }
     }
 
+    /// Three small slanted tick marks beside two cut corners: the top-left
+    /// and bottom-right when floating, both bottom corners when fused (the
+    /// top-left is a shoulder then). They sit in the 3–7 px strip along the
+    /// edge, which no face or slide draws into.
+    fn paint_tech_ticks(&self, t: &ID2D1DCRenderTarget, shape: &NotchShape) {
+        if !shape.cut || shape.height() < 24.0 {
+            return;
+        }
+        let colour = theme::fade(self.pal.text_lo, 0.6);
+        let (top, bottom) = (shape.top, shape.bottom);
+        let left_x = |reach: f32, i: f32| shape.left + reach + 5.0 + 5.0 * i;
+        let right_x = |reach: f32, i: f32| shape.right - reach - 9.0 - 5.0 * i;
+        for i in 0..3 {
+            let i = i as f32;
+            let x = right_x(shape.radius_bottom, i);
+            self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+            if shape.fused() {
+                let x = left_x(shape.radius_bottom, i);
+                self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+            } else {
+                let x = left_x(shape.radius_top, i);
+                self.line(t, x, top + 7.0, x + 4.0, top + 3.0, 1.2, colour);
+            }
+        }
+    }
+
     /// Vertical gradient approximated with banded strips.
     ///
     /// Direct2D gradient brushes would be one call, but banding at these sizes
@@ -701,6 +727,9 @@ impl Painter {
         // The slab itself.
         if let Some(geometry) = geometry {
             let outline = self.paint_glass(&t, &factory, &shape, &geometry, cfg.notch.surface, 1.0);
+            if cfg.notch.shape.ticks {
+                self.paint_tech_ticks(&t, &shape);
+            }
 
             // The periodic border effect, if one is mid-run. Above the glass,
             // under the content, and never over a notification glow.
@@ -866,7 +895,7 @@ impl Painter {
             }
 
             crate::config::NotificationGlowStyle::RgbBorderMoving => {
-                let path_points = shape.rim_points();
+                let path_points = shape.glow_points();
                 let len = path_points.len();
                 if len >= 2 {
                     for i in 0..len - 1 {
@@ -908,7 +937,7 @@ impl Painter {
             }
 
             crate::config::NotificationGlowStyle::WavyRgbMoving => {
-                let path_points = shape.rim_points();
+                let path_points = shape.glow_points();
                 let len = path_points.len();
                 if len >= 2 {
                     for i in 0..len - 1 {
@@ -4499,12 +4528,6 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgba {
     [r1 + m, g1 + m, b1 + m, 1.0]
 }
 
-/// Builds a Direct2D path tracing the 3-sided outer border (left, bottom,
-/// right — the top is fused to the bezel or is the panel's own top edge, so
-/// it never gets a glow) for any drain progress in `[0.0, 1.0]`, returning
-/// the geometry and the leading tip coordinate. Walks the same perimeter
-/// points `NotchShape::rim_points` produces as a polyline, so the two stay
-/// in sync and neither needs to reason about Direct2D arc sweep directions.
 /// Everything in `bounds` except `slab`: the mask that keeps the shadow off
 /// the glass.
 fn outside(
@@ -4522,12 +4545,18 @@ fn outside(
     Ok(out)
 }
 
+/// Builds a Direct2D path tracing the glow border for any drain progress in
+/// `[0.0, 1.0]`, returning the geometry and the leading tip coordinate. Fused
+/// to the bezel that is three sides (the top is the screen's edge); floating
+/// it runs all the way round. Walks the points `NotchShape::glow_points`
+/// produces as a polyline, so the two stay in sync and neither needs to
+/// reason about Direct2D arc sweep directions.
 fn build_3sided_border_geometry(
     factory: &ID2D1Factory,
     shape: &NotchShape,
     drain_fraction: f32,
 ) -> windows::core::Result<(ID2D1PathGeometry, (f32, f32))> {
-    let points = shape.rim_points();
+    let points = shape.glow_points();
 
     let geometry = unsafe { factory.CreatePathGeometry()? };
     let sink = unsafe { geometry.Open()? };

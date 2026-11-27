@@ -6,9 +6,9 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 
 use crate::config::{
-    AppConfig, BorderEffect, BorderEffectConfig, EffectScope, FlashAnim, FlashBackground,
-    FlashContent, FlashLayout, NotchAlign, NotchTheme, ShapeConfig, ShapePreset, SlideKind,
-    StatusItem,
+    AppConfig, BorderEffect, BorderEffectConfig, CornerStyle, EffectScope, FlashAnim,
+    FlashBackground, FlashContent, FlashLayout, NotchAlign, NotchTheme, ShapeConfig, ShapePreset,
+    SlideKind, StatusItem,
 };
 
 mod color_picker;
@@ -367,7 +367,7 @@ const PAGES: &[Page] = &[
                 title: "Shape",
                 keywords: "shape roundness rounded corners radius shoulders curve fused bezel \
                            outline border hairline sheen highlight shadow depth pill soft sharp \
-                           classic preset look",
+                           classic preset look tech cut chamfer ticks slanted slant trapezoid",
                 draw: SettingsApp::tab_notch_shape,
             },
             Tab {
@@ -3999,8 +3999,45 @@ impl SettingsApp {
         let mut tuned = false;
         Self::row_stacked(
             ui,
-            "Corner roundness",
-            Some("Bottom corners. The pill never rounds past half its height, so the top of the scale is fully round."),
+            "Corners",
+            Some(match look.corners {
+                CornerStyle::Round => "Smooth rounded corners.",
+                CornerStyle::Cut => "Straight cuts across the corners. Attached to the top edge, the shoulders stay curved.",
+                CornerStyle::Slant => "The sides lean in toward the bottom: more on the pill, less on the open panel.",
+            }),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for style in CornerStyle::ALL {
+                        if Self::segment(ui, style.label(), look.corners == style).clicked()
+                            && look.corners != style
+                        {
+                            look.corners = style;
+                            tuned = true;
+                        }
+                    }
+                });
+                if look.corners == CornerStyle::Cut
+                    && ui.toggle(&mut look.ticks, "Tick marks").changed()
+                {
+                    // Tech and Tech clean differ only in the ticks.
+                    match look.preset {
+                        ShapePreset::Tech | ShapePreset::TechClean => {
+                            look.preset = if look.ticks {
+                                ShapePreset::Tech
+                            } else {
+                                ShapePreset::TechClean
+                            };
+                            *changed = true;
+                        }
+                        _ => tuned = true,
+                    }
+                }
+            },
+        );
+        Self::row_stacked(
+            ui,
+            "Corner size",
+            Some("Bottom corners (all four when floating). The pill never rounds past half its height, so the top of the scale is fully round."),
             |ui| {
                 tuned |= Self::slider_line(
                     ui,

@@ -479,6 +479,8 @@ mod tests {
             radius_top: 0.0,
             radius_bottom: 12.0,
             flare: 16.0,
+            cut: false,
+            slant: 0.0,
         }
     }
 

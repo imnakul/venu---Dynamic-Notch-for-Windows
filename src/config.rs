@@ -810,17 +810,26 @@ pub enum ShapePreset {
     Soft,
     /// Tight corners and barely-there shoulders, for a crisp, technical look.
     Sharp,
+    /// Cut (chamfered) corners with three small tick marks.
+    Tech,
+    /// Cut corners, no tick marks.
+    TechClean,
+    /// Side walls that lean in toward the bottom, with rounded corners.
+    Slanted,
     /// Hand-tuned values.
     Custom,
 }
 
 impl ShapePreset {
     /// The presets offered as one-click starting points (not `Custom`).
-    pub const PICKS: [ShapePreset; 4] = [
+    pub const PICKS: [ShapePreset; 7] = [
         ShapePreset::Classic,
         ShapePreset::Pill,
         ShapePreset::Soft,
         ShapePreset::Sharp,
+        ShapePreset::Tech,
+        ShapePreset::TechClean,
+        ShapePreset::Slanted,
     ];
 
     pub fn label(self) -> &'static str {
@@ -829,6 +838,9 @@ impl ShapePreset {
             ShapePreset::Pill => "Pill",
             ShapePreset::Soft => "Soft",
             ShapePreset::Sharp => "Sharp",
+            ShapePreset::Tech => "Tech",
+            ShapePreset::TechClean => "Tech clean",
+            ShapePreset::Slanted => "Slanted",
             ShapePreset::Custom => "Custom",
         }
     }
@@ -841,7 +853,45 @@ impl ShapePreset {
             ShapePreset::Pill => Some((ShapeConfig::MAX_RADIUS, 34.0, 9.0, 14.0)),
             ShapePreset::Soft => Some((14.0, 20.0, 22.0, 32.0)),
             ShapePreset::Sharp => Some((6.0, 10.0, 4.0, 6.0)),
+            ShapePreset::Tech | ShapePreset::TechClean => Some((8.0, 14.0, 10.0, 14.0)),
+            ShapePreset::Slanted => Some((10.0, 22.0, 12.0, 18.0)),
             ShapePreset::Custom => None,
+        }
+    }
+
+    /// The corner style and tick marks a preset brings, or `None` for
+    /// `Custom`, which keeps whatever is set.
+    pub fn style(self) -> Option<(CornerStyle, bool)> {
+        match self {
+            ShapePreset::Tech => Some((CornerStyle::Cut, true)),
+            ShapePreset::TechClean => Some((CornerStyle::Cut, false)),
+            ShapePreset::Slanted => Some((CornerStyle::Slant, false)),
+            ShapePreset::Custom => None,
+            _ => Some((CornerStyle::Round, false)),
+        }
+    }
+}
+
+/// How the notch's corners are drawn. The corner sliders size them either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CornerStyle {
+    /// Smooth rounded corners.
+    #[default]
+    Round,
+    /// Straight 45° cuts (chamfers). A fused top keeps its shoulders.
+    Cut,
+    /// Rounded corners on side walls that lean in toward the bottom.
+    Slant,
+}
+
+impl CornerStyle {
+    pub const ALL: [CornerStyle; 3] = [CornerStyle::Round, CornerStyle::Cut, CornerStyle::Slant];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CornerStyle::Round => "Round",
+            CornerStyle::Cut => "Cut",
+            CornerStyle::Slant => "Slanted",
         }
     }
 }
@@ -872,6 +922,11 @@ pub struct ShapeConfig {
     pub sheen: f32,
     /// Strength of the drop shadow, 0 to 2.
     pub shadow: f32,
+    /// Round, cut or slanted corners.
+    pub corners: CornerStyle,
+    /// Three small tick marks beside two cut corners. Only drawn with
+    /// [`CornerStyle::Cut`].
+    pub ticks: bool,
 }
 
 impl Default for ShapeConfig {
@@ -885,6 +940,8 @@ impl Default for ShapeConfig {
             outline: 1.0,
             sheen: 1.0,
             shadow: 1.0,
+            corners: CornerStyle::Round,
+            ticks: false,
         };
         shape.apply_preset(ShapePreset::Classic);
         shape
@@ -899,6 +956,10 @@ impl ShapeConfig {
     /// the top edge as a free edge and stroke a line along the screen's own
     /// edge; a single pixel reads as square and keeps the top fused.
     pub const MIN_FUSED_SHOULDER: f32 = 1.0;
+    /// Slanted: how far a wall leans in on the pill, as a share of its height.
+    pub const SLANT_RATIO: f32 = 0.3;
+    /// Slanted: how far a wall leans in on the open panel, in pixels.
+    pub const SLANT_OPEN: f32 = 6.0;
 
     /// Load a preset's geometry. Strengths are a separate concern (the finish,
     /// not the silhouette) and are left alone.
@@ -910,6 +971,10 @@ impl ShapeConfig {
             self.shoulder = shoulder;
             self.shoulder_open = shoulder_open;
         }
+        if let Some((corners, ticks)) = preset.style() {
+            self.corners = corners;
+            self.ticks = ticks;
+        }
     }
 
     /// Bottom-corner radius at expansion `t` (0 = pill, 1 = panel) for a pill
@@ -918,6 +983,23 @@ impl ShapeConfig {
         let pill = clean(self.corner_radius, Self::MAX_RADIUS).min(pill_height.max(0.0) * 0.5);
         let panel = clean(self.corner_radius_open, Self::MAX_RADIUS);
         pill + (panel - pill) * t.clamp(0.0, 1.0)
+    }
+
+    /// Whether corners are straight cuts rather than curves.
+    pub fn cut(&self) -> bool {
+        self.corners == CornerStyle::Cut
+    }
+
+    /// How far each side wall leans in over the slab's height, in pixels,
+    /// at expansion `t` for a pill `pill_height` tall. Zero unless slanted.
+    /// Steeper on the short pill, gentler on the tall panel, so the open
+    /// panel never looks like a funnel.
+    pub fn slant_at(&self, pill_height: f32, t: f32) -> f32 {
+        if self.corners != CornerStyle::Slant {
+            return 0.0;
+        }
+        let pill = pill_height.max(0.0) * Self::SLANT_RATIO;
+        pill + (Self::SLANT_OPEN - pill) * t.clamp(0.0, 1.0)
     }
 
     /// Shoulder reach at expansion `t` while fused to the bezel.
@@ -2077,6 +2159,37 @@ mod tests {
             app_config_directory_from(Some(PathBuf::new()), Some(known_folder.clone())),
             Some(known_folder)
         );
+    }
+
+    #[test]
+    fn shape_written_before_corner_styles_loads_round() {
+        let mut value = serde_json::to_value(ShapeConfig::default()).unwrap();
+        let shape = value.as_object_mut().unwrap();
+        shape.remove("corners");
+        shape.remove("ticks");
+        shape.insert("preset".into(), serde_json::json!("Soft"));
+        let loaded: ShapeConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.corners, CornerStyle::Round);
+        assert!(!loaded.ticks);
+        assert_eq!(loaded.preset, ShapePreset::Soft);
+    }
+
+    #[test]
+    fn presets_set_corner_style_and_custom_keeps_it() {
+        let mut look = ShapeConfig::default();
+        look.apply_preset(ShapePreset::Tech);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Cut, true));
+        look.apply_preset(ShapePreset::TechClean);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Cut, false));
+        look.apply_preset(ShapePreset::Custom);
+        assert_eq!(look.corners, CornerStyle::Cut);
+        look.apply_preset(ShapePreset::Slanted);
+        assert_eq!(look.corners, CornerStyle::Slant);
+        assert!((look.slant_at(34.0, 0.0) - 10.2).abs() < 1e-4);
+        assert!((look.slant_at(34.0, 1.0) - ShapeConfig::SLANT_OPEN).abs() < 1e-4);
+        look.apply_preset(ShapePreset::Pill);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Round, false));
+        assert_eq!(look.slant_at(34.0, 0.0), 0.0);
     }
 
     #[test]

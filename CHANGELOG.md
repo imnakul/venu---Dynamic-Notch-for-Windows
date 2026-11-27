@@ -2,6 +2,21 @@
 
 What's new in each version of Venu, written for the people who use it.
 
+## [Unreleased]
+
+### New
+- **Three new notch shapes.** Settings › Notch › Appearance › Shape adds
+  **Tech** (cut corners with three small tick marks), **Tech clean** (cut
+  corners, no marks) and **Slanted** (sides that lean in toward the bottom).
+  A new **Corners** row lets you put round, cut or slanted corners on any
+  style. They work attached to the top edge or floating.
+
+### Improved
+- When the notch floats, the notification glow now runs all the way round it,
+  including along the top.
+- When the notch floats, its hover area no longer grows extra space beside
+  the top corners.
+
 ## [0.6.1] - 2026-10-27
 
 ### New

@@ -63,6 +63,8 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             look.radius_at(pill_h, 1.0) * 0.8,
             look.shoulder_at(1.0) * 0.8,
             floating,
+            look.cut(),
+            look.slant_at(pill_h, 1.0),
         );
         paint_slab(&painter, &shape, cfg, &pal, 1.0);
         let ink = rgba(pal.text_hi, 1.0);
@@ -139,7 +141,18 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
 
     let w = s(left_w + center_w + right_w);
     let radius = look.radius_at(h, 0.0);
-    let main = slab(cx - w * 0.5, top, w, h, radius, shoulder, floating);
+    let slant = look.slant_at(h, 0.0);
+    let main = slab(
+        cx - w * 0.5,
+        top,
+        w,
+        h,
+        radius,
+        shoulder,
+        floating,
+        look.cut(),
+        slant,
+    );
 
     // Pods first: in the notch they bud out from under the slab.
     for (index, kind) in &pods {
@@ -152,7 +165,17 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             s(kind.width()),
             pod_shoulder,
         );
-        let pod = slab(l, top, r - l, h, radius, pod_shoulder, floating);
+        let pod = slab(
+            l,
+            top,
+            r - l,
+            h,
+            radius,
+            pod_shoulder,
+            floating,
+            look.cut(),
+            slant,
+        );
         paint_slab(&painter, &pod, cfg, &pal, 1.0);
         paint_pod_face(&painter, &pod, *kind, cfg, &pal);
     }
@@ -221,6 +244,7 @@ fn palette(cfg: &AppConfig) -> Palette {
     pal
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slab(
     left: f32,
     top: f32,
@@ -229,6 +253,8 @@ fn slab(
     radius: f32,
     shoulder: f32,
     floating: bool,
+    cut: bool,
+    slant: f32,
 ) -> NotchShape {
     NotchShape {
         left,
@@ -238,6 +264,8 @@ fn slab(
         radius_top: if floating { radius } else { 0.0 },
         radius_bottom: radius,
         flare: if floating { 0.0 } else { shoulder },
+        cut,
+        slant,
     }
 }
 
