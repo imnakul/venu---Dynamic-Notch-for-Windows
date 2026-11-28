@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 
-use super::{filedlg, theme, PageCtx, SettingsApp, ToggleExt};
+use super::{controls, filedlg, theme, PageCtx, SettingsApp, ToggleExt};
 use crate::config::{
     ClipboardConfig, Hotkey, InputConfig, MouseTrigger, OpenWith, ScrollPages, ShelfConfig,
     SlideKind,
@@ -31,7 +31,7 @@ impl SettingsApp {
             .color(theme::text_secondary()),
         );
         ui.add_space(8.0);
-        if ui.button("Reset controls").clicked() {
+        if controls::button(ui, "Reset controls").clicked() {
             cx.cfg.notch.input.reset_behaviour();
             cx.cfg.notch.click_through = false;
             *cx.changed = true;
@@ -69,7 +69,7 @@ impl SettingsApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(22.0, 10.0);
             for (name, on) in items.iter_mut() {
-                *changed |= ui.toggle(on, *name).changed();
+                *changed |= controls::check(ui, on, *name).changed();
             }
         });
         Self::row_end(ui, 10.0);
@@ -120,7 +120,7 @@ impl SettingsApp {
             *cx.changed |= Self::slider_line(
                 ui,
                 "Delay",
-                egui::Slider::new(
+                controls::Slider::new(
                     &mut input.hover_delay_ms,
                     0..=InputConfig::MAX_HOVER_DELAY_MS,
                 )
@@ -145,7 +145,7 @@ impl SettingsApp {
                 }
             };
             Self::row_inline(ui, "Click with", |ui| {
-                egui::ComboBox::from_id_salt("mouse_trigger")
+                controls::combo("mouse_trigger")
                     .selected_text(shown(trigger))
                     .show_ui(ui, |ui| {
                         for kind in MouseTrigger::ALL {
@@ -198,7 +198,7 @@ impl SettingsApp {
             *cx.changed |= Self::slider_line(
                 ui,
                 "After",
-                egui::Slider::new(&mut cx.cfg.notch.collapse_delay_ms, 0..=1500).suffix(" ms"),
+                controls::Slider::new(&mut cx.cfg.notch.collapse_delay_ms, 0..=1500).suffix(" ms"),
             );
             ui.add_space(12.0);
         }
@@ -334,7 +334,7 @@ impl SettingsApp {
         }
 
         Self::row_inline(ui, label, |ui| {
-            if slot.is_some() && ui.small_button("Clear").clicked() {
+            if slot.is_some() && controls::small_button(ui, "Clear").clicked() {
                 *slot = None;
                 *recording = None;
                 *changed = true;
@@ -348,7 +348,7 @@ impl SettingsApp {
             };
             let picked = *recording == Some(index);
             if ui
-                .add(egui::Button::new(text).selected(picked))
+                .add(controls::Btn::new(text).selected(picked))
                 .on_hover_text("Click, then press the shortcut")
                 .clicked()
             {
@@ -386,7 +386,7 @@ impl SettingsApp {
         Self::card_end(ui);
         Self::note(
             ui,
-            "Switch on what the notch shows. Drag to change the order; click a widget to see \n             its settings.",
+            "Switch on what the notch shows. Drag to change the order; click a widget to see its settings.",
         );
         Self::feature_list(ui, cx);
     }
@@ -756,7 +756,10 @@ impl SettingsApp {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Remove").clicked() {
+                    if ui
+                        .add(controls::Btn::new("Remove").small().danger())
+                        .clicked()
+                    {
                         remove = Some(index);
                     }
                 });
@@ -778,7 +781,7 @@ impl SettingsApp {
         let full = shelf.items.len() >= ShelfConfig::MAX_ITEMS;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!full, egui::Button::new("Add files or apps…"))
+                .add_enabled(!full, controls::Btn::new("Add files or apps…"))
                 .clicked()
             {
                 for path in filedlg::pick_files("Pin to the Shelf") {
@@ -786,7 +789,7 @@ impl SettingsApp {
                 }
             }
             if ui
-                .add_enabled(!full, egui::Button::new("Add a folder…"))
+                .add_enabled(!full, controls::Btn::new("Add a folder…"))
                 .clicked()
             {
                 if let Some(path) = filedlg::pick_folder("Pin a folder to the Shelf") {
@@ -828,19 +831,19 @@ impl SettingsApp {
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Choose folder…").clicked() {
+            if controls::button(ui, "Choose folder…").clicked() {
                 if let Some(path) = filedlg::pick_folder("Folder to peek into") {
                     shelf.folder = path;
                     *cx.changed = true;
                 }
             }
             if let Some(screens) = screenshots_folder() {
-                if shelf.folder != screens && ui.button("Use Screenshots").clicked() {
+                if shelf.folder != screens && controls::button(ui, "Use Screenshots").clicked() {
                     shelf.folder = screens;
                     *cx.changed = true;
                 }
             }
-            if !shelf.folder.is_empty() && ui.small_button("Clear").clicked() {
+            if !shelf.folder.is_empty() && controls::small_button(ui, "Clear").clicked() {
                 shelf.folder.clear();
                 *cx.changed = true;
             }
@@ -850,7 +853,7 @@ impl SettingsApp {
             *cx.changed |= Self::slider_line(
                 ui,
                 "Show",
-                egui::Slider::new(&mut shelf.folder_count, 1..=ShelfConfig::MAX_FOLDER_COUNT)
+                controls::Slider::new(&mut shelf.folder_count, 1..=ShelfConfig::MAX_FOLDER_COUNT)
                     .suffix(" files"),
             );
         }
@@ -887,10 +890,14 @@ impl SettingsApp {
             *cx.changed |= Self::slider_line(
                 ui,
                 "Keep",
-                egui::Slider::new(&mut clip.max_items, 1..=ClipboardConfig::MAX).suffix(" items"),
+                controls::Slider::new(&mut clip.max_items, 1..=ClipboardConfig::MAX)
+                    .suffix(" items"),
             );
             ui.add_space(6.0);
-            if ui.button("Clear history now").clicked() {
+            if ui
+                .add(controls::Btn::new("Clear history now").danger())
+                .clicked()
+            {
                 crate::notch::clipboard::clear();
             }
             ui.add_space(6.0);

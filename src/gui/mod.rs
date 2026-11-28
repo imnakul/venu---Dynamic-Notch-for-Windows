@@ -184,13 +184,13 @@ impl ToggleExt for egui::Ui {
             SettingsApp::row_end(self, 0.0);
             return response;
         }
-        let track = Vec2::new(32.0, 18.0);
+        let track = Vec2::new(34.0, 20.0);
         let galley = (!label.is_empty()).then(|| {
             label.into_galley(
                 self,
                 Some(egui::TextWrapMode::Extend),
                 f32::INFINITY,
-                egui::TextStyle::Body,
+                theme::medium(theme::SIZE_LABEL),
             )
         });
         let text_width = galley.as_ref().map_or(0.0, |g| g.size().x + 10.0);
@@ -212,23 +212,39 @@ impl ToggleExt for egui::Ui {
             track,
         );
         let off = if hover {
-            Color32::from_white_alpha(46)
+            theme::outline_strong()
         } else {
-            Color32::from_white_alpha(32)
+            theme::rail()
         };
         self.painter().rect_filled(
             track_rect,
             Rounding::same(track.y * 0.5),
             lerp_color(off, theme::accent(), t).gamma_multiply(fade),
         );
-        let radius = track.y * 0.5 - 2.5;
+        // The knob stretches a little while pressed, like a finger on it.
+        let press = self.ctx().animate_bool_with_time(
+            response.id.with("press"),
+            response.is_pointer_button_down_on(),
+            0.08,
+        );
+        let radius = track.y * 0.5 - 2.0;
+        let stretch = press * 3.0;
         let x = egui::lerp(
-            (track_rect.left() + radius + 2.5)..=(track_rect.right() - radius - 2.5),
+            (track_rect.left() + radius + 2.0)..=(track_rect.right() - radius - 2.0 - stretch),
             t,
         );
-        self.painter().circle_filled(
-            egui::pos2(x, track_rect.center().y),
-            radius,
+        let knob = Rect::from_min_max(
+            egui::pos2(x - radius, track_rect.center().y - radius),
+            egui::pos2(x + radius + stretch, track_rect.center().y + radius),
+        );
+        self.painter().rect_filled(
+            knob.translate(Vec2::new(0.0, 0.5)).expand(0.5),
+            Rounding::same(radius + 0.5),
+            Color32::from_black_alpha(60).gamma_multiply(fade),
+        );
+        self.painter().rect_filled(
+            knob,
+            Rounding::same(radius),
             Color32::WHITE.gamma_multiply(fade),
         );
 
@@ -759,6 +775,9 @@ struct Card {
     top: f32,
     /// Rows drawn so far: every one after the first gets a line above it.
     rows: usize,
+    /// Where the cursor was when the last row ended. Content after it that
+    /// is not a row of its own needs the card's bottom padding added.
+    row_end: f32,
     /// How deep inside a row drawing is. A row inside a row (a slider line
     /// in a stacked row, say) is part of its parent, not a row of its own.
     depth: usize,
@@ -769,6 +788,8 @@ impl SettingsApp {
         let painter = ui.painter().clone();
         let slot = painter.add(egui::Shape::Noop);
         let top = ui.cursor().top();
+        // Padding at the top whatever comes first: a row, a note, a list.
+        ui.add_space(ROW_PAD_Y);
         CARD.with(|c| {
             *c.borrow_mut() = Some(Card {
                 painter,
@@ -778,6 +799,7 @@ impl SettingsApp {
                 top,
                 rows: 0,
                 depth: 0,
+                row_end: f32::NAN,
             })
         });
     }
@@ -787,20 +809,26 @@ impl SettingsApp {
         let Some(card) = CARD.with(|c| c.borrow_mut().take()) else {
             return false;
         };
-        let bottom = ui.cursor().top();
-        if bottom - card.top > 1.0 {
-            ui.add_space(2.0);
-            let rect = Rect::from_min_max(
-                egui::pos2(card.left, card.top),
-                egui::pos2(card.right, bottom + 2.0),
-            );
-            card.painter.set(card.slot, {
-                let mut shape =
-                    egui::epaint::RectShape::filled(rect, Rounding::same(12.0), theme::card());
-                shape.stroke = Stroke::new(1.0, theme::divider());
-                shape
-            });
+        if ui.cursor().top() - card.top <= ROW_PAD_Y + 1.0 {
+            // Nothing was drawn: take back the top padding.
+            ui.add_space(-ROW_PAD_Y);
+            return true;
         }
+        // A card that ends on loose content rather than a row still gets
+        // the padding a row would have left under itself.
+        if (ui.cursor().top() - card.row_end).abs() > 0.5 {
+            ui.add_space(ROW_PAD_Y - ui.spacing().item_spacing.y);
+        }
+        let rect = Rect::from_min_max(
+            egui::pos2(card.left, card.top),
+            egui::pos2(card.right, ui.cursor().top()),
+        );
+        card.painter.set(card.slot, {
+            let mut shape =
+                egui::epaint::RectShape::filled(rect, Rounding::same(12.0), theme::card());
+            shape.stroke = Stroke::new(1.0, theme::divider());
+            shape
+        });
         true
     }
 
@@ -817,7 +845,7 @@ impl SettingsApp {
             between(ui);
             return false;
         };
-        let empty = ui.cursor().top() - top <= 1.0;
+        let empty = ui.cursor().top() - top <= ROW_PAD_Y + 1.0;
         Self::card_end(ui);
         if !empty {
             ui.add_space(18.0);
@@ -836,8 +864,8 @@ impl SettingsApp {
             if card.depth > 1 {
                 return;
             }
-            if card.rows == 0 {
-                ui.add_space(ROW_PAD_Y);
+            if card.rows == 0 && (ui.cursor().top() - card.top) <= ROW_PAD_Y + 0.5 {
+                // The card's own top padding is already there.
             } else {
                 let y = ui.cursor().top();
                 card.painter.hline(
@@ -856,6 +884,9 @@ impl SettingsApp {
         let gap = CARD.with(|c| match c.borrow_mut().as_mut() {
             Some(card) => {
                 card.depth = card.depth.saturating_sub(1);
+                if card.depth == 0 {
+                    card.row_end = ui.cursor().top() + ROW_PAD_Y;
+                }
                 (card.depth == 0).then_some(ROW_PAD_Y)
             }
             None => Some(loose),
@@ -970,13 +1001,9 @@ impl SettingsApp {
         setup_custom_fonts(&cc.egui_ctx);
 
         let mut style = (*cc.egui_ctx.style()).clone();
-        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        style.spacing.button_padding = Vec2::new(12.0, 6.0);
+        // Spacing, padding and type are set with the palette, in
+        // theme::apply_style.
         style.spacing.slider_width = 240.0;
-        style.spacing.combo_width = 180.0;
-        // Numbers read in Geist Mono, so a column of values lines up digit for
-        // digit and a value that changes does not jitter its neighbours.
-        style.drag_value_text_style = egui::TextStyle::Monospace;
         // Nothing here is text to copy, and selectable labels would swallow
         // the drags that move the window by its title bar.
         style.interaction.selectable_labels = false;
@@ -1044,13 +1071,13 @@ impl SettingsApp {
         // In a card, a title starts a new group: it ends the card above
         // and sits between the two.
         let draw = |ui: &mut egui::Ui| {
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             ui.label(
                 RichText::new(title)
-                    .font(theme::semibold(theme::SIZE_LABEL))
-                    .color(theme::text_secondary()),
+                    .font(theme::semibold(theme::SIZE_HELP))
+                    .color(theme::text_tertiary()),
             );
-            ui.add_space(8.0);
+            ui.add_space(2.0);
         };
         Self::card_break(ui, draw);
     }
@@ -1133,7 +1160,11 @@ impl SettingsApp {
 
     /// One labelled slider on its own line: a short label in a fixed column,
     /// then the slider filling the rest. Returns whether the value changed.
-    fn slider_line(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> bool {
+    fn slider_line(
+        ui: &mut egui::Ui,
+        label: &str,
+        slider: controls::Slider<'_, impl egui::emath::Numeric>,
+    ) -> bool {
         Self::row_begin(ui);
         let changed = ui
             .horizontal(|ui| {
@@ -1264,14 +1295,10 @@ impl SettingsApp {
         ui.painter().rect(
             rect,
             Rounding::same(8.0),
-            Color32::from_black_alpha(45),
+            theme::field(),
             Stroke::new(
                 1.0,
-                lerp_color(
-                    Color32::from_white_alpha(12),
-                    theme::accent().gamma_multiply(0.8),
-                    ring,
-                ),
+                lerp_color(theme::outline(), theme::accent().gamma_multiply(0.8), ring),
             ),
         );
         paint_glyph(
@@ -1924,18 +1951,14 @@ impl SettingsApp {
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let start = egui::Button::new(
-                RichText::new(if view.running { "Pause" } else { "Start" })
-                    .color(theme::on_accent()),
-            )
-            .fill(theme::accent());
+            let start = controls::Btn::new(if view.running { "Pause" } else { "Start" }).primary();
             if ui.add(start).clicked() {
                 crate::notch::timer::toggle(&cfg.notch.timer);
             }
-            if ui.button("Skip").clicked() {
+            if controls::button(ui, "Skip").clicked() {
                 crate::notch::timer::skip(&cfg.notch.timer);
             }
-            if ui.button("Reset").clicked() {
+            if controls::button(ui, "Reset").clicked() {
                 crate::notch::timer::reset();
             }
         });
@@ -1956,20 +1979,20 @@ impl SettingsApp {
                 *changed |= Self::slider_line(
                     ui,
                     "Focus",
-                    egui::Slider::new(&mut t.focus_mins, 1..=120).suffix(" min"),
+                    controls::Slider::new(&mut t.focus_mins, 1..=120).suffix(" min"),
                 );
                 *changed |= Self::slider_line(
                     ui,
                     "Break",
-                    egui::Slider::new(&mut t.short_break_mins, 1..=30).suffix(" min"),
+                    controls::Slider::new(&mut t.short_break_mins, 1..=30).suffix(" min"),
                 );
                 *changed |= Self::slider_line(
                     ui,
                     "Long break",
-                    egui::Slider::new(&mut t.long_break_mins, 1..=60).suffix(" min"),
+                    controls::Slider::new(&mut t.long_break_mins, 1..=60).suffix(" min"),
                 );
                 *changed |=
-                    Self::slider_line(ui, "Rounds", egui::Slider::new(&mut t.rounds, 1..=8));
+                    Self::slider_line(ui, "Rounds", controls::Slider::new(&mut t.rounds, 1..=8));
             },
         );
         if ui
@@ -2006,7 +2029,7 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::TextEdit::singleline(&mut cal.source)
+                        controls::field(&mut cal.source)
                             .hint_text(
                                 RichText::new(
                                     "https://calendar.google.com/calendar/ical/.../basic.ics",
@@ -2033,7 +2056,8 @@ impl SettingsApp {
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, tone);
             ui.label(RichText::new(text).size(theme::SIZE_HELP).color(tone));
-            if !cal.source.trim().is_empty() && ui.small_button("Refresh now").clicked() {
+            if !cal.source.trim().is_empty() && controls::small_button(ui, "Refresh now").clicked()
+            {
                 calendar::refresh_now();
             }
         });
@@ -2045,7 +2069,7 @@ impl SettingsApp {
 
         Self::row_stacked(ui, "Check for changes every", None, |ui| {
             *changed |= ui
-                .add(egui::Slider::new(&mut cal.refresh_mins, 5..=120).suffix(" min"))
+                .add(controls::Slider::new(&mut cal.refresh_mins, 5..=120).suffix(" min"))
                 .changed();
         });
 
@@ -2365,7 +2389,7 @@ impl SettingsApp {
                 let floor = (crate::config::SettingsWindowConfig::MIN_GLASS * 100.0).round();
                 if ui
                     .add(
-                        egui::Slider::new(&mut pct, floor..=100.0)
+                        controls::Slider::new(&mut pct, floor..=100.0)
                             .fixed_decimals(0)
                             .suffix("%"),
                     )
@@ -2475,7 +2499,7 @@ impl SettingsApp {
         let mut readonly = shown.as_str();
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut readonly)
+                controls::field(&mut readonly)
                     .desired_width(ui.available_width() - 104.0)
                     // Same height as the button beside it, with room
                     // round the text.
@@ -2485,7 +2509,7 @@ impl SettingsApp {
                     .font(egui::FontId::proportional(11.5)),
             );
             if ui
-                .add(egui::Button::new("Copy path").min_size(Vec2::new(92.0, 30.0)))
+                .add(controls::Btn::new("Copy path").min_size(Vec2::new(92.0, 30.0)))
                 .on_hover_text("Copy the settings file path to the clipboard")
                 .clicked()
             {
@@ -2564,7 +2588,7 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::TextEdit::multiline(temp_text)
+                        controls::area(temp_text)
                             .desired_rows(4)
                             .desired_width(f32::INFINITY),
                     )
@@ -2583,18 +2607,18 @@ impl SettingsApp {
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Hydration Reminder").clicked() {
+            if controls::button(ui, "Hydration Reminder").clicked() {
                 *temp_text =
                     "💧 REMINDER: Drink water & stay hydrated! • Take a 5-min break 🌿".to_string();
                 cfg.text = temp_text.clone();
                 *changed = true;
             }
-            if ui.button("Focus Mode").clicked() {
+            if controls::button(ui, "Focus Mode").clicked() {
                 *temp_text = "🚀 STAY FOCUSED • Deep Work Active • Finish Tasks 🏆".to_string();
                 cfg.text = temp_text.clone();
                 *changed = true;
             }
-            if ui.button("Hindi / CJK Sample").clicked() {
+            if controls::button(ui, "Hindi / CJK Sample").clicked() {
                 *temp_text = "हरि प\u{941}र\u{941}ष जगद\u{94d}बन\u{94d}ध\u{941} महाउद\u{94d}धरण • 欢迎光临 • 双手合十 🌸"
                     .to_string();
                 cfg.text = temp_text.clone();
@@ -2616,7 +2640,7 @@ impl SettingsApp {
                 if ui
                     .add_enabled(
                         cfg.marquee.scroll,
-                        egui::Slider::new(&mut cfg.phrase_spacing, 1..=50).suffix(" spaces"),
+                        controls::Slider::new(&mut cfg.phrase_spacing, 1..=50).suffix(" spaces"),
                     )
                     .changed()
                 {
@@ -2686,20 +2710,20 @@ impl SettingsApp {
                 *changed |= Self::slider_line(
                     ui,
                     "Panel",
-                    egui::Slider::new(&mut cfg.marquee.font_size, 0.0..=120.0)
+                    controls::Slider::new(&mut cfg.marquee.font_size, 0.0..=120.0)
                         .step_by(0.5)
                         .custom_formatter(|v, _| Self::size_text(v)),
                 );
                 *changed |= Self::slider_line(
                     ui,
                     "Pill",
-                    egui::Slider::new(&mut cfg.marquee.pill_font_size, 0.0..=64.0)
+                    controls::Slider::new(&mut cfg.marquee.pill_font_size, 0.0..=64.0)
                         .step_by(0.5)
                         .custom_formatter(|v, _| Self::size_text(v)),
                 );
                 ui.horizontal(|ui| {
                     ui.add_space(SLIDER_LABEL_WIDTH);
-                    if ui.small_button("Reset all").clicked() {
+                    if controls::small_button(ui, "Reset all").clicked() {
                         cfg.marquee = Default::default();
                         *changed = true;
                     }
@@ -2717,18 +2741,18 @@ impl SettingsApp {
                 .num_columns(2)
                 .spacing([24.0, 10.0])
                 .show(ui, |ui| {
-                    if ui.toggle(&mut cfg.edges.top, "Top").changed() {
+                    if controls::check(ui, &mut cfg.edges.top, "Top").changed() {
                         *changed = true;
                     }
-                    if ui.toggle(&mut cfg.edges.right, "Right").changed() {
+                    if controls::check(ui, &mut cfg.edges.right, "Right").changed() {
                         *changed = true;
                     }
                     ui.end_row();
 
-                    if ui.toggle(&mut cfg.edges.bottom, "Bottom").changed() {
+                    if controls::check(ui, &mut cfg.edges.bottom, "Bottom").changed() {
                         *changed = true;
                     }
-                    if ui.toggle(&mut cfg.edges.left, "Left").changed() {
+                    if controls::check(ui, &mut cfg.edges.left, "Left").changed() {
                         *changed = true;
                     }
                     ui.end_row();
@@ -2738,7 +2762,7 @@ impl SettingsApp {
         ui.add_space(16.0);
         Self::row_stacked(ui, "Strip Thickness", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.thickness, 16..=100).suffix(" px"))
+                .add(controls::Slider::new(&mut cfg.thickness, 16..=100).suffix(" px"))
                 .changed()
             {
                 *changed = true;
@@ -2762,8 +2786,11 @@ impl SettingsApp {
             ("Bottom", &mut pad.bottom),
             ("Left", &mut pad.left),
         ] {
-            *changed |=
-                Self::slider_line(ui, label, egui::Slider::new(value, 0..=800).suffix(" px"));
+            *changed |= Self::slider_line(
+                ui,
+                label,
+                controls::Slider::new(value, 0..=800).suffix(" px"),
+            );
         }
     }
 
@@ -2782,7 +2809,7 @@ impl SettingsApp {
                 "Microsoft YaHei",
                 "Yu Gothic",
             ];
-            egui::ComboBox::from_id_salt("font_family_combo")
+            controls::combo("font_family_combo")
                 .selected_text(cfg.font.family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
@@ -2795,7 +2822,7 @@ impl SettingsApp {
 
         Self::row_stacked(ui, "Font size", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.font.size, 10.0..=70.0).suffix(" pt"))
+                .add(controls::Slider::new(&mut cfg.font.size, 10.0..=70.0).suffix(" pt"))
                 .changed()
             {
                 *changed = true;
@@ -2803,11 +2830,11 @@ impl SettingsApp {
         });
 
         ui.horizontal(|ui| {
-            if ui.toggle(&mut cfg.font.bold, "Bold").changed() {
+            if controls::check(ui, &mut cfg.font.bold, "Bold").changed() {
                 *changed = true;
             }
             ui.add_space(16.0);
-            if ui.toggle(&mut cfg.font.italic, "Italic").changed() {
+            if controls::check(ui, &mut cfg.font.italic, "Italic").changed() {
                 *changed = true;
             }
         });
@@ -2840,7 +2867,7 @@ impl SettingsApp {
 
         Self::row_stacked(ui, "Scroll Speed", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).suffix(" px/s"))
+                .add(controls::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).suffix(" px/s"))
                 .changed()
             {
                 *changed = true;
@@ -2926,7 +2953,7 @@ impl SettingsApp {
         if Self::slider_line(
             ui,
             "Exactly",
-            egui::Slider::new(&mut secs, 5.0..=14400.0)
+            controls::Slider::new(&mut secs, 5.0..=14400.0)
                 .logarithmic(true)
                 .custom_formatter(|v, _| flash_interval_text(v)),
         ) {
@@ -2942,7 +2969,7 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::Slider::new(&mut cfg.flash.duration_secs, 1.0..=60.0)
+                        controls::Slider::new(&mut cfg.flash.duration_secs, 1.0..=60.0)
                             .suffix(" s")
                             .step_by(0.5),
                     )
@@ -3011,12 +3038,15 @@ impl SettingsApp {
                             // Right-to-left so the button claims its width
                             // first and the field takes exactly what is left.
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Remove").clicked() {
+                                if ui
+                                    .add(controls::Btn::new("Remove").small().danger())
+                                    .clicked()
+                                {
                                     remove = Some(i);
                                 }
                                 if ui
                                     .add(
-                                        egui::TextEdit::singleline(text)
+                                        controls::field(text)
                                             .desired_width(ui.available_width())
                                             .hint_text(
                                                 RichText::new(
@@ -3038,7 +3068,7 @@ impl SettingsApp {
                         *changed = true;
                     }
                     if ui
-                        .add_enabled(cfg.flash.texts.len() < 8, egui::Button::new("Add message"))
+                        .add_enabled(cfg.flash.texts.len() < 8, controls::Btn::new("Add message"))
                         .clicked()
                     {
                         cfg.flash.texts.push(String::new());
@@ -3068,10 +3098,13 @@ impl SettingsApp {
                             // Buttons first, in right-to-left, so the path
                             // field gets exactly the width actually left.
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Remove").clicked() {
+                                if ui
+                                    .add(controls::Btn::new("Remove").small().danger())
+                                    .clicked()
+                                {
                                     remove = Some(i);
                                 }
-                                if ui.button("Browse...").clicked() {
+                                if controls::button(ui, "Browse...").clicked() {
                                     if let Some(picked) =
                                         filedlg::pick_image(path, "Choose a flash image")
                                     {
@@ -3081,7 +3114,7 @@ impl SettingsApp {
                                 }
                                 if ui
                                     .add(
-                                        egui::TextEdit::singleline(path)
+                                        controls::field(path)
                                             .desired_width(ui.available_width())
                                             .hint_text(
                                                 RichText::new("C:\\Users\\...\\flash.jpg")
@@ -3101,7 +3134,7 @@ impl SettingsApp {
                         *changed = true;
                     }
                     if ui
-                        .add_enabled(cfg.flash.images.len() < 8, egui::Button::new("Add image"))
+                        .add_enabled(cfg.flash.images.len() < 8, controls::Btn::new("Add image"))
                         .clicked()
                     {
                         cfg.flash.images.push(String::new());
@@ -3117,7 +3150,7 @@ impl SettingsApp {
                 |ui| {
                     if ui
                         .add(
-                            egui::Slider::new(&mut cfg.flash.image_scale, 0.1..=1.0)
+                            controls::Slider::new(&mut cfg.flash.image_scale, 0.1..=1.0)
                                 .fixed_decimals(2)
                                 .suffix("×"),
                         )
@@ -3145,7 +3178,7 @@ impl SettingsApp {
                 "Microsoft YaHei",
                 "Yu Gothic",
             ];
-            egui::ComboBox::from_id_salt("flash_font_combo")
+            controls::combo("flash_font_combo")
                 .selected_text(cfg.flash.font.family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
@@ -3167,7 +3200,9 @@ impl SettingsApp {
             ),
             |ui| {
                 if ui
-                    .add(egui::Slider::new(&mut cfg.flash.font.size, 12.0..=400.0).suffix(" pt"))
+                    .add(
+                        controls::Slider::new(&mut cfg.flash.font.size, 12.0..=400.0).suffix(" pt"),
+                    )
                     .changed()
                 {
                     *changed = true;
@@ -3176,11 +3211,11 @@ impl SettingsApp {
         );
 
         ui.horizontal(|ui| {
-            if ui.toggle(&mut cfg.flash.font.bold, "Bold").changed() {
+            if controls::check(ui, &mut cfg.flash.font.bold, "Bold").changed() {
                 *changed = true;
             }
             ui.add_space(16.0);
-            if ui.toggle(&mut cfg.flash.font.italic, "Italic").changed() {
+            if controls::check(ui, &mut cfg.flash.font.italic, "Italic").changed() {
                 *changed = true;
             }
         });
@@ -3207,7 +3242,10 @@ impl SettingsApp {
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .add_enabled(color_count > 1, egui::Button::new("Remove"))
+                                .add_enabled(
+                                    color_count > 1,
+                                    controls::Btn::new("Remove").small().danger(),
+                                )
                                 .clicked()
                             {
                                 remove = Some(i);
@@ -3233,7 +3271,7 @@ impl SettingsApp {
                     if ui
                         .add_enabled(
                             cfg.flash.text_colors.len() < 6,
-                            egui::Button::new("Add color"),
+                            controls::Btn::new("Add color"),
                         )
                         .clicked()
                     {
@@ -3288,7 +3326,7 @@ impl SettingsApp {
                 |ui| {
                     if ui
                         .add(
-                            egui::Slider::new(&mut cfg.flash.shine_speed_secs, 0.2..=5.0)
+                            controls::Slider::new(&mut cfg.flash.shine_speed_secs, 0.2..=5.0)
                                 .suffix(" s")
                                 .step_by(0.1),
                         )
@@ -3332,7 +3370,7 @@ impl SettingsApp {
                 let mut pct = (cfg.flash.bg_strength.clamp(0.0, 1.0) * 100.0).round() as i32;
                 if ui
                     .add(
-                        egui::Slider::new(&mut pct, 0..=100)
+                        controls::Slider::new(&mut pct, 0..=100)
                             .custom_formatter(|v, _| format!("{}%", v.round() as i64)),
                     )
                     .changed()
@@ -3352,7 +3390,9 @@ impl SettingsApp {
             ),
             |ui| {
                 if ui
-                    .add(egui::Slider::new(&mut cfg.flash.bg_padding, 0.0..=200.0).suffix(" px"))
+                    .add(
+                        controls::Slider::new(&mut cfg.flash.bg_padding, 0.0..=200.0).suffix(" px"),
+                    )
                     .changed()
                 {
                     *changed = true;
@@ -3381,7 +3421,7 @@ impl SettingsApp {
             "Style",
             Some("How the flash arrives — and how it leaves. Each style covers both halves."),
             |ui| {
-                egui::ComboBox::from_id_salt("flash_anim_combo")
+                controls::combo("flash_anim_combo")
                     .selected_text(cfg.flash.anim.label())
                     .show_ui(ui, |ui| {
                         for anim in FlashAnim::ALL {
@@ -3401,7 +3441,7 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::Slider::new(&mut cfg.flash.anim_speed_secs, 0.1..=3.0)
+                        controls::Slider::new(&mut cfg.flash.anim_speed_secs, 0.1..=3.0)
                             .suffix(" s")
                             .step_by(0.05),
                     )
@@ -3434,7 +3474,7 @@ impl SettingsApp {
                 })
                 .unwrap_or_else(|| "Display 1".to_string());
 
-            egui::ComboBox::from_id_salt("flash_monitor_combo")
+            controls::combo("flash_monitor_combo")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     for (i, m) in monitors.iter().enumerate() {
@@ -3483,7 +3523,7 @@ impl SettingsApp {
         ui.add_space(8.0);
         Self::row_inline(ui, "Default Collapsed Face", |ui| {
             let current = cfg.notch.default_collapsed;
-            egui::ComboBox::from_id_salt("default_collapsed_face")
+            controls::combo("default_collapsed_face")
                 .selected_text(current.label())
                 .show_ui(ui, |ui| {
                     for mode in crate::config::CollapsedMode::ALL {
@@ -3560,14 +3600,14 @@ impl SettingsApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if cx.cfg.notch.notifications.windows_listener_enabled
-                && ui.button("Disconnect").clicked()
+                && ui.add(controls::Btn::new("Disconnect").danger()).clicked()
             {
                 cx.cfg.notch.notifications.windows_listener_enabled = false;
                 *cx.changed = true;
                 *cx.native_notification_action = Some(NativeNotificationAction::Disconnect);
             }
             if !crate::native_notifications::is_connected()
-                && ui.button("Connect Windows notifications…").clicked()
+                && controls::button(ui, "Connect Windows notifications…").clicked()
             {
                 *cx.native_notification_action = Some(NativeNotificationAction::Connect);
             }
@@ -3639,7 +3679,7 @@ impl SettingsApp {
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
         ui.horizontal(|ui| {
             let field = ui.add(
-                egui::TextEdit::singleline(&mut name)
+                controls::field(&mut name)
                     .hint_text(
                         RichText::new("App name, as it appears in its notifications")
                             .color(theme::text_tertiary()),
@@ -3647,7 +3687,7 @@ impl SettingsApp {
                     .desired_width(ui.available_width() - 70.0),
             );
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Add").clicked() || entered) && !name.trim().is_empty() {
+            if (controls::button(ui, "Add").clicked() || entered) && !name.trim().is_empty() {
                 let new = name.trim().to_owned();
                 if !notes
                     .allowed_apps
@@ -3677,7 +3717,7 @@ impl SettingsApp {
                         .color(theme::text_tertiary()),
                 );
                 for app in missing {
-                    if ui.small_button(format!("+ {app}")).clicked() {
+                    if controls::small_button(ui, format!("+ {app}")).clicked() {
                         notes.allowed_apps.push(app.to_owned());
                         edited = true;
                     }
@@ -3774,7 +3814,7 @@ impl SettingsApp {
             |ui| {
                 *changed |= ui
                     .add(
-                        egui::Slider::new(
+                        controls::Slider::new(
                             &mut cfg.notch.notifications.toast_duration_secs,
                             2.0..=10.0,
                         )
@@ -3786,7 +3826,7 @@ impl SettingsApp {
         );
 
         Self::row_inline(ui, "Border animation", |ui| {
-            egui::ComboBox::from_id_salt("notif_glow_style")
+            controls::combo("notif_glow_style")
                 .selected_text(cfg.notch.notifications.glow_style.label())
                 .show_ui(ui, |ui| {
                     for style in crate::config::NotificationGlowStyle::ALL {
@@ -3830,7 +3870,7 @@ impl SettingsApp {
                 Some("And again at half of it."),
                 |ui| {
                     *changed |= ui
-                        .add(egui::Slider::new(&mut battery.low_pct, 5..=50).suffix("%"))
+                        .add(controls::Slider::new(&mut battery.low_pct, 5..=50).suffix("%"))
                         .changed();
                 },
             );
@@ -3854,7 +3894,7 @@ impl SettingsApp {
             cfg.notch.notifications.webhook_port
         );
         Self::row_inline(ui, "Address", |ui| {
-            if ui.small_button("Copy").clicked() {
+            if ui.add(controls::Btn::new("Copy").small().ghost()).clicked() {
                 ui.ctx().copy_text(url.clone());
             }
             ui.label(
@@ -3869,7 +3909,7 @@ impl SettingsApp {
              -d '{{\"app\":\"Build\",\"title\":\"Done\",\"body\":\"All tests passed\"}}'"
         );
         Frame::none()
-            .fill(Color32::from_black_alpha(70))
+            .fill(theme::field())
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
@@ -3885,7 +3925,10 @@ impl SettingsApp {
             });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.small_button("Copy example").clicked() {
+            if ui
+                .add(controls::Btn::new("Copy example").small().ghost())
+                .clicked()
+            {
                 ui.ctx().copy_text(example.clone());
             }
         });
@@ -3893,7 +3936,7 @@ impl SettingsApp {
         Self::divider(ui);
         Self::section_title(ui, "Try it");
         ui.horizontal(|ui| {
-            if ui.button("Send a test notification").clicked() {
+            if controls::button(ui, "Send a test notification").clicked() {
                 crate::notch::notify::global_store().write().push(
                     "Venu",
                     "This is a test",
@@ -3903,7 +3946,10 @@ impl SettingsApp {
                     &[],
                 );
             }
-            if ui.button("Clear all notifications").clicked() {
+            if ui
+                .add(controls::Btn::new("Clear all notifications").danger())
+                .clicked()
+            {
                 crate::notch::notify::global_store().write().clear_all();
             }
         });
@@ -3920,23 +3966,23 @@ impl SettingsApp {
             *changed |= Self::slider_line(
                 ui,
                 "Width",
-                egui::Slider::new(&mut n.collapsed_width, 60..=900).suffix(" px"),
+                controls::Slider::new(&mut n.collapsed_width, 60..=900).suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
                 "Height",
-                egui::Slider::new(&mut n.collapsed_height, 18..=120).suffix(" px"),
+                controls::Slider::new(&mut n.collapsed_height, 18..=120).suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
                 "Padding (V)",
-                egui::Slider::new(&mut n.pill_padding_y, 0..=NotchConfig::MAX_PILL_PADDING)
+                controls::Slider::new(&mut n.pill_padding_y, 0..=NotchConfig::MAX_PILL_PADDING)
                     .suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
                 "Padding (H)",
-                egui::Slider::new(&mut n.pill_padding_x, 0..=NotchConfig::MAX_PILL_PADDING_X)
+                controls::Slider::new(&mut n.pill_padding_x, 0..=NotchConfig::MAX_PILL_PADDING_X)
                     .suffix(" px"),
             );
         });
@@ -3945,12 +3991,12 @@ impl SettingsApp {
             *changed |= Self::slider_line(
                 ui,
                 "Width",
-                egui::Slider::new(&mut n.expanded_width, 320..=2200).suffix(" px"),
+                controls::Slider::new(&mut n.expanded_width, 320..=2200).suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
                 "Height",
-                egui::Slider::new(&mut n.expanded_height, 120..=900).suffix(" px"),
+                controls::Slider::new(&mut n.expanded_height, 120..=900).suffix(" px"),
             );
         });
     }
@@ -3976,7 +4022,7 @@ impl SettingsApp {
                 })
                 .unwrap_or_else(|| "Display 1".to_string());
 
-            egui::ComboBox::from_id_salt("notch_monitor_combo")
+            controls::combo("notch_monitor_combo")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     for (i, m) in monitors.iter().enumerate() {
@@ -4013,12 +4059,12 @@ impl SettingsApp {
                 *changed |= Self::slider_line(
                     ui,
                     "Sideways",
-                    egui::Slider::new(&mut cfg.notch.offset_x, -2000..=2000).suffix(" px"),
+                    controls::Slider::new(&mut cfg.notch.offset_x, -2000..=2000).suffix(" px"),
                 );
                 *changed |= Self::slider_line(
                     ui,
                     "Down",
-                    egui::Slider::new(&mut cfg.notch.offset_y, 0..=1200).suffix(" px"),
+                    controls::Slider::new(&mut cfg.notch.offset_y, 0..=1200).suffix(" px"),
                 );
             },
         );
@@ -4060,7 +4106,7 @@ impl SettingsApp {
                 "Arial",
                 "Microsoft YaHei",
             ];
-            egui::ComboBox::from_id_salt("notch_font_combo")
+            controls::combo("notch_font_combo")
                 .selected_text(cfg.notch.font_family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
@@ -4088,7 +4134,8 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::Slider::new(&mut cfg.notch.collapse_delay_ms, 0..=1500).suffix(" ms"),
+                        controls::Slider::new(&mut cfg.notch.collapse_delay_ms, 0..=1500)
+                            .suffix(" ms"),
                     )
                     .changed()
                 {
@@ -4119,7 +4166,7 @@ impl SettingsApp {
         Self::slider_line(
             ui,
             label,
-            egui::Slider::new(value, 0.0..=ShapeConfig::MAX_STRENGTH)
+            controls::Slider::new(value, 0.0..=ShapeConfig::MAX_STRENGTH)
                 .step_by(0.05)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                 .custom_parser(|s| {
@@ -4136,14 +4183,12 @@ impl SettingsApp {
     /// A "None or a slide" picker for one side of the split pill.
     fn side_picker(ui: &mut egui::Ui, id: &str, value: &mut Option<SlideKind>, changed: &mut bool) {
         let text = value.map(|k| k.label()).unwrap_or("Nothing");
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(text)
-            .show_ui(ui, |ui| {
-                *changed |= controls::pick(ui, value, None, "Nothing").clicked();
-                for kind in SlideKind::ALL {
-                    *changed |= controls::pick(ui, value, Some(kind), kind.label()).clicked();
-                }
-            });
+        controls::combo(id).selected_text(text).show_ui(ui, |ui| {
+            *changed |= controls::pick(ui, value, None, "Nothing").clicked();
+            for kind in SlideKind::ALL {
+                *changed |= controls::pick(ui, value, Some(kind), kind.label()).clicked();
+            }
+        });
     }
 
     fn sec_notch_layout(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -4203,7 +4248,7 @@ impl SettingsApp {
                         .size(theme::SIZE_HELP)
                         .color(theme::text_secondary()),
                     );
-                    if ui.small_button("Add it").clicked() {
+                    if controls::small_button(ui, "Add it").clicked() {
                         cfg.notch.slides.push(kind);
                         *changed = true;
                     }
@@ -4244,14 +4289,10 @@ impl SettingsApp {
                 "Show a pod for",
                 Some("In priority order: when more is live than fits, the first ones win. A pod never repeats a face already on the pill."),
                 |ui| {
-                    *changed |= ui
-                        .toggle(&mut pods.agents, "Coding agents at work")
-                        .changed();
-                    *changed |= ui.toggle(&mut pods.timer, "A running focus timer").changed();
-                    *changed |= ui
-                        .toggle(&mut pods.calendar, "A meeting now or coming up")
-                        .changed();
-                    *changed |= ui.toggle(&mut pods.media, "Music that is playing").changed();
+                    *changed |= controls::check(ui, &mut pods.agents, "Coding agents at work").changed();
+                    *changed |= controls::check(ui, &mut pods.timer, "A running focus timer").changed();
+                    *changed |= controls::check(ui, &mut pods.calendar, "A meeting now or coming up").changed();
+                    *changed |= controls::check(ui, &mut pods.media, "Music that is playing").changed();
                 },
             );
 
@@ -4263,7 +4304,7 @@ impl SettingsApp {
                     |ui| {
                         *changed |= ui
                             .add(
-                                egui::Slider::new(&mut pods.calendar_lead_mins, 1..=60)
+                                controls::Slider::new(&mut pods.calendar_lead_mins, 1..=60)
                                     .suffix(" min"),
                             )
                             .changed();
@@ -4289,7 +4330,7 @@ impl SettingsApp {
                                     .font(egui::FontId::monospace(12.0))
                                     .color(theme::text_secondary()),
                             );
-                            if ui.small_button("Copy").clicked() {
+                            if ui.add(controls::Btn::new("Copy").small().ghost()).clicked() {
                                 ui.ctx().copy_text(example.clone());
                             }
                         });
@@ -4373,9 +4414,9 @@ impl SettingsApp {
             Some("Brackets draw the outline only round the corners. Bevel adds a second line just inside it. Tab hangs a small handle under the middle of the resting pill."),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    tuned |= ui.toggle(&mut look.brackets, "Brackets").changed();
-                    tuned |= ui.toggle(&mut look.bevel, "Bevel").changed();
-                    tuned |= ui.toggle(&mut look.tab, "Tab").changed();
+                    tuned |= controls::check(ui, &mut look.brackets, "Brackets").changed();
+                    tuned |= controls::check(ui, &mut look.bevel, "Bevel").changed();
+                    tuned |= controls::check(ui, &mut look.tab, "Tab").changed();
                 });
             },
         );
@@ -4387,14 +4428,14 @@ impl SettingsApp {
                 tuned |= Self::slider_line(
                     ui,
                     "Pill",
-                    egui::Slider::new(&mut look.corner_radius, 0.0..=ShapeConfig::MAX_RADIUS)
+                    controls::Slider::new(&mut look.corner_radius, 0.0..=ShapeConfig::MAX_RADIUS)
                         .step_by(1.0)
                         .suffix(" px"),
                 );
                 tuned |= Self::slider_line(
                     ui,
                     "Panel",
-                    egui::Slider::new(&mut look.corner_radius_open, 0.0..=ShapeConfig::MAX_RADIUS)
+                    controls::Slider::new(&mut look.corner_radius_open, 0.0..=ShapeConfig::MAX_RADIUS)
                         .step_by(1.0)
                         .suffix(" px"),
                 );
@@ -4412,14 +4453,14 @@ impl SettingsApp {
                 tuned |= Self::slider_line(
                     ui,
                     "Pill",
-                    egui::Slider::new(&mut look.shoulder, 0.0..=ShapeConfig::MAX_SHOULDER)
+                    controls::Slider::new(&mut look.shoulder, 0.0..=ShapeConfig::MAX_SHOULDER)
                         .step_by(1.0)
                         .suffix(" px"),
                 );
                 tuned |= Self::slider_line(
                     ui,
                     "Panel",
-                    egui::Slider::new(&mut look.shoulder_open, 0.0..=ShapeConfig::MAX_SHOULDER)
+                    controls::Slider::new(&mut look.shoulder_open, 0.0..=ShapeConfig::MAX_SHOULDER)
                         .step_by(1.0)
                         .suffix(" px"),
                 );
@@ -4442,7 +4483,7 @@ impl SettingsApp {
             },
         );
 
-        if *look != ShapeConfig::default() && ui.button("Reset to Classic").clicked() {
+        if *look != ShapeConfig::default() && controls::button(ui, "Reset to Classic").clicked() {
             *look = ShapeConfig::default();
             *changed = true;
         }
@@ -4470,7 +4511,7 @@ impl SettingsApp {
 
         let fx = &mut cfg.notch.border_effect;
         Self::row_inline(ui, "Effect", |ui| {
-            egui::ComboBox::from_id_salt("notch_border_effect")
+            controls::combo("notch_border_effect")
                 .selected_text(fx.effect.label())
                 .show_ui(ui, |ui| {
                     for effect in BorderEffect::ALL {
@@ -4479,7 +4520,7 @@ impl SettingsApp {
                         }
                     }
                 });
-            if fx.effect != BorderEffect::Off && ui.button("Preview").clicked() {
+            if fx.effect != BorderEffect::Off && controls::button(ui, "Preview").clicked() {
                 fx.preview = fx.preview.wrapping_add(1);
                 *changed = true;
             }
@@ -4535,7 +4576,7 @@ impl SettingsApp {
                 |ui| {
                     if ui
                         .add(
-                            egui::Slider::new(
+                            controls::Slider::new(
                                 &mut fx.interval_secs,
                                 BorderEffectConfig::MIN_INTERVAL_SECS
                                     ..=BorderEffectConfig::MAX_INTERVAL_SECS,
@@ -4560,7 +4601,7 @@ impl SettingsApp {
             Self::row_stacked(ui, label, Some(help), |ui| {
                 if ui
                     .add(
-                        egui::Slider::new(&mut fx.duration_secs, 0.8..=8.0)
+                        controls::Slider::new(&mut fx.duration_secs, 0.8..=8.0)
                             .step_by(0.1)
                             .suffix(" s"),
                     )
@@ -4590,7 +4631,7 @@ impl SettingsApp {
         Self::row_stacked(ui, "Heading", Some("Small label above the line."), |ui| {
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut cfg.status.heading)
+                    controls::field(&mut cfg.status.heading)
                         .desired_width(f32::INFINITY)
                         .hint_text(RichText::new("TODAY").color(theme::text_tertiary())),
                 )
@@ -4603,7 +4644,7 @@ impl SettingsApp {
         Self::row_stacked(ui, "Focus", None, |ui| {
             if ui
                 .add(
-                    egui::TextEdit::multiline(&mut cfg.status.focus)
+                    controls::area(&mut cfg.status.focus)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .hint_text(
@@ -4629,19 +4670,22 @@ impl SettingsApp {
         let mut remove: Option<usize> = None;
         for (i, item) in cfg.status.items.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                if ui.toggle(&mut item.done, "").changed() {
+                if controls::check(ui, &mut item.done, "").changed() {
                     *changed = true;
                 }
                 // Right-to-left so the button claims its own width first and
                 // the field takes exactly what is left. Subtracting a guessed
                 // button width instead is what pushed it off the panel.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Remove").clicked() {
+                    if ui
+                        .add(controls::Btn::new("Remove").small().danger())
+                        .clicked()
+                    {
                         remove = Some(i);
                     }
                     if ui
                         .add(
-                            egui::TextEdit::singleline(&mut item.text)
+                            controls::field(&mut item.text)
                                 .desired_width(ui.available_width())
                                 .hint_text(
                                     RichText::new("Something else today")
@@ -4666,7 +4710,7 @@ impl SettingsApp {
         // Past about six the list stops fitting the panel and starts spilling
         // into a "+N more" line, which is a worse read than a shorter list.
         if ui
-            .add_enabled(cfg.status.items.len() < 8, egui::Button::new("Add item"))
+            .add_enabled(cfg.status.items.len() < 8, controls::Btn::new("Add item"))
             .clicked()
         {
             cfg.status.items.push(StatusItem::new(""));
@@ -4707,8 +4751,7 @@ impl SettingsApp {
                     } else {
                         "Browse for an image..."
                     };
-                    let browse = egui::Button::new(RichText::new(label).color(theme::on_accent()))
-                        .fill(theme::accent());
+                    let browse = controls::Btn::new(label).primary();
                     if ui.add(browse).clicked() {
                         if let Some(picked) = filedlg::pick_image(&wp.path, "Choose a wallpaper") {
                             wp.path = picked;
@@ -4720,7 +4763,10 @@ impl SettingsApp {
                         }
                     }
                     if has_image {
-                        if ui.button("Remove").clicked() {
+                        if ui
+                            .add(controls::Btn::new("Remove").small().danger())
+                            .clicked()
+                        {
                             wp.path.clear();
                             *changed = true;
                         }
@@ -4757,13 +4803,13 @@ impl SettingsApp {
                     *changed |= Self::slider_line(
                         ui,
                         "Zoom",
-                        egui::Slider::new(&mut wp.zoom, 1.0..=4.0)
+                        controls::Slider::new(&mut wp.zoom, 1.0..=4.0)
                             .fixed_decimals(2)
                             .suffix("x"),
                     );
                     ui.horizontal(|ui| {
                         ui.add_space(SLIDER_LABEL_WIDTH);
-                        if ui.small_button("Reset framing").clicked() {
+                        if controls::small_button(ui, "Reset framing").clicked() {
                             wp.focus_x = 0.5;
                             wp.focus_y = 0.5;
                             wp.zoom = 1.0;
@@ -4797,7 +4843,7 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        egui::TextEdit::singleline(&mut cfg.wallpaper.caption)
+                        controls::field(&mut cfg.wallpaper.caption)
                             .desired_width(f32::INFINITY)
                             .hint_text(
                                 RichText::new("Why this is on your screen")
@@ -4825,16 +4871,16 @@ impl SettingsApp {
         *changed |= Self::slider_line(
             ui,
             "Width",
-            egui::Slider::new(width, 0..=max_w).custom_formatter(|v, _| Self::size_text(v)),
+            controls::Slider::new(width, 0..=max_w).custom_formatter(|v, _| Self::size_text(v)),
         );
         *changed |= Self::slider_line(
             ui,
             "Height",
-            egui::Slider::new(height, 0..=max_h).custom_formatter(|v, _| Self::size_text(v)),
+            controls::Slider::new(height, 0..=max_h).custom_formatter(|v, _| Self::size_text(v)),
         );
         ui.horizontal(|ui| {
             ui.add_space(SLIDER_LABEL_WIDTH);
-            if ui.small_button("Match notch").clicked() {
+            if controls::small_button(ui, "Match notch").clicked() {
                 *width = 0;
                 *height = 0;
                 *changed = true;
@@ -5287,7 +5333,7 @@ impl eframe::App for SettingsApp {
         frame.rect_stroke(
             screen.shrink(0.5),
             Rounding::same(WINDOW_ROUNDING),
-            Stroke::new(1.0, Color32::from_white_alpha(30)),
+            Stroke::new(1.0, theme::outline()),
         );
 
         Self::resize_grips(ctx);
