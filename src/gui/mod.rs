@@ -133,7 +133,7 @@ const NAV_TREE_SECS: f32 = 0.18;
 
 /// The label column of a [`SettingsApp::slider_line`]. Fixed, so every slider
 /// on a page starts at the same x whatever its label says.
-const SLIDER_LABEL_WIDTH: f32 = 72.0;
+const SLIDER_LABEL_WIDTH: f32 = 84.0;
 
 /// Room left beside a slider for its value readout.
 const SLIDER_VALUE_WIDTH: f32 = 84.0;
@@ -972,13 +972,18 @@ impl SettingsApp {
     /// then the slider filling the rest. Returns whether the value changed.
     fn slider_line(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> bool {
         ui.horizontal(|ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(SLIDER_LABEL_WIDTH, 20.0), Sense::hover());
-            ui.painter().text(
-                rect.left_center(),
-                Align2::LEFT_CENTER,
-                label,
+            // The label column lines sliders up; a label too long for it
+            // widens its own line rather than running under the slider.
+            let galley = ui.painter().layout_no_wrap(
+                label.to_owned(),
                 egui::FontId::proportional(12.0),
+                theme::text_secondary(),
+            );
+            let width = SLIDER_LABEL_WIDTH.max(galley.size().x + 12.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+            ui.painter().galley(
+                rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0),
+                galley,
                 theme::text_secondary(),
             );
             ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
@@ -3754,13 +3759,13 @@ impl SettingsApp {
             );
             *changed |= Self::slider_line(
                 ui,
-                "Padding top & bottom",
+                "Padding (V)",
                 egui::Slider::new(&mut n.pill_padding_y, 0..=NotchConfig::MAX_PILL_PADDING)
                     .suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
-                "Padding left & right",
+                "Padding (H)",
                 egui::Slider::new(&mut n.pill_padding_x, 0..=NotchConfig::MAX_PILL_PADDING_X)
                     .suffix(" px"),
             );
