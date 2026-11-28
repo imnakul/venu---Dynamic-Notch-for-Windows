@@ -46,5 +46,17 @@
     "sha256": "a216f6f8d85c7228093e0ee5e258d9d377e6671f68acb4db1930b29583d0f331",
     "source_bytes": 4386,
     "source_sha256": "a216f6f8d85c7228093e0ee5e258d9d377e6671f68acb4db1930b29583d0f331"
+  },
+  {
+    "file": "Geist-Medium.ttf",
+    "url": "https://raw.githubusercontent.com/vercel/geist-font/main/fonts/Geist/ttf/Geist-Medium.ttf",
+    "bytes": 127660,
+    "sha256": "3a3b36f0d0b981f4857f7f00eeef4a5ee123605575d362ab31ee7c19e3d11f2f"
+  },
+  {
+    "file": "Geist-SemiBold.ttf",
+    "url": "https://raw.githubusercontent.com/vercel/geist-font/main/fonts/Geist/ttf/Geist-SemiBold.ttf",
+    "bytes": 127872,
+    "sha256": "b9f52322d6d20a7ff1e7fe1310ff12ec851aebb83d24f8b4f1d4149298f489b2"
   }
 ]

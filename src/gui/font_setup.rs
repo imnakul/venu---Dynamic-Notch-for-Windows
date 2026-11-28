@@ -15,6 +15,26 @@ fn font_definitions() -> egui::FontDefinitions {
         "GeistMono".to_owned(),
         egui::FontData::from_static(include_bytes!("../../fonts/GeistMono.ttf")),
     );
+    // Static weights beside the variable file: egui renders only a variable
+    // font's default (Regular) instance, so heavier type needs its own file.
+    for (name, bytes) in [
+        (
+            super::theme::MEDIUM,
+            &include_bytes!("../../fonts/Geist-Medium.ttf")[..],
+        ),
+        (
+            super::theme::SEMIBOLD,
+            &include_bytes!("../../fonts/Geist-SemiBold.ttf")[..],
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), egui::FontData::from_static(bytes));
+        fonts.families.insert(
+            egui::FontFamily::Name(name.into()),
+            vec![name.to_owned(), "NotoSansDevanagari".to_owned()],
+        );
+    }
     fonts.font_data.insert(
         "NotoSansDevanagari".to_owned(),
         egui::FontData::from_static(include_bytes!("../../NotoSansDevanagari.ttf")),
@@ -62,6 +82,13 @@ fn font_definitions() -> egui::FontDefinitions {
                 .or_default()
                 .insert(2, "SegoeEmoji".to_owned());
         }
+        for name in [super::theme::MEDIUM, super::theme::SEMIBOLD] {
+            fonts
+                .families
+                .entry(egui::FontFamily::Name(name.into()))
+                .or_default()
+                .push("SegoeEmoji".to_owned());
+        }
     }
 
     // Keep the prior bundled family available to configs that explicitly
@@ -101,6 +128,9 @@ mod tests {
             assert!(fonts.has_glyphs(&FontId::monospace(18.0), "CPU 0.0% नमस्ते"));
             // From Windows' own emoji font; egui's bundled set lacks it.
             assert!(fonts.has_glyphs(&FontId::proportional(18.0), "\u{1F64F}"));
+            // The heavier weights headings and labels use.
+            assert!(fonts.has_glyphs(&super::super::theme::medium(13.0), "Venu"));
+            assert!(fonts.has_glyphs(&super::super::theme::semibold(16.0), "Venu"));
         });
     }
 }

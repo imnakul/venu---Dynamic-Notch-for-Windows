@@ -71,7 +71,9 @@ impl Palette {
         };
         let film = |alpha: f32| Color32::from_white_alpha((alpha * 255.0).round() as u8);
 
-        let bg = 0.28 + 0.70 * s;
+        // Never thinner than this: below it a bright desktop behind the glass
+        // washes out small type, whatever its colour.
+        let bg = 0.48 + 0.50 * s;
         // A breath of the accent in the backgrounds: enough to make the
         // window feel like the user's, little enough that it never competes
         // with what is on it. A touch more on the rail than the page.
@@ -95,8 +97,8 @@ impl Palette {
             text_primary: Color32::from_rgb(244, 244, 247),
             // A touch brighter than on an opaque panel: the glass behind them
             // can be bright.
-            text_secondary: Color32::from_rgb(178, 178, 190),
-            text_tertiary: Color32::from_rgb(128, 128, 142),
+            text_secondary: Color32::from_rgb(204, 204, 214),
+            text_tertiary: Color32::from_rgb(158, 158, 172),
             accent: Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
             accent_wash: tint(rgb, 0.22),
             on_accent: if luma > 0.55 {
@@ -155,11 +157,13 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.divider);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text_secondary);
     v.widgets.inactive.bg_fill = pal.surface_hover;
-    v.widgets.inactive.weak_bg_fill = pal.surface;
+    // Buttons and dropdowns need a visible fill: at `surface` they read as
+    // plain text on glass.
+    v.widgets.inactive.weak_bg_fill = pal.surface_hover;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.divider);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text_primary);
     v.widgets.hovered.bg_fill = pal.surface_active;
-    v.widgets.hovered.weak_bg_fill = pal.surface_hover;
+    v.widgets.hovered.weak_bg_fill = pal.surface_active;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent.gamma_multiply(0.55));
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text_primary);
     v.widgets.active.bg_fill = pal.accent;
@@ -181,6 +185,21 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
         w.rounding = Rounding::same(7.0);
         w.expansion = 0.0;
     }
+
+    // Unstyled labels and buttons use the same size as every hand-set
+    // control label, so nothing drawn by egui itself stands out.
+    use egui::{FontId, TextStyle};
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(13.0));
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.combo_width = super::controls::DROPDOWN_WIDTH;
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::proportional(12.0));
 
     ctx.set_style(style);
 }
@@ -216,3 +235,31 @@ token!(
     accent_wash,
     on_accent,
 );
+
+// -- type ----------------------------------------------------------------
+//
+// One scale for the whole window. Weight comes from separate static font
+// files: egui draws only a variable font's default instance, so the bundled
+// variable Geist can only ever be Regular.
+
+/// Geist Medium: control labels.
+pub fn medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(MEDIUM.into()))
+}
+
+/// Geist SemiBold: page, section and group headings.
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
+
+pub const MEDIUM: &str = "GeistMedium";
+pub const SEMIBOLD: &str = "GeistSemiBold";
+
+/// The page title in the title bar.
+pub const SIZE_TITLE: f32 = 21.0;
+/// A section heading inside a page.
+pub const SIZE_HEADING: f32 = 16.0;
+/// Group subheads, control labels and control text.
+pub const SIZE_LABEL: f32 = 13.0;
+/// Help text under a label.
+pub const SIZE_HELP: f32 = 12.0;

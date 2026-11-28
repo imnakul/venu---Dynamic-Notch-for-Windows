@@ -27,7 +27,7 @@ impl SettingsApp {
                  state you cannot use, Reset controls (here, at the top right, or in the tray \
                  menu) puts all of this back.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(8.0);
@@ -59,7 +59,11 @@ impl SettingsApp {
         items: &mut [(&str, &mut bool)],
         changed: &mut bool,
     ) {
-        ui.label(RichText::new(label).size(13.0).color(theme::text_primary()));
+        ui.label(
+            RichText::new(label)
+                .font(theme::medium(theme::SIZE_LABEL))
+                .color(theme::text_primary()),
+        );
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(22.0, 10.0);
@@ -73,14 +77,14 @@ impl SettingsApp {
     fn note(ui: &mut egui::Ui, text: &str) {
         ui.label(
             RichText::new(text)
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
     }
 
     fn sec_opening(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "OPEN");
+        Self::section_title(ui, "Open");
         let input = &mut cx.cfg.notch.input;
         let mut hover = input.open_with.hovers();
         let mut click = input.open_with.clicks();
@@ -164,7 +168,7 @@ impl SettingsApp {
     }
 
     fn sec_closing(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "CLOSE");
+        Self::section_title(ui, "Close");
         let input = &mut cx.cfg.notch.input;
         Self::switches(
             ui,
@@ -194,7 +198,7 @@ impl SettingsApp {
     }
 
     fn sec_click_through(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "CLICKS PASS THROUGH");
+        Self::section_title(ui, "Clicks pass through");
         *cx.changed |= ui
             .toggle(
                 &mut cx.cfg.notch.click_through,
@@ -212,7 +216,7 @@ impl SettingsApp {
     }
 
     fn sec_menu_and_pages(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "RIGHT-CLICK MENU");
+        Self::section_title(ui, "Right-click menu");
         let input = &mut cx.cfg.notch.input;
         Self::switches(
             ui,
@@ -229,7 +233,7 @@ impl SettingsApp {
              while clicks pass through.",
         );
 
-        Self::section_title(ui, "CHANGE PAGES WITH THE WHEEL");
+        Self::section_title(ui, "Change pages with the wheel");
         let scroll = cx.cfg.notch.scroll_pages();
         let mut closed = scroll.applies(false);
         let mut open = scroll.applies(true);
@@ -255,13 +259,13 @@ impl SettingsApp {
     }
 
     fn sec_shortcuts(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "KEYBOARD SHORTCUTS");
+        Self::section_title(ui, "Keyboard shortcuts");
         ui.label(
             RichText::new(
                 "Work from any app. Click a shortcut, then press the keys you want; it needs \
                  Ctrl, Alt or Shift. Esc cancels.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -336,7 +340,8 @@ impl SettingsApp {
                     .unwrap_or_else(|| "Not set".to_owned())
             };
             let picked = *recording == Some(index);
-            if Self::segment(ui, &text, picked)
+            if ui
+                .add(egui::Button::new(text).selected(picked))
                 .on_hover_text("Click, then press the shortcut")
                 .clicked()
             {
@@ -358,7 +363,7 @@ impl SettingsApp {
             None
         };
         if let Some((text, colour)) = note {
-            ui.label(RichText::new(text).size(11.0).color(colour));
+            ui.label(RichText::new(text).size(theme::SIZE_HELP).color(colour));
             ui.add_space(8.0);
         }
     }
@@ -525,11 +530,15 @@ impl SettingsApp {
                     }
                 }
                 ui.add_space(12.0);
-                ui.label(RichText::new(kind.label()).size(13.0).color(if shown {
-                    theme::text_primary()
-                } else {
-                    theme::text_secondary()
-                }));
+                ui.label(
+                    RichText::new(kind.label())
+                        .font(theme::medium(theme::SIZE_LABEL))
+                        .color(if shown {
+                            theme::text_primary()
+                        } else {
+                            theme::text_secondary()
+                        }),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(12.0);
                     let switch = ui
@@ -661,7 +670,7 @@ impl SettingsApp {
     }
 
     pub(super) fn tab_slides_media(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "NOW PLAYING");
+        Self::section_title(ui, "Now playing");
         let media = &mut cx.cfg.notch.media;
         *cx.changed |= ui
             .toggle(&mut media.live_wave, "Bars follow the music")
@@ -673,7 +682,7 @@ impl SettingsApp {
                  what is actually playing. It redraws 25 times a second while music plays and \
                  not at all otherwise; off, the bars stand still.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(14.0);
@@ -702,14 +711,14 @@ impl SettingsApp {
     // -- Slides › Shelf ---------------------------------------------------------
 
     pub(super) fn tab_slides_shelf(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "PINNED");
+        Self::section_title(ui, "Pinned");
         ui.label(
             RichText::new(
                 "Files, folders, apps and scripts, one click away in the notch. Venu stores \
                  only the path: nothing is copied or moved. You can also drop files on the \
                  notch, and right-click an item there for more.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -720,14 +729,22 @@ impl SettingsApp {
             ui.horizontal(|ui| {
                 let exists = std::path::Path::new(path).exists();
                 let name = crate::notch::shelf::display_name(path);
-                ui.label(RichText::new(name).size(12.5).color(if exists {
-                    theme::text_primary()
-                } else {
-                    theme::text_tertiary()
-                }))
+                ui.label(
+                    RichText::new(name)
+                        .size(theme::SIZE_LABEL)
+                        .color(if exists {
+                            theme::text_primary()
+                        } else {
+                            theme::text_tertiary()
+                        }),
+                )
                 .on_hover_text(path.as_str());
                 if !exists {
-                    ui.label(RichText::new("missing").size(10.5).color(WARNING));
+                    ui.label(
+                        RichText::new("missing")
+                            .size(theme::SIZE_HELP)
+                            .color(WARNING),
+                    );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Remove").clicked() {
@@ -774,13 +791,13 @@ impl SettingsApp {
                     "The shelf holds up to {} items.",
                     ShelfConfig::MAX_ITEMS
                 ))
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_tertiary()),
             );
         }
 
         Self::divider(ui);
-        Self::section_title(ui, "FOLDER PEEK");
+        Self::section_title(ui, "Folder peek");
         ui.label(
             RichText::new(
                 "Show the newest files of one folder beside the pins, such as Screenshots or \
@@ -788,7 +805,7 @@ impl SettingsApp {
                  a chat or a document. Venu only looks again when Windows says the folder \
                  changed.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -833,7 +850,7 @@ impl SettingsApp {
     // -- Slides › Clipboard -----------------------------------------------------
 
     pub(super) fn tab_slides_clipboard(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "CLIPBOARD HISTORY");
+        Self::section_title(ui, "Clipboard history");
         let clip: &mut ClipboardConfig = &mut cx.cfg.notch.clipboard;
         if ui
             .toggle(&mut clip.enabled, "Remember text I copy")
@@ -852,7 +869,7 @@ impl SettingsApp {
                  never written to disk, gone when Venu closes or this is switched off. Anything \
                  a password manager marks as private is skipped.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);

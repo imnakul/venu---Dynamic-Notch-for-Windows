@@ -608,18 +608,13 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
             ui.add_space(8.0);
 
             // 4. Mode Switcher (HEX / RGB / HSV) & Numeric Inputs
-            ui.horizontal(|ui| {
-                for (mode, label) in [
-                    (ColorMode::Hex, "HEX"),
-                    (ColorMode::Rgb, "RGB"),
-                    (ColorMode::Hsv, "HSV"),
-                ] {
-                    let selected = state.mode == mode;
-                    if ui.selectable_label(selected, label).clicked() && !selected {
-                        state.mode = mode;
-                    }
-                }
-            });
+            const MODES: [ColorMode; 3] = [ColorMode::Hex, ColorMode::Rgb, ColorMode::Hsv];
+            let current = MODES.iter().position(|m| *m == state.mode).unwrap_or(0);
+            if let Some(index) =
+                super::controls::tabs(ui, ("colour_mode", id), &["Hex", "RGB", "HSV"], current)
+            {
+                state.mode = MODES[index];
+            }
 
             ui.add_space(4.0);
 

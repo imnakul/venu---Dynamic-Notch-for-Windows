@@ -11,11 +11,20 @@ What's new in each version of Venu, written for the people who use it.
   pinned at the bottom. Each page is one scrolling list of sections instead
   of tabs, and search jumps straight to the section you pick.
 - **Appearance in one place.** The notch's look, size, position and behaviour
-  share one page, with chips at the top (Look, Size & position, Behaviour)
+  share one page, with tabs at the top (Look, Size & position, Behaviour)
   that jump to each part and show where you are.
 - **Slides are now Widgets.** Each widget's settings open right under its row
   when you click it, so the list stays short and settings sit beside the
   switch.
+- **Clearer, consistent type in Settings.** Headings and labels now use real
+  Medium and SemiBold weights instead of thin regular text, on one size scale.
+  Group titles are sentence case instead of small grey capitals, help text is
+  brighter, and the glass behind the page is never so thin that a bright
+  desktop washes the text out.
+- **One look for every choice.** Settings that pick one option (theme finish,
+  shape, corners, flash content, intervals and more) are dropdowns; the jump
+  links at the top of Appearance and the Pill / Open panel preview switch are
+  tabs with a sliding underline.
 - **Switch features on and off in one place.** Settings › Features turns the
   Notch, Banner and Flash on or off; a feature that is off leaves the
   sidebar. New installs start with just the notch.

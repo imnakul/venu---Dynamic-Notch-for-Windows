@@ -13,6 +13,7 @@ use crate::config::{
 
 mod color_picker;
 mod control_pages;
+mod controls;
 mod effect_preview;
 mod filedlg;
 mod font_setup;
@@ -866,11 +867,10 @@ impl SettingsApp {
         }
         ui.label(
             RichText::new(title)
-                .font(egui::FontId::monospace(10.5))
-                .color(theme::text_tertiary())
-                .strong(),
+                .font(theme::semibold(theme::SIZE_LABEL))
+                .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
     }
 
     fn divider(ui: &mut egui::Ui) {
@@ -891,10 +891,18 @@ impl SettingsApp {
         help: Option<&str>,
         add_contents: impl FnOnce(&mut egui::Ui),
     ) {
-        ui.label(RichText::new(label).size(13.0).color(theme::text_primary()));
+        ui.label(
+            RichText::new(label)
+                .font(theme::medium(theme::SIZE_LABEL))
+                .color(theme::text_primary()),
+        );
         if let Some(h) = help {
             ui.add_space(2.0);
-            ui.label(RichText::new(h).size(11.0).color(theme::text_secondary()));
+            ui.label(
+                RichText::new(h)
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
         }
         ui.add_space(8.0);
         ui.scope(|ui| {
@@ -958,7 +966,11 @@ impl SettingsApp {
 
     fn row_inline(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(13.0).color(theme::text_primary()));
+            ui.label(
+                RichText::new(label)
+                    .font(theme::medium(theme::SIZE_LABEL))
+                    .color(theme::text_primary()),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 add_contents(ui);
             });
@@ -1346,7 +1358,7 @@ impl SettingsApp {
                     1 => "1 result".to_owned(),
                     n => format!("{n} results"),
                 })
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_tertiary()),
             );
         });
@@ -1357,7 +1369,7 @@ impl SettingsApp {
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new("Try a setting's name, like \"blur\", \"font\" or \"monitor\".")
-                        .size(11.0)
+                        .size(theme::SIZE_HELP)
                         .color(theme::text_secondary()),
                 );
             });
@@ -1393,7 +1405,11 @@ impl SettingsApp {
     /// section was just found by search, so the eye lands on it.
     fn section_heading(ui: &mut egui::Ui, title: &str, glow: f32) -> Rect {
         let color = lerp_color(theme::text_primary(), theme::accent(), glow);
-        let response = ui.label(RichText::new(title).size(15.5).strong().color(color));
+        let response = ui.label(
+            RichText::new(title)
+                .font(theme::semibold(theme::SIZE_HEADING))
+                .color(color),
+        );
         ui.add_space(12.0);
         response.rect
     }
@@ -1417,7 +1433,7 @@ impl SettingsApp {
             bar.left_center() + Vec2::new(0.0, 4.0),
             Align2::LEFT_CENTER,
             page.title,
-            egui::FontId::proportional(21.0),
+            theme::semibold(theme::SIZE_TITLE),
             theme::text_primary(),
         );
 
@@ -1590,7 +1606,7 @@ impl SettingsApp {
     }
 
     fn sec_timer(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "RIGHT NOW");
+        Self::section_title(ui, "Right now");
         let view = crate::notch::timer::view(&cfg.notch.timer);
         ui.horizontal(|ui| {
             ui.label(
@@ -1609,7 +1625,7 @@ impl SettingsApp {
                         "  \u{00B7}  PAUSED"
                     }
                 ))
-                .font(egui::FontId::monospace(10.5))
+                .font(egui::FontId::monospace(12.0))
                 .color(theme::text_tertiary()),
             );
         });
@@ -1637,7 +1653,7 @@ impl SettingsApp {
         }
 
         Self::divider(ui);
-        Self::section_title(ui, "LENGTHS");
+        Self::section_title(ui, "Lengths");
         let t = &mut cfg.notch.timer;
         Self::row_stacked(
             ui,
@@ -1675,7 +1691,7 @@ impl SettingsApp {
                 "The notch says when each round ends. Start, pause and skip from the Timer \
                  slide itself, or from here.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
     }
@@ -1683,7 +1699,7 @@ impl SettingsApp {
     fn sec_calendar(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         use crate::notch::calendar::{self, Status};
 
-        Self::section_title(ui, "YOUR CALENDAR");
+        Self::section_title(ui, "Your calendar");
         let cal = &mut cfg.notch.calendar;
         Self::row_stacked(
             ui,
@@ -1723,7 +1739,7 @@ impl SettingsApp {
             };
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, tone);
-            ui.label(RichText::new(text).size(11.5).color(tone));
+            ui.label(RichText::new(text).size(theme::SIZE_HELP).color(tone));
             if !cal.source.trim().is_empty() && ui.small_button("Refresh now").clicked() {
                 calendar::refresh_now();
             }
@@ -1743,7 +1759,7 @@ impl SettingsApp {
         let events = calendar::upcoming(calendar::now_local(), 3);
         if !events.is_empty() {
             Self::divider(ui);
-            Self::section_title(ui, "COMING UP");
+            Self::section_title(ui, "Coming up");
             for ev in events {
                 let (y, m, d) = calendar::civil_from_days(ev.start.div_euclid(1440));
                 let when = if ev.all_day {
@@ -1755,12 +1771,12 @@ impl SettingsApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(when)
-                            .font(egui::FontId::monospace(11.0))
+                            .font(egui::FontId::monospace(12.0))
                             .color(theme::text_tertiary()),
                     );
                     ui.label(
                         RichText::new(&ev.title)
-                            .size(12.5)
+                            .size(theme::SIZE_LABEL)
                             .color(theme::text_primary()),
                     );
                 });
@@ -1859,24 +1875,21 @@ impl SettingsApp {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("YOUR PC")
-                                .size(10.0)
-                                .strong()
-                                .color(theme::text_tertiary()),
+                            RichText::new("Your PC")
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
                         );
                         ui.label(
                             RichText::new("Whole-system overview")
-                                .size(15.0)
-                                .strong()
+                                .font(theme::semibold(theme::SIZE_HEADING))
                                 .color(theme::text_primary()),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("UPDATES EVERY SECOND")
-                                .size(9.0)
-                                .strong()
-                                .color(theme::text_tertiary()),
+                            RichText::new("Updates every second")
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
                         );
                         ui.add_space(7.0);
                         let (dot_rect, _) =
@@ -1891,9 +1904,8 @@ impl SettingsApp {
                     for (column, (label, value, hint)) in columns.iter_mut().zip(metrics) {
                         column.label(
                             RichText::new(label)
-                                .size(10.0)
-                                .strong()
-                                .color(theme::text_tertiary()),
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
                         );
                         let sample = value;
                         let rendered_value = sample
@@ -1908,7 +1920,7 @@ impl SettingsApp {
                         column.add_space(2.0);
                         column.label(
                             RichText::new(hint)
-                                .size(10.5)
+                                .size(theme::SIZE_HELP)
                                 .color(theme::text_secondary()),
                         );
                         if let Some(pct) = sample {
@@ -1921,7 +1933,7 @@ impl SettingsApp {
                             column.add_space(11.0);
                             column.label(
                                 RichText::new("Waiting for sample")
-                                    .size(9.5)
+                                    .size(theme::SIZE_HELP)
                                     .color(theme::text_tertiary()),
                             );
                         }
@@ -1933,10 +1945,9 @@ impl SettingsApp {
                 ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new("MEMORY")
-                            .size(9.0)
-                            .strong()
-                            .color(theme::text_tertiary()),
+                        RichText::new("Memory")
+                            .font(theme::medium(theme::SIZE_HELP))
+                            .color(theme::text_secondary()),
                     );
                     let memory = if stats.ram_total > 0 {
                         format!(
@@ -1949,31 +1960,30 @@ impl SettingsApp {
                     };
                     ui.label(
                         RichText::new(memory)
-                            .font(egui::FontId::new(11.0, egui::FontFamily::Monospace))
+                            .font(egui::FontId::monospace(12.0))
                             .color(theme::text_primary()),
                     );
                     ui.add_space(18.0);
                     ui.label(
-                        RichText::new("POWER")
-                            .size(9.0)
-                            .strong()
-                            .color(theme::text_tertiary()),
+                        RichText::new("Power")
+                            .font(theme::medium(theme::SIZE_HELP))
+                            .color(theme::text_secondary()),
                     );
                     ui.label(
                         RichText::new(stats.power_value())
-                            .font(egui::FontId::new(11.0, egui::FontFamily::Monospace))
+                            .font(egui::FontId::monospace(12.0))
                             .color(theme::text_primary()),
                     );
                     ui.label(
                         RichText::new(format!("· {}", stats.power_hint()))
-                            .size(10.0)
+                            .size(theme::SIZE_HELP)
                             .color(theme::text_secondary()),
                     );
                 });
             });
 
         ui.add_space(20.0);
-        Self::section_title(ui, "WHEN THE NOTCH CLOSES");
+        Self::section_title(ui, "When the notch closes");
         let mut default_stats =
             cx.cfg.notch.default_collapsed == crate::config::CollapsedMode::Stats;
         if ui
@@ -1987,7 +1997,7 @@ impl SettingsApp {
             RichText::new(
                 "CPU and memory cover the entire PC. GPU is the busiest physical engine after combining its process readings.",
             )
-            .size(10.5)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
     }
@@ -2000,12 +2010,16 @@ impl SettingsApp {
             let text_width = (ui.available_width() - 64.0).max(160.0);
             ui.vertical(|ui| {
                 ui.set_width(text_width);
-                ui.label(RichText::new(name).size(13.0).color(theme::text_primary()));
+                ui.label(
+                    RichText::new(name)
+                        .font(theme::medium(theme::SIZE_LABEL))
+                        .color(theme::text_primary()),
+                );
                 if let Some(about) = about {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(about)
-                            .size(11.0)
+                            .size(theme::SIZE_HELP)
                             .color(theme::text_secondary()),
                     );
                 }
@@ -2134,19 +2148,23 @@ impl SettingsApp {
         ui.add_space(-8.0);
         ui.label(
             RichText::new("Venu starts quietly in the tray when you sign in.")
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         if let Some(text) = ui.ctx().data(|d| d.get_temp::<String>(note_id)) {
             ui.label(
                 RichText::new(text)
-                    .size(11.0)
+                    .size(theme::SIZE_HELP)
                     .color(Color32::from_rgb(244, 160, 92)),
             );
         }
         if cx.cfg.launch_on_startup && !store {
             if let Some(cmd) = crate::autostart::registered_command() {
-                ui.label(RichText::new(cmd).size(10.5).color(theme::text_tertiary()));
+                ui.label(
+                    RichText::new(cmd)
+                        .size(theme::SIZE_HELP)
+                        .color(theme::text_tertiary()),
+                );
             }
         }
     }
@@ -2154,7 +2172,7 @@ impl SettingsApp {
     fn tab_prefs_storage(ui: &mut egui::Ui, _cx: &mut PageCtx<'_>) {
         ui.label(
             RichText::new("Saved here as soon as you change anything.")
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         ui.add_space(8.0);
@@ -2183,64 +2201,6 @@ impl SettingsApp {
         });
     }
 
-    /// One cell of a segmented control: a button that stays lit when picked.
-    ///
-    /// Written by hand rather than reached for as a `SelectableLabel` so the
-    /// picked cell can carry the accent rather than egui's selection blue.
-    fn segment(ui: &mut egui::Ui, label: &str, picked: bool) -> egui::Response {
-        let galley = ui.painter().layout_no_wrap(
-            label.to_owned(),
-            egui::FontId::proportional(12.0),
-            theme::text_primary(),
-        );
-        let size = Vec2::new(galley.size().x + 26.0, 28.0);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-
-        let lit = ui
-            .ctx()
-            .animate_bool_with_time(response.id.with("lit"), picked, 0.14);
-        let hover = ui.ctx().animate_bool_with_time(
-            response.id.with("hover"),
-            response.hovered() && !picked,
-            0.11,
-        );
-
-        ui.painter().rect_filled(
-            rect,
-            Rounding::same(8.0),
-            theme::surface().gamma_multiply(1.0 - lit),
-        );
-        if hover > 0.001 {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::same(8.0),
-                theme::surface_hover().gamma_multiply(hover),
-            );
-        }
-        if lit > 0.001 {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::same(8.0),
-                theme::accent().gamma_multiply(lit),
-            );
-        }
-
-        let text = if lit > 0.5 {
-            theme::on_accent()
-        } else {
-            theme::text_secondary()
-        };
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            text,
-        );
-
-        response
-    }
-
     fn draw_preview_bar(ui: &mut egui::Ui, cfg: &AppConfig) {
         ui.horizontal(|ui| {
             let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
@@ -2248,10 +2208,9 @@ impl SettingsApp {
                 .circle_filled(dot_rect.center(), 3.0, theme::accent());
 
             ui.label(
-                RichText::new("PREVIEW")
-                    .size(10.0)
-                    .color(theme::text_tertiary())
-                    .strong(),
+                RichText::new("Preview")
+                    .font(theme::medium(theme::SIZE_HELP))
+                    .color(theme::text_secondary()),
             );
             ui.add_space(14.0);
 
@@ -2303,7 +2262,7 @@ impl SettingsApp {
         cfg: &mut AppConfig,
         changed: &mut bool,
     ) {
-        Self::section_title(ui, "MARQUEE TEXT");
+        Self::section_title(ui, "Marquee text");
 
         Self::row_stacked(
             ui,
@@ -2353,7 +2312,7 @@ impl SettingsApp {
         ui.add_space(18.0);
         Self::divider(ui);
 
-        Self::section_title(ui, "SPACING");
+        Self::section_title(ui, "Spacing");
         Self::row_stacked(
             ui,
             "Repetition Spacing",
@@ -2382,24 +2341,15 @@ impl SettingsApp {
             "Motion",
             Some("Off, the message is held still and centred instead of scrolling."),
             |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(cfg.marquee.scroll, "Scrolling")
-                        .clicked()
-                        && !cfg.marquee.scroll
-                    {
-                        cfg.marquee.scroll = true;
-                        *changed = true;
-                    }
-                    if ui
-                        .selectable_label(!cfg.marquee.scroll, "Hold still")
-                        .clicked()
-                        && cfg.marquee.scroll
-                    {
-                        cfg.marquee.scroll = false;
-                        *changed = true;
-                    }
-                });
+                if let Some(scroll) = controls::choice(
+                    ui,
+                    "marquee_motion",
+                    cfg.marquee.scroll,
+                    &[(true, "Scrolling"), (false, "Hold still")],
+                ) {
+                    cfg.marquee.scroll = scroll;
+                    *changed = true;
+                }
             },
         );
 
@@ -2466,7 +2416,7 @@ impl SettingsApp {
     }
 
     fn sec_edge_edges(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ACTIVE EDGES");
+        Self::section_title(ui, "Active edges");
         // Greyed out rather than left looking live but inert: it should be
         // obvious which control is in charge.
         ui.add_enabled_ui(cfg.overlay_enabled, |ui| {
@@ -2504,10 +2454,10 @@ impl SettingsApp {
     }
 
     fn sec_edge_margins(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "CLEARANCE MARGINS");
+        Self::section_title(ui, "Clearance margins");
         ui.label(
             RichText::new("Padding to avoid overlapping window controls or the taskbar.")
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -2525,7 +2475,7 @@ impl SettingsApp {
     }
 
     fn sec_edge_type(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "TYPOGRAPHY");
+        Self::section_title(ui, "Typography");
 
         Self::row_inline(ui, "Font Family", |ui| {
             let fonts = [
@@ -2576,7 +2526,7 @@ impl SettingsApp {
     }
 
     fn sec_edge_color(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "COLOR");
+        Self::section_title(ui, "Color");
 
         Self::row_inline(ui, "Text Color", |ui| {
             if color_picker::color_picker_button(ui, "edge_text_color", &mut cfg.colors.text_color)
@@ -2596,7 +2546,7 @@ impl SettingsApp {
     }
 
     fn sec_edge_motion(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "MOTION");
+        Self::section_title(ui, "Motion");
 
         Self::row_stacked(ui, "Scroll Speed", None, |ui| {
             if ui
@@ -2615,7 +2565,7 @@ impl SettingsApp {
     }
 
     fn sec_edge_window(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "OVERLAY BEHAVIOR");
+        Self::section_title(ui, "Overlay behavior");
 
         Self::row_inline(ui, "Always On Top", |ui| {
             if ui
@@ -2650,29 +2600,32 @@ impl SettingsApp {
     }
 
     fn sec_flash_schedule(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "SCHEDULE");
+        Self::section_title(ui, "Schedule");
 
         Self::row_stacked(
             ui,
             "Repeat every",
             Some("How long the screen stays quiet between flashes."),
             |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, secs) in [
-                        ("30 s", 30.0),
-                        ("1 min", 60.0),
-                        ("2 min", 120.0),
-                        ("5 min", 300.0),
-                        ("15 min", 900.0),
-                        ("1 hour", 3600.0),
-                    ] {
-                        let picked = (cfg.flash.interval_secs - secs).abs() < 1.0;
-                        if Self::segment(ui, label, picked).clicked() {
-                            cfg.flash.interval_secs = secs;
-                            *changed = true;
-                        }
-                    }
-                });
+                let presets = [
+                    (30.0, "30 s"),
+                    (60.0, "1 min"),
+                    (120.0, "2 min"),
+                    (300.0, "5 min"),
+                    (900.0, "15 min"),
+                    (3600.0, "1 hour"),
+                ];
+                // A preset when the value is one, so the dropdown names it; otherwise
+                // the value itself, which the dropdown shows as Custom.
+                let current = presets
+                    .iter()
+                    .map(|(secs, _)| *secs)
+                    .find(|secs| (cfg.flash.interval_secs - secs).abs() < 1.0)
+                    .unwrap_or(cfg.flash.interval_secs);
+                if let Some(secs) = controls::choice(ui, "flash_interval", current, &presets) {
+                    cfg.flash.interval_secs = secs;
+                    *changed = true;
+                }
                 ui.add_space(8.0);
                 // Any interval at all, on a slider beside the presets: the
                 // presets are for the common cases, not a cage. Logarithmic
@@ -2713,18 +2666,18 @@ impl SettingsApp {
     }
 
     fn sec_flash_content(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "CONTENT");
+        Self::section_title(ui, "Content");
 
         Self::row_stacked(ui, "What appears", None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for option in FlashContent::ALL {
-                    let picked = cfg.flash.content == option;
-                    if Self::segment(ui, option.label(), picked).clicked() {
-                        cfg.flash.content = option;
-                        *changed = true;
-                    }
-                }
-            });
+            if let Some(option) = controls::choice(
+                ui,
+                "cfg_flash_content",
+                cfg.flash.content,
+                &FlashContent::ALL.map(|o| (o, o.label())),
+            ) {
+                cfg.flash.content = option;
+                *changed = true;
+            }
         });
 
         if cfg.flash.content == FlashContent::Both {
@@ -2733,15 +2686,15 @@ impl SettingsApp {
                 "Layout",
                 Some("How the text sits against the image."),
                 |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for option in FlashLayout::ALL {
-                            let picked = cfg.flash.layout == option;
-                            if Self::segment(ui, option.label(), picked).clicked() {
-                                cfg.flash.layout = option;
-                                *changed = true;
-                            }
-                        }
-                    });
+                    if let Some(option) = controls::choice(
+                        ui,
+                        "cfg_flash_layout",
+                        cfg.flash.layout,
+                        &FlashLayout::ALL.map(|o| (o, o.label())),
+                    ) {
+                        cfg.flash.layout = option;
+                        *changed = true;
+                    }
                 },
             );
         }
@@ -2889,7 +2842,7 @@ impl SettingsApp {
     }
 
     fn sec_flash_type(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "TYPE");
+        Self::section_title(ui, "Type");
 
         Self::row_inline(ui, "Font Family", |ui| {
             let fonts = [
@@ -3061,22 +3014,22 @@ impl SettingsApp {
     }
 
     fn sec_flash_backdrop(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "BACKGROUND");
+        Self::section_title(ui, "Background");
 
         Self::row_stacked(
             ui,
             "Style",
             Some("Drawn behind the message itself — never the whole screen."),
             |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for option in FlashBackground::ALL {
-                        let picked = cfg.flash.bg_kind == option;
-                        if Self::segment(ui, option.label(), picked).clicked() {
-                            cfg.flash.bg_kind = option;
-                            *changed = true;
-                        }
-                    }
-                });
+                if let Some(option) = controls::choice(
+                    ui,
+                    "cfg_flash_bg_kind",
+                    cfg.flash.bg_kind,
+                    &FlashBackground::ALL.map(|o| (o, o.label())),
+                ) {
+                    cfg.flash.bg_kind = option;
+                    *changed = true;
+                }
             },
         );
 
@@ -3126,14 +3079,14 @@ impl SettingsApp {
                      screen sharing — that is what stops the blur from sampling itself and \
                      smearing. Switch to any other style to be captured again.",
                 )
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
             );
         }
     }
 
     fn sec_flash_anim(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ANIMATION");
+        Self::section_title(ui, "Animation");
 
         Self::row_stacked(
             ui,
@@ -3175,7 +3128,7 @@ impl SettingsApp {
     }
 
     fn sec_flash_behavior(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ON SCREEN");
+        Self::section_title(ui, "On screen");
 
         Self::row_inline(ui, "Monitor", |ui| {
             let monitors = crate::notch::window::monitor_rects();
@@ -3265,13 +3218,13 @@ impl SettingsApp {
             RichText::new(
                 "When you move your cursor away and the notch collapses, it returns to this face.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
     }
 
     fn sec_notif_general(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "NOTIFICATIONS");
+        Self::section_title(ui, "Notifications");
         if ui
             .toggle(
                 &mut cfg.notch.notifications.enabled,
@@ -3287,7 +3240,7 @@ impl SettingsApp {
                 "When an app you allow sends a notification, the notch opens into a short alert \
                  with a glowing border, then settles back. Click the alert to read it in full.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
     }
@@ -3297,7 +3250,7 @@ impl SettingsApp {
     /// API needs, so the portable build explains that instead of offering a
     /// button that cannot work.
     fn sec_notif_windows(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::section_title(ui, "WINDOWS NOTIFICATIONS");
+        Self::section_title(ui, "Windows notifications");
         let packaged = crate::native_notifications::has_package_identity();
         ui.label(
             RichText::new(if packaged {
@@ -3308,7 +3261,7 @@ impl SettingsApp {
                  version of Venu: Windows only lets packaged apps read the notification \
                  center. This build still shows alerts from the apps and tools above."
             })
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         if !packaged {
@@ -3343,7 +3296,7 @@ impl SettingsApp {
                 "Venu keeps the latest four in memory for this session only. Clearing them in \
                  the notch does not remove anything from Windows, and nothing is saved to disk.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_tertiary()),
         );
     }
@@ -3361,13 +3314,13 @@ impl SettingsApp {
     ];
 
     fn sec_notif_apps(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ALLOWED APPS");
+        Self::section_title(ui, "Allowed apps");
         ui.label(
             RichText::new(
                 "Only these apps can open the notch. Leave the list empty to let every app \
                  through.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3438,7 +3391,7 @@ impl SettingsApp {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 ui.label(
                     RichText::new("Suggestions")
-                        .size(11.0)
+                        .size(theme::SIZE_HELP)
                         .color(theme::text_tertiary()),
                 );
                 for app in missing {
@@ -3505,10 +3458,10 @@ impl SettingsApp {
     }
 
     fn sec_notif_colors(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "APP COLOURS");
+        Self::section_title(ui, "App colours");
         ui.label(
             RichText::new("The badge and glowing border each app's alerts wear.")
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3530,7 +3483,7 @@ impl SettingsApp {
     }
 
     fn sec_notif_alerts(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ALERTS");
+        Self::section_title(ui, "Alerts");
 
         Self::row_stacked(
             ui,
@@ -3570,7 +3523,7 @@ impl SettingsApp {
         });
 
         Self::divider(ui);
-        Self::section_title(ui, "BATTERY");
+        Self::section_title(ui, "Battery");
         let battery = &mut cfg.notch.battery;
         if ui
             .toggle(&mut battery.enabled, "Charging and low-battery alerts")
@@ -3584,7 +3537,7 @@ impl SettingsApp {
                 "A short alert when the charger goes in or out, and when the battery runs low. \
                  Nothing happens on a PC without a battery.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
@@ -3603,13 +3556,13 @@ impl SettingsApp {
     }
 
     fn sec_notif_integration(ui: &mut egui::Ui, cfg: &mut AppConfig, _changed: &mut bool) {
-        Self::section_title(ui, "SEND YOUR OWN");
+        Self::section_title(ui, "Send your own");
         ui.label(
             RichText::new(
                 "Scripts, build tools and AI agents can raise an alert by posting JSON to Venu's \
                  local address. It only listens on this PC.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3624,7 +3577,7 @@ impl SettingsApp {
             }
             ui.label(
                 RichText::new(&url)
-                    .font(egui::FontId::monospace(11.5))
+                    .font(egui::FontId::monospace(12.0))
                     .color(theme::text_primary()),
             );
         });
@@ -3642,7 +3595,7 @@ impl SettingsApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(&example)
-                            .font(egui::FontId::monospace(10.5))
+                            .font(egui::FontId::monospace(12.0))
                             .color(theme::text_secondary()),
                     )
                     .wrap(),
@@ -3656,7 +3609,7 @@ impl SettingsApp {
         });
 
         Self::divider(ui);
-        Self::section_title(ui, "TRY IT");
+        Self::section_title(ui, "Try it");
         ui.horizontal(|ui| {
             if ui.button("Send a test notification").clicked() {
                 crate::notch::notify::global_store().write().push(
@@ -3675,7 +3628,7 @@ impl SettingsApp {
     }
 
     fn sec_notch_size(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "SIZE");
+        Self::section_title(ui, "Size");
 
         let n = &mut cfg.notch;
         let collapsed = "The resting pill. Padding is the room round what it shows; the \
@@ -3720,7 +3673,7 @@ impl SettingsApp {
     }
 
     fn sec_notch_place(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "PLACEMENT");
+        Self::section_title(ui, "Placement");
 
         Self::row_inline(ui, "Monitor", |ui| {
             let monitors = crate::notch::window::monitor_rects();
@@ -3795,27 +3748,25 @@ impl SettingsApp {
     }
 
     fn sec_notch_look(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "LOOK & FEEL");
-
         Self::row_stacked(
             ui,
-            "Theme & Surface Style",
-            Some("Sets the notch panel finish — solid bezels or live glass treatments (Frosted, Transparent, Blurred, Acrylic)."),
+            "Finish",
+            Some("A solid panel, or glass that lets the desktop through."),
             |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for theme in NotchTheme::ALL {
-                        let selected = cfg.notch.theme == theme;
-                        if ui.selectable_label(selected, theme.label()).clicked() && !selected {
-                            cfg.notch.theme = theme;
-                            // The panel colour is the one theme value the user
-                            // can also set by hand, so switching theme resets
-                            // it to that theme's own surface rather than
-                            // leaving a dark slab wearing light type.
-                            cfg.notch.surface = theme.default_surface();
-                            *changed = true;
-                        }
-                    }
-                });
+                if let Some(theme) = controls::choice(
+                    ui,
+                    "notch_theme",
+                    cfg.notch.theme,
+                    &NotchTheme::ALL.map(|t| (t, t.label())),
+                ) {
+                    cfg.notch.theme = theme;
+                    // The panel colour is the one theme value the user can
+                    // also set by hand, so switching theme resets it to that
+                    // theme's own surface rather than leaving a dark slab
+                    // wearing light type.
+                    cfg.notch.surface = theme.default_surface();
+                    *changed = true;
+                }
             },
         );
 
@@ -3873,13 +3824,9 @@ impl SettingsApp {
     fn preview_mode(ui: &mut egui::Ui, key: &str) -> notch_preview::Mode {
         let id = egui::Id::new(key);
         let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-        ui.horizontal(|ui| {
-            for (value, label) in [(false, "Pill"), (true, "Open panel")] {
-                if Self::segment(ui, label, open == value).clicked() {
-                    open = value;
-                }
-            }
-        });
+        if let Some(index) = controls::tabs(ui, id, &["Pill", "Open panel"], open as usize) {
+            open = index == 1;
+        }
         ui.data_mut(|d| d.insert_temp(id, open));
         ui.add_space(8.0);
         if open {
@@ -3924,7 +3871,7 @@ impl SettingsApp {
     }
 
     fn sec_notch_layout(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "LIVE PREVIEW");
+        Self::section_title(ui, "Live preview");
         notch_preview::show(
             ui,
             cfg,
@@ -3933,7 +3880,7 @@ impl SettingsApp {
         );
         ui.add_space(18.0);
 
-        Self::section_title(ui, "SPLIT PILL");
+        Self::section_title(ui, "Split pill");
         let split = &mut cfg.notch.split;
         *changed |= ui
             .toggle(&mut split.enabled, "Show more than one thing on the pill")
@@ -3944,7 +3891,7 @@ impl SettingsApp {
                 "The face the notch is resting on stays in the middle; pick a face for either \
                  side. A side that matches the middle hides itself.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
@@ -3977,7 +3924,7 @@ impl SettingsApp {
                             "{} is not in the carousel, so hovering it opens the main face.",
                             kind.label()
                         ))
-                        .size(11.0)
+                        .size(theme::SIZE_HELP)
                         .color(theme::text_secondary()),
                     );
                     if ui.small_button("Add it").clicked() {
@@ -3990,7 +3937,7 @@ impl SettingsApp {
         }
 
         Self::divider(ui);
-        Self::section_title(ui, "SATELLITE PODS");
+        Self::section_title(ui, "Satellite pods");
         let pods = &mut cfg.notch.pods;
         *changed |= ui
             .toggle(&mut pods.enabled, "Show live activities beside the notch")
@@ -4001,18 +3948,18 @@ impl SettingsApp {
                 "Small pills bud out of the notch while something is happening and merge back \
                  into it when you open the panel. They redraw at most once a second.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
 
         if pods.enabled {
             Self::row_inline(ui, "At most", |ui| {
-                for (n, label) in [(2u32, "Two"), (1u32, "One")] {
-                    if Self::segment(ui, label, pods.max == n).clicked() && pods.max != n {
-                        pods.max = n;
-                        *changed = true;
-                    }
+                if let Some(n) =
+                    controls::choice(ui, "pods_max", pods.max, &[(2u32, "Two"), (1u32, "One")])
+                {
+                    pods.max = n;
+                    *changed = true;
                 }
             });
 
@@ -4063,7 +4010,7 @@ impl SettingsApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(&example)
-                                    .font(egui::FontId::monospace(10.5))
+                                    .font(egui::FontId::monospace(12.0))
                                     .color(theme::text_secondary()),
                             );
                             if ui.small_button("Copy").clicked() {
@@ -4077,12 +4024,12 @@ impl SettingsApp {
     }
 
     fn sec_notch_shape(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "LIVE PREVIEW");
+        Self::section_title(ui, "Live preview");
         let mode = Self::preview_mode(ui, "shape_preview_open");
         notch_preview::show(ui, cfg, mode, notch_preview::Content::Plain);
         ui.add_space(18.0);
 
-        Self::section_title(ui, "STYLE");
+        Self::section_title(ui, "Style");
         let look = &mut cfg.notch.shape;
         Self::row_stacked(
             ui,
@@ -4093,16 +4040,15 @@ impl SettingsApp {
                 "Pick a style, then fine-tune it below."
             }),
             |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for preset in ShapePreset::PICKS {
-                        if Self::segment(ui, preset.label(), look.preset == preset).clicked()
-                            && look.preset != preset
-                        {
-                            look.apply_preset(preset);
-                            *changed = true;
-                        }
-                    }
-                });
+                if let Some(preset) = controls::choice(
+                    ui,
+                    "shape_preset",
+                    look.preset,
+                    &ShapePreset::PICKS.map(|p| (p, p.label())),
+                ) {
+                    look.apply_preset(preset);
+                    *changed = true;
+                }
             },
         );
 
@@ -4118,16 +4064,15 @@ impl SettingsApp {
                 CornerStyle::Slant => "The sides lean in toward the bottom, at the same angle open or closed.",
             }),
             |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for style in CornerStyle::ALL {
-                        if Self::segment(ui, style.label(), look.corners == style).clicked()
-                            && look.corners != style
-                        {
-                            look.corners = style;
-                            tuned = true;
-                        }
-                    }
-                });
+                if let Some(style) = controls::choice(
+                    ui,
+                    "corner_style",
+                    look.corners,
+                    &CornerStyle::ALL.map(|s| (s, s.label())),
+                ) {
+                    look.corners = style;
+                    tuned = true;
+                }
                 if look.corners == CornerStyle::Cut
                     && ui.toggle(&mut look.ticks, "Tick marks").changed()
                 {
@@ -4209,7 +4154,7 @@ impl SettingsApp {
             *changed = true;
         }
 
-        Self::section_title(ui, "FINISH");
+        Self::section_title(ui, "Finish");
         Self::row_stacked(
             ui,
             "Glass details",
@@ -4228,16 +4173,12 @@ impl SettingsApp {
     }
 
     fn sec_notch_effects(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "LIVE PREVIEW");
+        Self::section_title(ui, "Live preview");
         let open_id = egui::Id::new("effect_preview_open");
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-        ui.horizontal(|ui| {
-            for (value, label) in [(false, "Pill"), (true, "Open panel")] {
-                if Self::segment(ui, label, open == value).clicked() {
-                    open = value;
-                }
-            }
-        });
+        if let Some(index) = controls::tabs(ui, open_id, &["Pill", "Open panel"], open as usize) {
+            open = index == 1;
+        }
         ui.data_mut(|d| d.insert_temp(open_id, open));
         ui.add_space(8.0);
         effect_preview::show(
@@ -4249,7 +4190,7 @@ impl SettingsApp {
         );
         ui.add_space(18.0);
 
-        Self::section_title(ui, "BORDER EFFECTS");
+        Self::section_title(ui, "Border effects");
 
         let fx = &mut cfg.notch.border_effect;
         Self::row_inline(ui, "Effect", |ui| {
@@ -4277,16 +4218,15 @@ impl SettingsApp {
                 "Plays on",
                 Some("Keep the open panel calm, or let the resting pill do the showing off."),
                 |ui| {
-                    ui.horizontal(|ui| {
-                        for scope in EffectScope::ALL {
-                            if Self::segment(ui, scope.label(), fx.scope == scope).clicked()
-                                && fx.scope != scope
-                            {
-                                fx.scope = scope;
-                                *changed = true;
-                            }
-                        }
-                    });
+                    if let Some(scope) = controls::choice(
+                        ui,
+                        "effect_scope",
+                        fx.scope,
+                        &EffectScope::ALL.map(|s| (s, s.label())),
+                    ) {
+                        fx.scope = scope;
+                        *changed = true;
+                    }
                 },
             );
         }
@@ -4301,18 +4241,15 @@ impl SettingsApp {
                     "Once per interval. The notch does no drawing at all in between."
                 }),
                 |ui| {
-                    ui.horizontal(|ui| {
-                        for (continuous, label) in
-                            [(false, "On an interval"), (true, "Continuously")]
-                        {
-                            if Self::segment(ui, label, fx.continuous == continuous).clicked()
-                                && fx.continuous != continuous
-                            {
-                                fx.continuous = continuous;
-                                *changed = true;
-                            }
-                        }
-                    });
+                    if let Some(continuous) = controls::choice(
+                        ui,
+                        "effect_continuous",
+                        fx.continuous,
+                        &[(false, "On an interval"), (true, "Continuously")],
+                    ) {
+                        fx.continuous = continuous;
+                        *changed = true;
+                    }
                 },
             );
         }
@@ -4366,13 +4303,13 @@ impl SettingsApp {
     }
 
     fn sec_status_now(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "THE ONE LINE");
+        Self::section_title(ui, "The one line");
         ui.label(
             RichText::new(
                 "One line for what you are actually doing. Not a notes app, not a backlog — \
                  click the line inside the open notch to change it without coming here.",
             )
-            .size(11.0)
+            .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
         ui.add_space(14.0);
@@ -4408,10 +4345,10 @@ impl SettingsApp {
     }
 
     fn sec_status_deck(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "ON DECK");
+        Self::section_title(ui, "On deck");
         ui.label(
             RichText::new("The short list beside it. Keep it to today.")
-                .size(11.0)
+                .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -4522,7 +4459,7 @@ impl SettingsApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(name)
-                                    .font(egui::FontId::monospace(11.0))
+                                    .font(egui::FontId::monospace(12.0))
                                     .color(theme::text_tertiary()),
                             )
                             .truncate(),
@@ -4768,7 +4705,7 @@ impl eframe::App for SettingsApp {
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("Jai Shree Krishna \u{1F64F}")
-                                .size(11.5)
+                                .size(theme::SIZE_HELP)
                                 .italics()
                                 .color(theme::text_secondary()),
                         );
@@ -4928,16 +4865,11 @@ impl eframe::App for SettingsApp {
                 let reading_id = egui::Id::new(("reading", self.active));
                 if !page.jumps.is_empty() {
                     let reading: usize = ctx.data(|d| d.get_temp(reading_id)).unwrap_or(0);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (index, (label, first)) in page.jumps.iter().enumerate() {
-                            if Self::segment(ui, label, index == reading).clicked() {
-                                scroll_to = Some(*first);
-                                ctx.data_mut(|d| d.insert_temp(reading_id, index));
-                            }
-                        }
-                    });
+                    let labels: Vec<&str> = page.jumps.iter().map(|(label, _)| *label).collect();
+                    if let Some(index) = controls::tabs(ui, reading_id, &labels, reading) {
+                        scroll_to = Some(page.jumps[index].1);
+                        ctx.data_mut(|d| d.insert_temp(reading_id, index));
+                    }
                 }
                 // A widget's settings live inside its row: finding one by
                 // search opens that row and brings it into view.
