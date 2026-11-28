@@ -24,6 +24,16 @@
   <img src="assets/file_00000000782082119e0fbfaad14b1fa3.png" alt="Venu Dynamic Notch for Windows showing normal and expanded glass notch states, media controls, AI coding usage tracking for Claude Code, OpenAI Codex and Antigravity, desktop alerts, and system information" width="1200">
 </p>
 
+<h3 align="center">▶ Watch Venu in action</h3>
+
+<p align="center">
+  <a href="https://youtu.be/aZAr4tOA4N4" title="Watch the Venu demo on YouTube">
+    <img src="https://img.youtube.com/vi/aZAr4tOA4N4/maxresdefault.jpg" alt="Venu demo video on YouTube: the new notch shapes and the redesigned Settings window. Click to watch." width="820">
+  </a>
+  <br>
+  <sub>New notch shapes and the redesigned Settings window (v0.7.0) · 3:32 · <a href="https://youtu.be/aZAr4tOA4N4">Watch on YouTube</a></sub>
+</p>
+
 ## What is Venu?
 
 Venu brings a Dynamic Island-style experience to Windows and turns the unused space around the top of your desktop into a useful, contextual information surface.
