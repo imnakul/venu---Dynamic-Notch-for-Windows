@@ -114,3 +114,28 @@ pub fn choice<T: PartialEq + Copy>(
 
 /// Wide enough for the longest option name in the window.
 pub const DROPDOWN_WIDTH: f32 = 220.0;
+
+/// One option inside a dropdown, drawn the same way in every dropdown: the
+/// picked one sits on the accent with the accent's own contrast colour.
+/// Sets `value` to `option` when clicked, like egui's `selectable_value`.
+pub fn pick<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    option: T,
+    label: impl Into<String>,
+) -> egui::Response {
+    let on = *value == option;
+    let text = RichText::new(label.into())
+        .size(theme::SIZE_LABEL)
+        .color(if on {
+            theme::on_accent()
+        } else {
+            theme::text_primary()
+        });
+    let mut response = ui.selectable_label(on, text);
+    if response.clicked() && !on {
+        *value = option;
+        response.mark_changed();
+    }
+    response
+}

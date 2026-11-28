@@ -45,6 +45,10 @@ What's new in each version of Venu, written for the people who use it.
   pill no longer touches its edges.
 
 ### Improved
+- Settings: each section's settings now sit on a card, one setting per row
+  with a thin line between rows; switches sit at the right edge like every
+  other control; every dropdown highlights its picked option the same way;
+  units sit inside the value box.
 - Settings: the Settings row now sits right under the features, below a
   divider line; the bottom of the sidebar shows only the greeting and version.
 - Settings: Appearance is split into three tabs (Look, Size & position,

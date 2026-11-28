@@ -59,6 +59,7 @@ impl SettingsApp {
         items: &mut [(&str, &mut bool)],
         changed: &mut bool,
     ) {
+        Self::row_begin(ui);
         ui.label(
             RichText::new(label)
                 .font(theme::medium(theme::SIZE_LABEL))
@@ -71,7 +72,7 @@ impl SettingsApp {
                 *changed |= ui.toggle(on, *name).changed();
             }
         });
-        ui.add_space(10.0);
+        Self::row_end(ui, 10.0);
     }
 
     fn note(ui: &mut egui::Ui, text: &str) {
@@ -148,8 +149,14 @@ impl SettingsApp {
                     .selected_text(shown(trigger))
                     .show_ui(ui, |ui| {
                         for kind in MouseTrigger::ALL {
-                            if ui.selectable_label(trigger == kind, shown(kind)).clicked() {
-                                input.mouse_trigger = kind;
+                            if super::controls::pick(
+                                ui,
+                                &mut input.mouse_trigger,
+                                kind,
+                                shown(kind),
+                            )
+                            .clicked()
+                            {
                                 *cx.changed = true;
                             }
                         }
@@ -375,6 +382,8 @@ impl SettingsApp {
     /// Which features the notch carries and in what order: one row each,
     /// dragged by its grip to reorder, with a switch to show or hide it.
     pub(super) fn tab_notch_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        // Each widget is already a card of its own: no card around them.
+        Self::card_end(ui);
         Self::note(
             ui,
             "Switch on what the notch shows. Drag to change the order; click a widget to see \n             its settings.",

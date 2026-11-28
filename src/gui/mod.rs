@@ -165,6 +165,25 @@ trait ToggleExt {
 impl ToggleExt for egui::Ui {
     fn toggle(&mut self, on: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
         let label: egui::WidgetText = label.into();
+        // A switch on its own in a card is a setting row like any other:
+        // its name on the left, the switch at the right edge.
+        if !label.is_empty() && SettingsApp::toggle_is_row(self) {
+            let text = label.text().to_owned();
+            SettingsApp::row_begin(self);
+            let response = self
+                .horizontal(|ui| {
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::medium(theme::SIZE_LABEL))
+                            .color(theme::text_primary()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.toggle(on, ""))
+                        .inner
+                })
+                .inner;
+            SettingsApp::row_end(self, 0.0);
+            return response;
+        }
         let track = Vec2::new(32.0, 18.0);
         let galley = (!label.is_empty()).then(|| {
             label.into_galley(
@@ -719,6 +738,139 @@ thread_local! {
     /// The heading of the section being drawn. A section's own first title
     /// that says the same thing is skipped, so no heading is repeated.
     static HEADING: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+    /// The card the settings of the section being drawn sit in, if any.
+    static CARD: std::cell::RefCell<Option<Card>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Room inside a card: from its edges to the settings on it, and above and
+/// below each setting.
+const CARD_PAD_X: f32 = 16.0;
+const ROW_PAD_Y: f32 = 12.0;
+
+/// A rounded panel behind a group of settings, one setting to a row with a
+/// hairline between rows. Its background is painted when the group ends,
+/// into a slot kept for it beneath the rows, since its height is only known
+/// once they are drawn.
+struct Card {
+    painter: egui::Painter,
+    slot: egui::layers::ShapeIdx,
+    left: f32,
+    right: f32,
+    top: f32,
+    /// Rows drawn so far: every one after the first gets a line above it.
+    rows: usize,
+    /// How deep inside a row drawing is. A row inside a row (a slider line
+    /// in a stacked row, say) is part of its parent, not a row of its own.
+    depth: usize,
+}
+
+impl SettingsApp {
+    fn card_begin(ui: &mut egui::Ui, left: f32, right: f32) {
+        let painter = ui.painter().clone();
+        let slot = painter.add(egui::Shape::Noop);
+        let top = ui.cursor().top();
+        CARD.with(|c| {
+            *c.borrow_mut() = Some(Card {
+                painter,
+                slot,
+                left,
+                right,
+                top,
+                rows: 0,
+                depth: 0,
+            })
+        });
+    }
+
+    /// Closes the open card, painting its panel. Returns whether one was open.
+    fn card_end(ui: &mut egui::Ui) -> bool {
+        let Some(card) = CARD.with(|c| c.borrow_mut().take()) else {
+            return false;
+        };
+        let bottom = ui.cursor().top();
+        if bottom - card.top > 1.0 {
+            ui.add_space(2.0);
+            let rect = Rect::from_min_max(
+                egui::pos2(card.left, card.top),
+                egui::pos2(card.right, bottom + 2.0),
+            );
+            card.painter.set(card.slot, {
+                let mut shape =
+                    egui::epaint::RectShape::filled(rect, Rounding::same(12.0), theme::card());
+                shape.stroke = Stroke::new(1.0, theme::divider());
+                shape
+            });
+        }
+        true
+    }
+
+    /// Ends one card and starts the next, where a section splits its
+    /// settings into groups. `between` is drawn in the gap, or in place
+    /// when there is no card. Returns whether there was one.
+    fn card_break(ui: &mut egui::Ui, between: impl FnOnce(&mut egui::Ui)) -> bool {
+        let Some((left, right, top)) = CARD.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|card| card.depth == 0)
+                .map(|card| (card.left, card.right, card.top))
+        }) else {
+            between(ui);
+            return false;
+        };
+        let empty = ui.cursor().top() - top <= 1.0;
+        Self::card_end(ui);
+        if !empty {
+            ui.add_space(18.0);
+        }
+        between(ui);
+        Self::card_begin(ui, left, right);
+        true
+    }
+
+    /// Starts a row: a line above it unless it is the card's first.
+    fn row_begin(ui: &mut egui::Ui) {
+        CARD.with(|c| {
+            let mut c = c.borrow_mut();
+            let Some(card) = c.as_mut() else { return };
+            card.depth += 1;
+            if card.depth > 1 {
+                return;
+            }
+            if card.rows == 0 {
+                ui.add_space(ROW_PAD_Y);
+            } else {
+                let y = ui.cursor().top();
+                card.painter.hline(
+                    card.left + CARD_PAD_X..=card.right - CARD_PAD_X,
+                    y,
+                    Stroke::new(1.0, theme::divider()),
+                );
+                ui.add_space(ROW_PAD_Y);
+            }
+            card.rows += 1;
+        });
+    }
+
+    /// Ends a row. Outside a card, `loose` is the gap left under it.
+    fn row_end(ui: &mut egui::Ui, loose: f32) {
+        let gap = CARD.with(|c| match c.borrow_mut().as_mut() {
+            Some(card) => {
+                card.depth = card.depth.saturating_sub(1);
+                (card.depth == 0).then_some(ROW_PAD_Y)
+            }
+            None => Some(loose),
+        });
+        if let Some(gap) = gap {
+            ui.add_space(gap);
+        }
+    }
+
+    /// Whether a toggle drawn here should be a row of its own: at the top
+    /// of a card, not inside some other row.
+    fn toggle_is_row(ui: &egui::Ui) -> bool {
+        ui.layout().is_vertical()
+            && CARD.with(|c| c.borrow().as_ref().is_some_and(|card| card.depth == 0))
+    }
 }
 
 pub struct SettingsApp {
@@ -889,15 +1041,25 @@ impl SettingsApp {
         if HEADING.with(|h| h.get().eq_ignore_ascii_case(title)) {
             return;
         }
-        ui.label(
-            RichText::new(title)
-                .font(theme::semibold(theme::SIZE_LABEL))
-                .color(theme::text_secondary()),
-        );
-        ui.add_space(8.0);
+        // In a card, a title starts a new group: it ends the card above
+        // and sits between the two.
+        let draw = |ui: &mut egui::Ui| {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(theme::SIZE_LABEL))
+                    .color(theme::text_secondary()),
+            );
+            ui.add_space(8.0);
+        };
+        Self::card_break(ui, draw);
     }
 
     fn divider(ui: &mut egui::Ui) {
+        // In a card, a divider splits it into two cards instead.
+        if Self::card_break(ui, |_| {}) {
+            return;
+        }
         ui.add_space(6.0);
         let width = ui.available_width();
         let (line, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
@@ -915,6 +1077,7 @@ impl SettingsApp {
         help: Option<&str>,
         add_contents: impl FnOnce(&mut egui::Ui),
     ) {
+        Self::row_begin(ui);
         ui.label(
             RichText::new(label)
                 .font(theme::medium(theme::SIZE_LABEL))
@@ -936,7 +1099,7 @@ impl SettingsApp {
             ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_VALUE_WIDTH).max(160.0);
             add_contents(ui);
         });
-        ui.add_space(18.0);
+        Self::row_end(ui, 18.0);
     }
 
     /// A round swatch for the accent chooser, ringed when it is the one in use.
@@ -971,26 +1134,31 @@ impl SettingsApp {
     /// One labelled slider on its own line: a short label in a fixed column,
     /// then the slider filling the rest. Returns whether the value changed.
     fn slider_line(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> bool {
-        ui.horizontal(|ui| {
-            // The label column lines sliders up; a label too long for it
-            // widens its own line rather than running under the slider.
-            let galley = ui.painter().layout_no_wrap(
-                label.to_owned(),
-                egui::FontId::proportional(12.0),
-                theme::text_secondary(),
-            );
-            let width = SLIDER_LABEL_WIDTH.max(galley.size().x + 12.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
-            ui.painter().galley(
-                rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0),
-                galley,
-                theme::text_secondary(),
-            );
-            ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
-            ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
-            ui.add(slider).changed()
-        })
-        .inner
+        Self::row_begin(ui);
+        let changed = ui
+            .horizontal(|ui| {
+                // The label column lines sliders up; a label too long for it
+                // widens its own line rather than running under the slider.
+                let galley = ui.painter().layout_no_wrap(
+                    label.to_owned(),
+                    egui::FontId::proportional(12.0),
+                    theme::text_secondary(),
+                );
+                let width = SLIDER_LABEL_WIDTH.max(galley.size().x + 12.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+                ui.painter().galley(
+                    rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0),
+                    galley,
+                    theme::text_secondary(),
+                );
+                ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
+                ui.spacing_mut().slider_width =
+                    (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
+                ui.add(slider).changed()
+            })
+            .inner;
+        Self::row_end(ui, 0.0);
+        changed
     }
 
     /// A label, with optional help under it, and its control on the same
@@ -1002,6 +1170,7 @@ impl SettingsApp {
         help: Option<&str>,
         add_contents: impl FnOnce(&mut egui::Ui),
     ) {
+        Self::row_begin(ui);
         ui.horizontal(|ui| {
             let text_width = (ui.available_width() - controls::DROPDOWN_WIDTH - 24.0).max(140.0);
             ui.vertical(|ui| {
@@ -1022,10 +1191,11 @@ impl SettingsApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
         });
-        ui.add_space(16.0);
+        Self::row_end(ui, 16.0);
     }
 
     fn row_inline(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+        Self::row_begin(ui);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(label)
@@ -1036,7 +1206,7 @@ impl SettingsApp {
                 add_contents(ui);
             });
         });
-        ui.add_space(12.0);
+        Self::row_end(ui, 12.0);
     }
 
     // -- chrome ----------------------------------------------------------
@@ -1465,7 +1635,16 @@ impl SettingsApp {
     /// Draws one section, with the heading readers of `HEADING` expect.
     fn draw_section(ui: &mut egui::Ui, section: &Section, cx: &mut PageCtx<'_>) {
         HEADING.with(|h| h.set(section.title));
-        (section.draw)(ui, cx);
+        // The section's settings sit on a card, inset from its edges.
+        let left = ui.cursor().left();
+        let right = left + ui.available_width();
+        Frame::none()
+            .inner_margin(Margin::symmetric(CARD_PAD_X, 0.0))
+            .show(ui, |ui| {
+                Self::card_begin(ui, left, right);
+                (section.draw)(ui, cx);
+                Self::card_end(ui);
+            });
         HEADING.with(|h| h.set(""));
     }
 
@@ -2429,7 +2608,7 @@ impl SettingsApp {
         Self::section_title(ui, "Spacing");
         Self::row_stacked(
             ui,
-            "Repetition Spacing",
+            "Repetition spacing",
             Some("Space between repeated copies of the phrase."),
             |ui| {
                 // Padding *between* repeated copies, so it does nothing at
@@ -2437,7 +2616,7 @@ impl SettingsApp {
                 if ui
                     .add_enabled(
                         cfg.marquee.scroll,
-                        egui::Slider::new(&mut cfg.phrase_spacing, 1..=50).text("spaces"),
+                        egui::Slider::new(&mut cfg.phrase_spacing, 1..=50).suffix(" spaces"),
                     )
                     .changed()
                 {
@@ -2469,7 +2648,7 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Collapsed Pill",
+            "Collapsed pill",
             Some("The resting notch, when this is the slide it came to rest on."),
             |ui| {
                 Self::size_pair(
@@ -2485,7 +2664,7 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Open Panel",
+            "Open panel",
             Some("A long line usually wants more width and less height than a clock does."),
             |ui| {
                 Self::size_pair(
@@ -2501,7 +2680,7 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Type Size",
+            "Type size",
             Some("Zero follows the built-in size for each state."),
             |ui| {
                 *changed |= Self::slider_line(
@@ -2559,7 +2738,7 @@ impl SettingsApp {
         ui.add_space(16.0);
         Self::row_stacked(ui, "Strip Thickness", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.thickness, 16..=100).text("px"))
+                .add(egui::Slider::new(&mut cfg.thickness, 16..=100).suffix(" px"))
                 .changed()
             {
                 *changed = true;
@@ -2607,19 +2786,16 @@ impl SettingsApp {
                 .selected_text(cfg.font.family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
-                        if ui
-                            .selectable_value(&mut cfg.font.family, f.to_string(), f)
-                            .clicked()
-                        {
+                        if controls::pick(ui, &mut cfg.font.family, f.to_string(), f).clicked() {
                             *changed = true;
                         }
                     }
                 });
         });
 
-        Self::row_stacked(ui, "Font Size", None, |ui| {
+        Self::row_stacked(ui, "Font size", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.font.size, 10.0..=70.0).text("pt"))
+                .add(egui::Slider::new(&mut cfg.font.size, 10.0..=70.0).suffix(" pt"))
                 .changed()
             {
                 *changed = true;
@@ -2664,7 +2840,7 @@ impl SettingsApp {
 
         Self::row_stacked(ui, "Scroll Speed", None, |ui| {
             if ui
-                .add(egui::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).text("px/s"))
+                .add(egui::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).suffix(" px/s"))
                 .changed()
             {
                 *changed = true;
@@ -2973,8 +3149,7 @@ impl SettingsApp {
                 .selected_text(cfg.flash.font.family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
-                        if ui
-                            .selectable_value(&mut cfg.flash.font.family, f.to_string(), f)
+                        if controls::pick(ui, &mut cfg.flash.font.family, f.to_string(), f)
                             .clicked()
                         {
                             *changed = true;
@@ -2985,14 +3160,14 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Font Size",
+            "Font size",
             Some(
                 "Flash type runs far larger than the marquees — it is meant to be read from \
                   across the room for a few seconds, not sat next to all day.",
             ),
             |ui| {
                 if ui
-                    .add(egui::Slider::new(&mut cfg.flash.font.size, 12.0..=400.0).text("pt"))
+                    .add(egui::Slider::new(&mut cfg.flash.font.size, 12.0..=400.0).suffix(" pt"))
                     .changed()
                 {
                     *changed = true;
@@ -3210,9 +3385,7 @@ impl SettingsApp {
                     .selected_text(cfg.flash.anim.label())
                     .show_ui(ui, |ui| {
                         for anim in FlashAnim::ALL {
-                            if ui
-                                .selectable_value(&mut cfg.flash.anim, anim, anim.label())
-                                .clicked()
+                            if controls::pick(ui, &mut cfg.flash.anim, anim, anim.label()).clicked()
                             {
                                 *changed = true;
                             }
@@ -3271,10 +3444,7 @@ impl SettingsApp {
                             m.right - m.left,
                             m.bottom - m.top
                         );
-                        if ui
-                            .selectable_value(&mut cfg.flash.monitor_index, i, text)
-                            .clicked()
-                        {
+                        if controls::pick(ui, &mut cfg.flash.monitor_index, i, text).clicked() {
                             *changed = true;
                         }
                     }
@@ -3317,8 +3487,7 @@ impl SettingsApp {
                 .selected_text(current.label())
                 .show_ui(ui, |ui| {
                     for mode in crate::config::CollapsedMode::ALL {
-                        if ui
-                            .selectable_value(&mut cfg.notch.default_collapsed, mode, mode.label())
+                        if controls::pick(ui, &mut cfg.notch.default_collapsed, mode, mode.label())
                             .clicked()
                         {
                             *changed = true;
@@ -3621,13 +3790,13 @@ impl SettingsApp {
                 .selected_text(cfg.notch.notifications.glow_style.label())
                 .show_ui(ui, |ui| {
                     for style in crate::config::NotificationGlowStyle::ALL {
-                        if ui
-                            .selectable_value(
-                                &mut cfg.notch.notifications.glow_style,
-                                style,
-                                style.label(),
-                            )
-                            .clicked()
+                        if controls::pick(
+                            ui,
+                            &mut cfg.notch.notifications.glow_style,
+                            style,
+                            style.label(),
+                        )
+                        .clicked()
                         {
                             *changed = true;
                         }
@@ -3817,28 +3986,22 @@ impl SettingsApp {
                             m.right - m.left,
                             m.bottom - m.top
                         );
-                        if ui
-                            .selectable_value(&mut cfg.notch.monitor_index, i, text)
-                            .clicked()
-                        {
+                        if controls::pick(ui, &mut cfg.notch.monitor_index, i, text).clicked() {
                             *changed = true;
                         }
                     }
                 });
         });
 
-        Self::row_inline(ui, "Align", |ui| {
-            for (align, label) in [
-                (NotchAlign::Right, "Right"),
-                (NotchAlign::Center, "Center"),
+        Self::row_select(ui, "Align", None, |ui| {
+            let options = [
                 (NotchAlign::Left, "Left"),
-            ] {
-                if ui
-                    .selectable_value(&mut cfg.notch.align, align, label)
-                    .clicked()
-                {
-                    *changed = true;
-                }
+                (NotchAlign::Center, "Center"),
+                (NotchAlign::Right, "Right"),
+            ];
+            if let Some(align) = controls::choice(ui, "notch_align", cfg.notch.align, &options) {
+                cfg.notch.align = align;
+                *changed = true;
             }
         });
 
@@ -3901,8 +4064,7 @@ impl SettingsApp {
                 .selected_text(cfg.notch.font_family.as_str())
                 .show_ui(ui, |ui| {
                     for f in fonts {
-                        if ui
-                            .selectable_value(&mut cfg.notch.font_family, f.to_string(), f)
+                        if controls::pick(ui, &mut cfg.notch.font_family, f.to_string(), f)
                             .clicked()
                         {
                             *changed = true;
@@ -3921,11 +4083,13 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Collapse Delay",
+            "Collapse delay",
             Some("Grace period after the cursor leaves, so brushing past does not slam it shut."),
             |ui| {
                 if ui
-                    .add(egui::Slider::new(&mut cfg.notch.collapse_delay_ms, 0..=1500).text("ms"))
+                    .add(
+                        egui::Slider::new(&mut cfg.notch.collapse_delay_ms, 0..=1500).suffix(" ms"),
+                    )
                     .changed()
                 {
                     *changed = true;
@@ -3975,11 +4139,9 @@ impl SettingsApp {
         egui::ComboBox::from_id_salt(id)
             .selected_text(text)
             .show_ui(ui, |ui| {
-                *changed |= ui.selectable_value(value, None, "Nothing").clicked();
+                *changed |= controls::pick(ui, value, None, "Nothing").clicked();
                 for kind in SlideKind::ALL {
-                    *changed |= ui
-                        .selectable_value(value, Some(kind), kind.label())
-                        .clicked();
+                    *changed |= controls::pick(ui, value, Some(kind), kind.label()).clicked();
                 }
             });
     }
@@ -4312,10 +4474,7 @@ impl SettingsApp {
                 .selected_text(fx.effect.label())
                 .show_ui(ui, |ui| {
                     for effect in BorderEffect::ALL {
-                        if ui
-                            .selectable_value(&mut fx.effect, effect, effect.label())
-                            .clicked()
-                        {
+                        if controls::pick(ui, &mut fx.effect, effect, effect.label()).clicked() {
                             *changed = true;
                         }
                     }
@@ -4617,7 +4776,7 @@ impl SettingsApp {
 
         Self::row_stacked(
             ui,
-            "Panel Size",
+            "Panel size",
             Some("How big the notch opens on this slide. \"auto\" follows the panel default."),
             |ui| {
                 Self::size_pair(
@@ -5051,8 +5210,7 @@ impl eframe::App for SettingsApp {
                                                 continue;
                                             }
                                             if !first {
-                                                ui.add_space(6.0);
-                                                Self::divider(ui);
+                                                ui.add_space(20.0);
                                             }
                                             first = false;
                                             // A part of one section needs no

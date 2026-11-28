@@ -31,6 +31,9 @@ pub struct Palette {
     pub surface_hover: Color32,
     /// The same, pressed.
     pub surface_active: Color32,
+    /// The panel a group of settings sits on: fainter than a control, so
+    /// the controls on it still read as controls.
+    pub card: Color32,
     /// Hairlines and control outlines.
     pub divider: Color32,
     /// Popups and menus. Nearly opaque: a list floating over glass over a
@@ -92,6 +95,7 @@ impl Palette {
             surface: film(0.06),
             surface_hover: film(0.10),
             surface_active: film(0.15),
+            card: film(0.035),
             divider: film(0.09),
             popup: tint([22, 22, 29], 0.97),
             text_primary: Color32::from_rgb(244, 244, 247),
@@ -227,6 +231,7 @@ token!(
     surface,
     surface_hover,
     surface_active,
+    card,
     divider,
     text_primary,
     text_secondary,
