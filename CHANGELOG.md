@@ -45,6 +45,8 @@ What's new in each version of Venu, written for the people who use it.
   pill no longer touches its edges.
 
 ### Improved
+- Settings: the Settings row now sits right under the features, below a
+  divider line; the bottom of the sidebar shows only the greeting and version.
 - Settings: Appearance is split into three tabs (Look, Size & position,
   Behaviour) instead of one long page; each section heading folds its
   section away with a click; dropdowns sit on the same line as their label;

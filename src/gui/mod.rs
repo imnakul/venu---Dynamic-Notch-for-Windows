@@ -1372,7 +1372,7 @@ impl SettingsApp {
         picked
     }
 
-    /// The Settings row, pinned under the rail. Returns whether it was
+    /// The Settings row, drawn under the features. Returns whether it was
     /// clicked.
     fn draw_settings_row(ui: &mut egui::Ui, active: usize) -> bool {
         let hover = ui.painter().add(egui::Shape::Noop);
@@ -4819,21 +4819,6 @@ impl eframe::App for SettingsApp {
                         );
                     });
                     ui.add_space(6.0);
-                    // Pinned under the rail, apart from the features, so
-                    // it is always in the same place.
-                    if Self::draw_settings_row(ui, self.active) {
-                        self.active = SETTINGS_PAGE;
-                        self.query.clear();
-                    }
-                    ui.add_space(4.0);
-                    let (line, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().hline(
-                        line.x_range().shrink(8.0),
-                        line.center().y,
-                        Stroke::new(1.0, theme::divider()),
-                    );
-                    ui.add_space(4.0);
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         // The rail scrolls like the page beside it does, so
                         // a long list of results is never out of reach.
@@ -4859,6 +4844,23 @@ impl eframe::App for SettingsApp {
                                     }
                                     self.jump = Some((section, ctx.input(|i| i.time)));
                                     self.scroll_to = Some(section);
+                                    self.query.clear();
+                                }
+                                // Settings comes after the features, set
+                                // apart from them by a line.
+                                ui.add_space(4.0);
+                                let (line, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 1.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().hline(
+                                    line.x_range().shrink(8.0),
+                                    line.center().y,
+                                    Stroke::new(1.0, theme::divider()),
+                                );
+                                ui.add_space(4.0);
+                                if Self::draw_settings_row(ui, self.active) {
+                                    self.active = SETTINGS_PAGE;
                                     self.query.clear();
                                 }
                             });
