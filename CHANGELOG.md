@@ -45,6 +45,10 @@ What's new in each version of Venu, written for the people who use it.
   pill no longer touches its edges.
 
 ### Improved
+- Settings: Appearance is split into three tabs (Look, Size & position,
+  Behaviour) instead of one long page; each section heading folds its
+  section away with a click; dropdowns sit on the same line as their label;
+  and pages have even room on every side.
 - When the notch floats, the notification glow now runs all the way round it,
   including along the top.
 - When the notch floats, its hover area no longer grows extra space beside

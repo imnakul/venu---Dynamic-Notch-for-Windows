@@ -124,6 +124,8 @@ const RESIZE_GRIP: f32 = 6.0;
 
 /// Narrowest a page lays out at; a narrower window scrolls it sideways.
 const PAGE_MIN_WIDTH: f32 = 470.0;
+/// Room inside the page on every side, so no setting touches its edges.
+const PAGE_PADDING: f32 = 16.0;
 
 const SIDEBAR_WIDTH: f32 = 224.0;
 /// How long the notch's pages take to fold open or shut in the rail.
@@ -281,10 +283,32 @@ struct Page {
     /// One line under the heading, only where the name alone does not say
     /// what the page is.
     blurb: Option<&'static str>,
-    /// Chips above a long page that scroll to a group of its sections:
-    /// a label and the index of the group's first section.
-    jumps: &'static [(&'static str, usize)],
+    /// Tabs that split a long page into parts, one shown at a time: a
+    /// label and the index of the part's first section. Empty for a page
+    /// shown whole.
+    tabs: &'static [(&'static str, usize)],
     sections: &'static [Section],
+}
+
+impl Page {
+    /// The sections shown under tab `tab`: all of them on a page without
+    /// tabs.
+    fn part(&self, tab: usize) -> std::ops::Range<usize> {
+        if self.tabs.is_empty() {
+            return 0..self.sections.len();
+        }
+        let tab = tab.min(self.tabs.len() - 1);
+        let end = self.tabs.get(tab + 1).map_or(self.sections.len(), |t| t.1);
+        self.tabs[tab].1..end
+    }
+
+    /// The tab a section is shown under.
+    fn part_of(&self, section: usize) -> usize {
+        self.tabs
+            .iter()
+            .rposition(|(_, first)| *first <= section)
+            .unwrap_or(0)
+    }
 }
 
 const BANNER_BLURB: &str =
@@ -323,7 +347,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Notch,
         title: "Appearance",
         blurb: None,
-        jumps: &[("Look", 0), ("Size & position", 4), ("Behaviour", 6)],
+        tabs: &[("Look", 0), ("Size & position", 4), ("Behaviour", 6)],
         sections: &[
             Section {
                 title: "Style",
@@ -392,7 +416,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Notch,
         title: "Widgets",
         blurb: None,
-        jumps: &[],
+        tabs: &[],
         sections: &[
             Section {
                 title: "Your widgets",
@@ -464,7 +488,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Notch,
         title: "Notifications",
         blurb: None,
-        jumps: &[],
+        tabs: &[],
         sections: &[
             Section {
                 title: "General",
@@ -498,7 +522,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Banner,
         title: "Banner",
         blurb: Some(BANNER_BLURB),
-        jumps: &[],
+        tabs: &[],
         sections: &[
             Section {
                 title: "Edges",
@@ -531,7 +555,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Flash,
         title: "Flash",
         blurb: Some(FLASH_BLURB),
-        jumps: &[],
+        tabs: &[],
         sections: &[
             Section {
                 title: "Schedule",
@@ -565,7 +589,7 @@ const PAGES: &[Page] = &[
         feature: Feature::Settings,
         title: "Settings",
         blurb: None,
-        jumps: &[],
+        tabs: &[],
         sections: &[
             Section {
                 title: "Features",
@@ -962,6 +986,38 @@ impl SettingsApp {
             ui.add(slider).changed()
         })
         .inner
+    }
+
+    /// A label, with optional help under it, and its control on the same
+    /// line at the right: for dropdowns, which are too narrow to deserve a
+    /// line of their own.
+    fn row_select(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        ui.horizontal(|ui| {
+            let text_width = (ui.available_width() - controls::DROPDOWN_WIDTH - 24.0).max(140.0);
+            ui.vertical(|ui| {
+                ui.set_width(text_width);
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::medium(theme::SIZE_LABEL))
+                        .color(theme::text_primary()),
+                );
+                if let Some(h) = help {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(h)
+                            .size(theme::SIZE_HELP)
+                            .color(theme::text_secondary()),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
+        });
+        ui.add_space(16.0);
     }
 
     fn row_inline(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
@@ -1401,17 +1457,70 @@ impl SettingsApp {
         picked
     }
 
-    /// A section's heading. Glows in the accent for a moment when the
-    /// section was just found by search, so the eye lands on it.
-    fn section_heading(ui: &mut egui::Ui, title: &str, glow: f32) -> Rect {
-        let color = lerp_color(theme::text_primary(), theme::accent(), glow);
-        let response = ui.label(
-            RichText::new(title)
-                .font(theme::semibold(theme::SIZE_HEADING))
-                .color(color),
+    /// Draws one section, with the heading readers of `HEADING` expect.
+    fn draw_section(ui: &mut egui::Ui, section: &Section, cx: &mut PageCtx<'_>) {
+        HEADING.with(|h| h.set(section.title));
+        (section.draw)(ui, cx);
+        HEADING.with(|h| h.set(""));
+    }
+
+    /// Content that folds away: drawn whole while `reveal` is 1, nothing at
+    /// 0, and in between shown through a window that grows or shrinks with
+    /// it, fading as it goes. The full height is measured whenever it is
+    /// drawn open, so the window knows how far to go.
+    fn fold(ui: &mut egui::Ui, id: egui::Id, reveal: f32, add: impl FnOnce(&mut egui::Ui)) {
+        let height_id = id.with("height");
+        if reveal >= 1.0 {
+            let top = ui.cursor().top();
+            add(ui);
+            let height = ui.cursor().top() - top;
+            ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
+            return;
+        }
+        if reveal <= 0.0 {
+            return;
+        }
+        let full: f32 = ui.ctx().data(|d| d.get_temp(height_id)).unwrap_or(0.0);
+        let shown = (full * reveal).max(0.0);
+        let rect = Rect::from_min_size(
+            ui.cursor().min,
+            Vec2::new(ui.available_width(), full.max(1.0)),
         );
-        ui.add_space(12.0);
-        response.rect
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        let clip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), shown));
+        child.set_clip_rect(clip.intersect(ui.clip_rect()));
+        child.multiply_opacity(reveal);
+        add(&mut child);
+        ui.allocate_exact_size(Vec2::new(rect.width(), shown), Sense::hover());
+    }
+
+    /// A section heading that folds its section: a chevron before the name,
+    /// turned down while open. The whole line is the click target. Glows in
+    /// the accent for a moment when the section was just found by search,
+    /// so the eye lands on it.
+    fn section_heading(ui: &mut egui::Ui, title: &str, glow: f32, open: f32) -> egui::Response {
+        let font = theme::semibold(theme::SIZE_HEADING);
+        let height = ui.fonts(|f| f.row_height(&font)) + 8.0;
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
+        let base = lerp_color(theme::text_primary(), theme::accent(), glow);
+        let tone = lerp_color(base.gamma_multiply(0.92), base, hover);
+        Self::paint_chevron(ui.painter(), rect.left_center() + Vec2::new(6.0, 0.0), open);
+        ui.painter().text(
+            rect.left_center() + Vec2::new(20.0, 0.0),
+            Align2::LEFT_CENTER,
+            title,
+            font,
+            tone,
+        );
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     /// The page heading, which doubles as the window's title bar: it moves
@@ -2336,7 +2445,7 @@ impl SettingsApp {
     }
 
     fn sec_notch_marquee(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Motion",
             Some("Off, the message is held still and centred instead of scrolling."),
@@ -2602,7 +2711,7 @@ impl SettingsApp {
     fn sec_flash_schedule(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Schedule");
 
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Repeat every",
             Some("How long the screen stays quiet between flashes."),
@@ -2626,25 +2735,24 @@ impl SettingsApp {
                     cfg.flash.interval_secs = secs;
                     *changed = true;
                 }
-                ui.add_space(8.0);
-                // Any interval at all, on a slider beside the presets: the
-                // presets are for the common cases, not a cage. Logarithmic
-                // because the range runs from seconds to hours, and a linear
-                // slider would spend its whole travel on the hours.
-                let mut secs = cfg.flash.interval_secs.clamp(5.0, 14400.0);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut secs, 5.0..=14400.0)
-                            .logarithmic(true)
-                            .custom_formatter(|v, _| flash_interval_text(v)),
-                    )
-                    .changed()
-                {
-                    cfg.flash.interval_secs = secs;
-                    *changed = true;
-                }
             },
         );
+        // Any interval at all, on a slider under the presets: the
+        // presets are for the common cases, not a cage. Logarithmic
+        // because the range runs from seconds to hours, and a linear
+        // slider would spend its whole travel on the hours.
+        let mut secs = cfg.flash.interval_secs.clamp(5.0, 14400.0);
+        if Self::slider_line(
+            ui,
+            "Exactly",
+            egui::Slider::new(&mut secs, 5.0..=14400.0)
+                .logarithmic(true)
+                .custom_formatter(|v, _| flash_interval_text(v)),
+        ) {
+            cfg.flash.interval_secs = secs;
+            *changed = true;
+        }
+        ui.add_space(18.0);
 
         Self::row_stacked(
             ui,
@@ -2668,7 +2776,7 @@ impl SettingsApp {
     fn sec_flash_content(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Content");
 
-        Self::row_stacked(ui, "What appears", None, |ui| {
+        Self::row_select(ui, "What appears", None, |ui| {
             if let Some(option) = controls::choice(
                 ui,
                 "cfg_flash_content",
@@ -2681,7 +2789,7 @@ impl SettingsApp {
         });
 
         if cfg.flash.content == FlashContent::Both {
-            Self::row_stacked(
+            Self::row_select(
                 ui,
                 "Layout",
                 Some("How the text sits against the image."),
@@ -3016,7 +3124,7 @@ impl SettingsApp {
     fn sec_flash_backdrop(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Background");
 
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Style",
             Some("Drawn behind the message itself — never the whole screen."),
@@ -3748,7 +3856,7 @@ impl SettingsApp {
     }
 
     fn sec_notch_look(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Finish",
             Some("A solid panel, or glass that lets the desktop through."),
@@ -4031,7 +4139,7 @@ impl SettingsApp {
 
         Self::section_title(ui, "Style");
         let look = &mut cfg.notch.shape;
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Starting point",
             Some(if look.preset == ShapePreset::Custom {
@@ -4054,7 +4162,7 @@ impl SettingsApp {
 
         // Any hand-tuning turns the preset into Custom.
         let mut tuned = false;
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Corners",
             Some(match look.corners {
@@ -4213,7 +4321,7 @@ impl SettingsApp {
         });
 
         if fx.effect != BorderEffect::Off {
-            Self::row_stacked(
+            Self::row_select(
                 ui,
                 "Plays on",
                 Some("Keep the open panel calm, or let the resting pill do the showing off."),
@@ -4232,7 +4340,7 @@ impl SettingsApp {
         }
 
         if fx.effect != BorderEffect::Off {
-            Self::row_stacked(
+            Self::row_select(
                 ui,
                 "Plays",
                 Some(if fx.continuous {
@@ -4857,26 +4965,32 @@ impl eframe::App for SettingsApp {
                     }
                 };
                 let glows: Vec<f32> = (0..page.sections.len()).map(glow_for).collect();
-                let mut scroll_to = self.scroll_to.take();
+                let scroll_to = self.scroll_to.take();
 
-                // Jump chips over a long page: one per group of sections,
-                // the group being read lit. Which one that is was measured
-                // while drawing the previous frame.
-                let reading_id = egui::Id::new(("reading", self.active));
-                if !page.jumps.is_empty() {
-                    let reading: usize = ctx.data(|d| d.get_temp(reading_id)).unwrap_or(0);
-                    let labels: Vec<&str> = page.jumps.iter().map(|(label, _)| *label).collect();
-                    if let Some(index) = controls::tabs(ui, reading_id, &labels, reading) {
-                        scroll_to = Some(page.jumps[index].1);
-                        ctx.data_mut(|d| d.insert_temp(reading_id, index));
-                    }
+                // Tabs over a long page: one part of it shown at a time.
+                // Finding a section by search opens the part it is in.
+                let tab_id = egui::Id::new(("tab", self.active));
+                let mut tab: usize = ctx.data(|d| d.get_temp(tab_id)).unwrap_or(0);
+                if let Some(section) = scroll_to {
+                    tab = page.part_of(section);
                 }
+                if !page.tabs.is_empty() {
+                    let labels: Vec<&str> = page.tabs.iter().map(|(label, _)| *label).collect();
+                    if let Some(index) = controls::tabs(ui, tab_id, &labels, tab) {
+                        tab = index;
+                    }
+                    ctx.data_mut(|d| d.insert_temp(tab_id, tab));
+                }
+                let part = page.part(tab);
                 // A widget's settings live inside its row: finding one by
                 // search opens that row and brings it into view.
                 if let Some(kind) = scroll_to.and_then(|s| page.sections.get(s)?.widget) {
                     widget_list::open(ctx, kind, true);
                 }
-                let drawn = page.sections.iter().filter(|s| s.widget.is_none()).count();
+                let drawn = page.sections[part.clone()]
+                    .iter()
+                    .filter(|s| s.widget.is_none())
+                    .count();
                 Frame::none()
                     .inner_margin(Margin {
                         left: 16.0,
@@ -4894,7 +5008,7 @@ impl eframe::App for SettingsApp {
                         // Both ways: a narrow window scrolls sideways rather
                         // than cutting off the right-hand controls.
                         egui::ScrollArea::both()
-                            .id_salt(("page", self.active))
+                            .id_salt(("page", self.active, tab))
                             // Without this the content column shrinks to its
                             // widest widget, so right-aligned controls drift.
                             .auto_shrink([false, false])
@@ -4916,51 +5030,73 @@ impl eframe::App for SettingsApp {
                                         .native_notification_action,
                                     recording_hotkey: &mut self.recording_hotkey,
                                 };
-                                let view_top = ui.clip_rect().top();
-                                let mut reading = 0;
-                                let mut first = true;
-                                for (index, section) in page.sections.iter().enumerate() {
-                                    if section.widget.is_some() {
-                                        continue;
-                                    }
-                                    if !first {
-                                        ui.add_space(14.0);
-                                        Self::divider(ui);
-                                    }
-                                    first = false;
-                                    // A page of one section needs no heading:
-                                    // the page title already says it.
-                                    let heading = if drawn > 1 {
-                                        Self::section_heading(ui, section.title, glows[index])
-                                    } else {
-                                        Rect::from_min_size(ui.cursor().min, Vec2::ZERO)
-                                    };
-                                    if scroll_to == Some(index) {
-                                        ui.scroll_to_rect(heading, Some(Align::TOP));
-                                    }
-                                    if let Some(group) =
-                                        page.jumps.iter().position(|(_, s)| *s == index)
-                                    {
-                                        if heading.top() <= view_top + 48.0 {
-                                            reading = group;
+                                // Even room on all four sides, so nothing
+                                // runs up against the edges of the page.
+                                Frame::none().inner_margin(Margin::same(PAGE_PADDING)).show(
+                                    ui,
+                                    |ui| {
+                                        ui.set_width(width - 2.0 * PAGE_PADDING);
+                                        let mut first = true;
+                                        for index in part.clone() {
+                                            let section = &page.sections[index];
+                                            if section.widget.is_some() {
+                                                continue;
+                                            }
+                                            if !first {
+                                                ui.add_space(6.0);
+                                                Self::divider(ui);
+                                            }
+                                            first = false;
+                                            // A part of one section needs no
+                                            // heading: the tab or the page
+                                            // title already says it.
+                                            if drawn < 2 {
+                                                if scroll_to == Some(index) {
+                                                    let top = Rect::from_min_size(
+                                                        ui.cursor().min,
+                                                        Vec2::ZERO,
+                                                    );
+                                                    ui.scroll_to_rect(top, Some(Align::TOP));
+                                                }
+                                                Self::draw_section(ui, section, &mut cx);
+                                                continue;
+                                            }
+                                            let open_id =
+                                                egui::Id::new(("section_open", self.active, index));
+                                            let mut open = ctx
+                                                .data(|d| d.get_temp::<bool>(open_id))
+                                                .unwrap_or(true);
+                                            if scroll_to == Some(index) {
+                                                open = true;
+                                            }
+                                            let t = ctx.animate_bool_with_time(
+                                                open_id.with("t"),
+                                                open,
+                                                0.22,
+                                            );
+                                            // Eased both ways: quick to start,
+                                            // soft to land.
+                                            let reveal = t * t * (3.0 - 2.0 * t);
+                                            let heading = Self::section_heading(
+                                                ui,
+                                                section.title,
+                                                glows[index],
+                                                reveal,
+                                            );
+                                            if heading.clicked() {
+                                                open = !open;
+                                            }
+                                            ctx.data_mut(|d| d.insert_temp(open_id, open));
+                                            if scroll_to == Some(index) {
+                                                ui.scroll_to_rect(heading.rect, Some(Align::TOP));
+                                            }
+                                            Self::fold(ui, open_id, reveal, |ui| {
+                                                ui.add_space(12.0);
+                                                Self::draw_section(ui, section, &mut cx);
+                                            });
                                         }
-                                    }
-                                    HEADING.with(|h| h.set(section.title));
-                                    (section.draw)(ui, &mut cx);
-                                    HEADING.with(|h| h.set(""));
-                                }
-                                ui.add_space(28.0);
-                                if !page.jumps.is_empty() && scroll_to.is_none() {
-                                    // Scrolled to the very end, the last group
-                                    // may never reach the top: it is the one
-                                    // being read all the same.
-                                    if ui.cursor().top() <= ui.clip_rect().bottom() + 1.0
-                                        && ui.min_rect().top() < view_top - 1.0
-                                    {
-                                        reading = page.jumps.len() - 1;
-                                    }
-                                    ctx.data_mut(|d| d.insert_temp(reading_id, reading));
-                                }
+                                    },
+                                );
                             });
                     });
             });
@@ -5175,9 +5311,20 @@ mod nav_tests {
     }
 
     #[test]
-    fn jump_chips_point_at_drawn_sections() {
+    fn tabs_split_the_page_into_parts() {
+        let page = &PAGES[0];
+        assert_eq!(page.part(0), 0..4);
+        assert_eq!(page.part(1), 4..6);
+        assert_eq!(page.part(2), 6..page.sections.len());
+        assert_eq!(page.part_of(5), 1);
+        assert_eq!(page.part_of(7), 2);
+        assert_eq!(PAGES[1].part(0), 0..PAGES[1].sections.len());
+    }
+
+    #[test]
+    fn tabs_point_at_drawn_sections() {
         for page in PAGES {
-            for (_, first) in page.jumps {
+            for (_, first) in page.tabs {
                 assert!(page.sections[*first].widget.is_none());
             }
         }
