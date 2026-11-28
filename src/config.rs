@@ -2133,7 +2133,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             text: "⭐ REMINDER: Stay focused & stay hydrated! • Venu Dynamic Notch ⭐".to_string(),
-            overlay_enabled: true,
+            // New installs start with just the notch; the banner and the
+            // flash are switched on from Settings. A saved file without
+            // the field keeps the old default, through `default_true`.
+            overlay_enabled: false,
             phrase_spacing: 6,
             edges: EdgeSelection::default(),
             padding: PaddingConfig::default(),

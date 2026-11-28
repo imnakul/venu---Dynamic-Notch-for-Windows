@@ -5,7 +5,17 @@ What's new in each version of Venu, written for the people who use it.
 ## [Unreleased]
 
 ### New
-- **Seven new notch shapes.** Settings › Appearance › Shape adds
+- **A simpler Settings window.** The sidebar now lists Venu's three features:
+  **Notch** (its pages fold open under it: Look, Size & position, Behaviour,
+  Slides and Notifications), **Banner** and **Flash**, with **Settings**
+  pinned at the bottom. Each page is one scrolling list of sections instead
+  of tabs, and search jumps straight to the section you pick.
+- **Switch features on and off in one place.** Settings › Features turns the
+  Notch, Banner and Flash on or off; a feature that is off leaves the
+  sidebar. New installs start with just the notch.
+- **Edge Marquee is now Banner:** a strip of text across the screen, still or
+  scrolling, anywhere you place it.
+- **Seven new notch shapes.** Settings › Notch › Look › Shape adds
   **Squircle** (longer, gentler curves), **Tech** (cut corners with three
   small tick marks), **Tech clean** (cut corners, no marks), **HUD** (the
   outline only round the corners), **Slanted** (sides that lean in toward the
@@ -14,10 +24,10 @@ What's new in each version of Venu, written for the people who use it.
   **Corners** row puts round, squircle, cut or slanted corners on any style,
   and a **Details** row turns brackets, bevel and the tab on or off. They work
   attached to the top edge or floating.
-- **Padding for the resting pill.** Settings › General › Size › Collapsed has
-  two new sliders: padding top & bottom, and padding left & right. The pill
-  grows taller when its content needs it, so the Stats pill no longer touches
-  its edges.
+- **Padding for the resting pill.** Settings › Notch › Size & position ›
+  Size › Collapsed has two new sliders: padding top & bottom, and padding
+  left & right. The pill grows taller when its content needs it, so the Stats
+  pill no longer touches its edges.
 
 ### Improved
 - When the notch floats, the notification glow now runs all the way round it,
