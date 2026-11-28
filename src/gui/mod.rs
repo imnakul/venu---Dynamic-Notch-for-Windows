@@ -589,6 +589,9 @@ fn search(query: &str, cfg: &AppConfig) -> Vec<(usize, usize)> {
 }
 
 thread_local! {
+    /// The rail row under the pointer this frame, if any, for the gliding
+    /// hover wash.
+    static RAIL_HOVER: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
     /// The heading of the section being drawn. A section's own first title
     /// that says the same thing is skipped, so no heading is repeated.
     static HEADING: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
@@ -986,37 +989,18 @@ impl SettingsApp {
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
 
-        if !selected {
-            // A wash that fades rather than snaps. Nobody will notice it;
-            // they would notice its absence as the rail feeling brittle.
-            let hover = ui.ctx().animate_bool_with_time(
-                response.id.with("hover"),
-                response.hovered(),
-                0.11,
-            );
-            if hover > 0.001 {
-                ui.painter().rect_filled(
-                    rect,
-                    Rounding::same(8.0),
-                    theme::surface().gamma_multiply(hover),
-                );
-            }
+        // The hover wash is not painted here: one wash glides between
+        // rows, painted by the caller with [`Self::paint_rail_hover`].
+        if response.hovered() && !selected {
+            RAIL_HOVER.with(|h| h.set(Some(rect)));
         }
-
-        // Press feedback. A row that does not move under the finger feels
-        // like it did not hear the click.
-        let sink = if response.is_pointer_button_down_on() {
-            1.0
-        } else {
-            0.0
-        };
         let tone = if selected {
             theme::text_primary()
         } else {
             theme::text_secondary()
         };
 
-        let mut x = rect.left() + 12.0 + sink;
+        let mut x = rect.left() + 12.0;
         if let Some(icon) = icon {
             let glyph_tone = if selected { theme::accent() } else { tone };
             paint_icon(
@@ -1075,6 +1059,49 @@ impl SettingsApp {
         );
     }
 
+    /// Paint the rail's hover wash into `shape`: one wash that glides from
+    /// row to row as the pointer moves, rather than each row lighting up on
+    /// its own. Fades in where the pointer enters and out when it leaves.
+    fn paint_rail_hover(ui: &egui::Ui, shape: egui::layers::ShapeIdx, key: &str) {
+        let target = RAIL_HOVER.with(|h| h.take());
+        let id = egui::Id::new(key);
+        let ctx = ui.ctx();
+        let alpha = ctx.animate_bool_with_time(id.with("on"), target.is_some(), 0.12);
+        let mut shown: Option<Rect> = ctx.data(|d| d.get_temp(id));
+        if let Some(target) = target {
+            let next = match shown {
+                // Already showing: glide. Arriving from nothing: appear in
+                // place, so the wash never sweeps in from a far row.
+                Some(from) if alpha > 0.05 => {
+                    let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+                    let k = 1.0 - (-dt / 0.045).exp();
+                    let y = from.top() + (target.top() - from.top()) * k;
+                    if (target.top() - y).abs() > 0.3 {
+                        ctx.request_repaint();
+                        Rect::from_min_size(egui::pos2(target.left(), y), target.size())
+                    } else {
+                        target
+                    }
+                }
+                _ => target,
+            };
+            shown = Some(next);
+            ctx.data_mut(|d| d.insert_temp(id, next));
+        }
+        if let Some(rect) = shown {
+            if alpha > 0.001 {
+                ui.painter().set(
+                    shape,
+                    egui::Shape::rect_filled(
+                        rect,
+                        Rounding::same(8.0),
+                        theme::surface().gamma_multiply(alpha),
+                    ),
+                );
+            }
+        }
+    }
+
     /// The navigation rail: the notch as a collapsible row with its pages
     /// under it, then the Banner and Flash. Only features that are switched
     /// on are listed. Settings is drawn on its own, pinned to the bottom.
@@ -1084,6 +1111,7 @@ impl SettingsApp {
         cfg: &AppConfig,
         notch_open: &mut bool,
     ) -> Option<usize> {
+        let hover = ui.painter().add(egui::Shape::Noop);
         let pill = ui.painter().add(egui::Shape::Noop);
         let mut target = None;
         let mut picked = None;
@@ -1173,12 +1201,14 @@ impl SettingsApp {
         if let Some(target) = target {
             Self::paint_rail_pill(ui, pill, target, "nav_pill");
         }
+        Self::paint_rail_hover(ui, hover, "nav_hover");
         picked
     }
 
     /// The Settings row, pinned under the rail. Returns whether it was
     /// clicked.
     fn draw_settings_row(ui: &mut egui::Ui, active: usize) -> bool {
+        let hover = ui.painter().add(egui::Shape::Noop);
         let pill = ui.painter().add(egui::Shape::Noop);
         let selected = active == SETTINGS_PAGE;
         let (rect, clicked) = Self::rail_row(
@@ -1191,6 +1221,7 @@ impl SettingsApp {
         if selected {
             Self::paint_rail_pill(ui, pill, rect, "settings_pill");
         }
+        Self::paint_rail_hover(ui, hover, "settings_hover");
         clicked
     }
 
@@ -1234,6 +1265,7 @@ impl SettingsApp {
             return None;
         }
 
+        let hover = ui.painter().add(egui::Shape::Noop);
         let mut picked = None;
         for (p, s) in hits {
             let page = &PAGES[p];
@@ -1254,6 +1286,7 @@ impl SettingsApp {
                 picked = Some((p, s));
             }
         }
+        Self::paint_rail_hover(ui, hover, "results_hover");
         picked
     }
 
@@ -2065,11 +2098,16 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut readonly)
-                    .desired_width(ui.available_width() - 92.0)
-                    .font(egui::FontId::proportional(11.0)),
+                    .desired_width(ui.available_width() - 104.0)
+                    // Same height as the button beside it, with room
+                    // round the text.
+                    .margin(Margin::symmetric(10.0, 8.0))
+                    .min_size(Vec2::new(0.0, 30.0))
+                    .vertical_align(Align::Center)
+                    .font(egui::FontId::proportional(11.5)),
             );
             if ui
-                .button("Copy path")
+                .add(egui::Button::new("Copy path").min_size(Vec2::new(92.0, 30.0)))
                 .on_hover_text("Copy the settings file path to the clipboard")
                 .clicked()
             {
@@ -4872,7 +4910,7 @@ impl eframe::App for SettingsApp {
                                 // Room for the scroll bar, so it never sits
                                 // on top of a right-aligned control; and a
                                 // floor, below which the page scrolls.
-                                let width = (ui.available_width() - 14.0).max(PAGE_MIN_WIDTH);
+                                let width = (ui.available_width() - 26.0).max(PAGE_MIN_WIDTH);
                                 ui.set_min_width(width);
                                 ui.set_max_width(width);
 
