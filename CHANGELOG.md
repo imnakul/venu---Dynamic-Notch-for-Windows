@@ -4,6 +4,11 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-28
+
+New looks for the notch, and a Settings window rebuilt around one clean,
+consistent design.
+
 ### New
 - **A redesigned Settings window.** Buttons, dropdowns, text boxes, sliders,
   checkboxes, switches and tabs now share one look: the same height, corners,
