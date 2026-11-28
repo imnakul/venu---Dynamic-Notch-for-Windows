@@ -756,8 +756,20 @@ impl Painter {
                 let fx = &cfg.notch.border_effect;
                 let shown = fx.scope.visibility(state.expand.value);
                 if state.toast_progress.value <= 0.01 && shown > 0.004 {
+                    // HUD: the effect lights the corner brackets only.
+                    let mask = if cfg.notch.shape.brackets {
+                        corners_mask(&factory, &shape).ok()
+                    } else {
+                        None
+                    };
+                    if let Some(mask) = &mask {
+                        self.push_mask(&t, mask);
+                    }
                     self.effects
                         .paint(&t, generation, fx, &shape, &geometry, rim, progress, shown);
+                    if mask.is_some() {
+                        unsafe { t.PopLayer() };
+                    }
                 }
             }
         }
@@ -1182,8 +1194,11 @@ impl Painter {
             (&outline, self.brush(t, theme::fade(self.pal.edge, alpha)))
         {
             if look.brackets {
-                // HUD: the outline only round the corners, a touch bolder so
-                // the short marks still read.
+                // HUD: the outline only round the corners. The theme's hairline
+                // is too faint for short marks on dark glass, so they take the
+                // same ink as the tech tick marks.
+                let ink = self.brush(t, theme::fade(self.pal.text_lo, 0.75 * alpha));
+                let edge = ink.as_ref().unwrap_or(&edge);
                 for (left, top, right, bottom) in shape.bracket_boxes() {
                     self.clip(
                         t,
@@ -1194,7 +1209,7 @@ impl Painter {
                             bottom,
                         },
                     );
-                    unsafe { t.DrawGeometry(outline, &edge, 1.6, None) };
+                    unsafe { t.DrawGeometry(outline, edge, 2.0, None) };
                     self.unclip(t);
                 }
             } else {
@@ -1205,7 +1220,7 @@ impl Painter {
         if look.bevel {
             if let (Ok(inner), Ok(edge)) = (
                 shape.inset(BEVEL_INSET).build_edge(factory),
-                self.brush(t, theme::fade(self.pal.edge, alpha * 0.7)),
+                self.brush(t, theme::fade(self.pal.text_lo, 0.35 * alpha)),
             ) {
                 unsafe { t.DrawGeometry(&inner, &edge, 1.0, None) };
             }
@@ -1226,6 +1241,26 @@ impl Painter {
             }
         }
         outline
+    }
+
+    /// Draw only inside `mask` until the matching `PopLayer`.
+    fn push_mask(&self, t: &ID2D1DCRenderTarget, mask: &ID2D1PathGeometry) {
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F {
+                left: f32::MIN,
+                top: f32::MIN,
+                right: f32::MAX,
+                bottom: f32::MAX,
+            },
+            geometricMask: std::mem::ManuallyDrop::new(mask.cast().ok()),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { t.PushLayer(&params, None::<&ID2D1Layer>) };
+        drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
     }
 
     /// Stacked rings of decreasing alpha standing in for a real blur. Cheap,
@@ -1281,9 +1316,9 @@ impl Painter {
             unsafe { t.PushLayer(&params, None::<&ID2D1Layer>) };
             drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
-        self.paint_shadow_rings(t, shape, expand, 1.0);
+        self.paint_shadow_rings(t, factory, shape, expand, 1.0);
         for pod in scene.pods.iter().flatten() {
-            self.paint_shadow_rings(t, &pod.shape, 0.0, pod.alpha);
+            self.paint_shadow_rings(t, factory, &pod.shape, 0.0, pod.alpha);
         }
         if mask.is_some() {
             unsafe { t.PopLayer() };
@@ -1293,6 +1328,7 @@ impl Painter {
     fn paint_shadow_rings(
         &self,
         t: &ID2D1DCRenderTarget,
+        factory: &ID2D1Factory,
         shape: &NotchShape,
         expand: f32,
         opacity: f32,
@@ -1324,7 +1360,32 @@ impl Painter {
                 // Shadow pools below the slab, as if lit from above.
                 bottom: shape.bottom + grow * 1.25,
             };
-            self.fill_rrect(t, rect, shape.radius_bottom + grow, [0.0, 0.0, 0.0, alpha]);
+            let colour = [0.0, 0.0, 0.0, alpha];
+            // Slanted or cut walls: the shadow takes the slab's own outline,
+            // grown, so it leans and cuts with it instead of squaring off.
+            if shape.slant > 0.5 || shape.cut {
+                let ring = NotchShape {
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                    radius_top: if shape.fused() {
+                        0.0
+                    } else {
+                        shape.radius_top + grow
+                    },
+                    radius_bottom: shape.radius_bottom + grow,
+                    flare: 0.0,
+                    slant: shape.slant,
+                    tab: 0.0,
+                    ..*shape
+                };
+                if let (Ok(geometry), Ok(brush)) = (ring.build(factory), self.brush(t, colour)) {
+                    unsafe { t.FillGeometry(&geometry, &brush, None) };
+                    continue;
+                }
+            }
+            self.fill_rrect(t, rect, shape.radius_bottom + grow, colour);
         }
     }
 
@@ -4574,6 +4635,37 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgba {
         _ => (c, 0.0, x),
     };
     [r1 + m, g1 + m, b1 + m, 1.0]
+}
+
+/// The four corner areas of a HUD outline as one shape, opened outward so a
+/// glow round the brackets keeps its bloom outside the slab.
+fn corners_mask(
+    factory: &ID2D1Factory,
+    shape: &NotchShape,
+) -> windows::core::Result<ID2D1PathGeometry> {
+    const BLOOM: f32 = 40.0;
+    let boxes = shape.bracket_boxes();
+    let mut parts: Vec<Option<ID2D1Geometry>> = Vec::with_capacity(4);
+    for (i, &(left, top, right, bottom)) in boxes.iter().enumerate() {
+        let (left_side, top_side) = (i % 2 == 0, i < 2);
+        let rect = D2D_RECT_F {
+            left: if left_side { left - BLOOM } else { left },
+            top: if top_side { top - BLOOM } else { top },
+            right: if left_side { right } else { right + BLOOM },
+            bottom: if top_side { bottom } else { bottom + BLOOM },
+        };
+        parts.push(Some(
+            unsafe { factory.CreateRectangleGeometry(&rect)? }.cast()?,
+        ));
+    }
+    let group = unsafe { factory.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &parts)? };
+    let out = unsafe { factory.CreatePathGeometry()? };
+    let sink = unsafe { out.Open()? };
+    unsafe {
+        group.Outline(None, 0.25, &sink)?;
+        sink.Close()?;
+    }
+    Ok(out)
 }
 
 /// Everything in `bounds` except `slab`: the mask that keeps the shadow off

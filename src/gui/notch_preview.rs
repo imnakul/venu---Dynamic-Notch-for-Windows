@@ -343,7 +343,10 @@ fn paint_slab(
             };
             for pair in ring.windows(2) {
                 if inside(pair[0]) && inside(pair[1]) {
-                    painter.line_segment([pair[0], pair[1]], Stroke::new(1.6_f32, edge));
+                    painter.line_segment(
+                        [pair[0], pair[1]],
+                        Stroke::new(2.0_f32, rgba(pal.text_lo, alpha * 0.75)),
+                    );
                 }
             }
         } else {
@@ -351,7 +354,7 @@ fn paint_slab(
         }
     }
     if look.bevel {
-        let inner_edge = rgba(pal.edge, alpha * 0.7);
+        let inner_edge = rgba(pal.text_lo, alpha * 0.35);
         if inner_edge.a() > 0 {
             let mut inner: Vec<Pos2> = shape
                 .inset(crate::notch::paint::BEVEL_INSET)

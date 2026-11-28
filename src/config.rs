@@ -887,7 +887,7 @@ impl ShapePreset {
             ShapePreset::Pill => Some((ShapeConfig::MAX_RADIUS, 34.0, 9.0, 14.0)),
             ShapePreset::Soft => Some((14.0, 20.0, 22.0, 32.0)),
             ShapePreset::Sharp => Some((6.0, 10.0, 4.0, 6.0)),
-            ShapePreset::Squircle => Some((16.0, 26.0, 14.0, 22.0)),
+            ShapePreset::Squircle => Some((12.0, 36.0, 14.0, 22.0)),
             ShapePreset::Tech | ShapePreset::TechClean | ShapePreset::Hud => {
                 Some((8.0, 14.0, 10.0, 14.0))
             }
