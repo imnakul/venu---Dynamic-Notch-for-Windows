@@ -1855,17 +1855,29 @@ impl Painter {
                 // column, so a pill with Stats at one end looked lopsided.
                 let content_left = shape.left + pad;
                 let content_right = shape.right - pad;
+                // Every value column is as wide as the widest reading, "100%",
+                // so a number going from one digit to two never moves the
+                // columns beside it.
+                let reserve = self
+                    .measure_text(
+                        crate::fonts::GEIST_MONO,
+                        "100%",
+                        14.5,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                    )
+                    .map_or(0.0, |v| v.1);
                 /// One metric, laid out once and placed by its width.
                 #[derive(Default)]
                 struct Column {
                     label: Option<(IDWriteTextLayout, f32)>,
                     value: Option<(IDWriteTextLayout, f32, f32)>,
+                    reserve: f32,
                 }
                 impl Column {
                     fn width(&self) -> f32 {
                         let label = self.label.as_ref().map_or(0.0, |l| l.1);
                         let value = self.value.as_ref().map_or(0.0, |v| v.1);
-                        label.max(value)
+                        label.max(value).max(self.reserve)
                     }
                 }
                 let columns: Vec<Column> = metrics
@@ -1884,6 +1896,7 @@ impl Painter {
                                 14.5,
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                             ),
+                            reserve,
                         }
                     })
                     .collect();
