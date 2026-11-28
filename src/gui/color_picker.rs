@@ -198,7 +198,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
     let hex_display = rgba_to_hex(*color, false);
 
     // Pill trigger dimensions
-    let button_size = Vec2::new(124.0, 28.0);
+    let button_size = Vec2::new(132.0, super::controls::CONTROL_HEIGHT);
     let (rect, mut response) = ui.allocate_exact_size(button_size, Sense::click());
 
     if response.clicked() {
@@ -208,7 +208,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
     let is_open = ui.memory(|m| m.is_popup_open(popup_id));
 
     if ui.is_rect_visible(rect) {
-        let rounding = Rounding::same(6.0);
+        let rounding = Rounding::same(super::controls::CONTROL_RADIUS);
 
         // Background of the trigger button
         let bg = if is_open {
@@ -228,17 +228,17 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
                 if is_open {
                     theme::accent()
                 } else if response.hovered() {
-                    theme::divider()
+                    theme::outline_strong()
                 } else {
-                    theme::divider().gamma_multiply(0.6)
+                    theme::outline()
                 },
             ),
         );
 
         // Color preview swatch box (left side)
         let swatch_rect = Rect::from_min_size(
-            Pos2::new(rect.left() + 6.0, rect.top() + 5.0),
-            Vec2::new(26.0, 18.0),
+            Pos2::new(rect.left() + 6.0, rect.center().y - 9.0),
+            Vec2::new(24.0, 18.0),
         );
         let swatch_rounding = Rounding::same(4.0);
 
@@ -267,7 +267,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
 
         // Hex Code Text
         let text_pos = Pos2::new(rect.left() + 38.0, rect.center().y);
-        let font_id = egui::FontId::monospace(11.5);
+        let font_id = theme::medium(12.0);
         ui.painter().text(
             text_pos,
             egui::Align2::LEFT_CENTER,
@@ -278,18 +278,15 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
 
         // Opacity tag or dropdown indicator (right side)
         let right_pos = Pos2::new(rect.right() - 8.0, rect.center().y);
-        let tag_text = if alpha_pct < 100 {
-            format!("{}%", alpha_pct)
-        } else {
-            "▾".to_string()
-        };
-        ui.painter().text(
-            right_pos,
-            egui::Align2::RIGHT_CENTER,
-            tag_text,
-            egui::FontId::proportional(10.0),
-            theme::text_tertiary(),
-        );
+        if alpha_pct < 100 {
+            ui.painter().text(
+                right_pos,
+                egui::Align2::RIGHT_CENTER,
+                format!("{}%", alpha_pct),
+                theme::medium(11.0),
+                theme::text_tertiary(),
+            );
+        }
     }
 
     // Popup Panel Rendering
@@ -608,18 +605,13 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
             ui.add_space(8.0);
 
             // 4. Mode Switcher (HEX / RGB / HSV) & Numeric Inputs
-            ui.horizontal(|ui| {
-                for (mode, label) in [
-                    (ColorMode::Hex, "HEX"),
-                    (ColorMode::Rgb, "RGB"),
-                    (ColorMode::Hsv, "HSV"),
-                ] {
-                    let selected = state.mode == mode;
-                    if ui.selectable_label(selected, label).clicked() && !selected {
-                        state.mode = mode;
-                    }
-                }
-            });
+            const MODES: [ColorMode; 3] = [ColorMode::Hex, ColorMode::Rgb, ColorMode::Hsv];
+            let current = MODES.iter().position(|m| *m == state.mode).unwrap_or(0);
+            if let Some(index) =
+                super::controls::tabs(ui, ("colour_mode", id), &["Hex", "RGB", "HSV"], current)
+            {
+                state.mode = MODES[index];
+            }
 
             ui.add_space(4.0);
 

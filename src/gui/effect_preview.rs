@@ -69,7 +69,9 @@ pub fn show(
         } else {
             look.shoulder_at(0.0)
         },
-    };
+        ..NotchShape::default()
+    }
+    .styled(look, if open { 1.0 } else { 0.0 });
 
     // The slab: a fan from its centre round the rim and back along the top.
     let rim: Vec<Pos2> = shape

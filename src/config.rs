@@ -79,6 +79,14 @@ pub enum NotchAlign {
     Right,
 }
 
+fn default_pill_padding() -> u32 {
+    NotchConfig::DEFAULT_PILL_PADDING
+}
+
+fn default_pill_padding_x() -> u32 {
+    NotchConfig::DEFAULT_PILL_PADDING_X
+}
+
 fn default_theme() -> NotchTheme {
     NotchTheme::Dark
 }
@@ -810,17 +818,48 @@ pub enum ShapePreset {
     Soft,
     /// Tight corners and barely-there shoulders, for a crisp, technical look.
     Sharp,
+    /// Long, gradual (squircle) corners.
+    Squircle,
+    /// Cut (chamfered) corners with three small tick marks.
+    Tech,
+    /// Cut corners, no tick marks.
+    TechClean,
+    /// Cut corners with the outline drawn only round the corners.
+    Hud,
+    /// Side walls that lean in toward the bottom, with rounded corners.
+    Slanted,
+    /// A second, inner outline, like machined glass.
+    Bevel,
+    /// A small tab under the middle of the pill.
+    Tab,
     /// Hand-tuned values.
     Custom,
 }
 
+/// Everything a preset sets besides its numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PresetStyle {
+    pub corners: CornerStyle,
+    pub ticks: bool,
+    pub brackets: bool,
+    pub bevel: bool,
+    pub tab: bool,
+}
+
 impl ShapePreset {
     /// The presets offered as one-click starting points (not `Custom`).
-    pub const PICKS: [ShapePreset; 4] = [
+    pub const PICKS: [ShapePreset; 11] = [
         ShapePreset::Classic,
         ShapePreset::Pill,
         ShapePreset::Soft,
         ShapePreset::Sharp,
+        ShapePreset::Squircle,
+        ShapePreset::Tech,
+        ShapePreset::TechClean,
+        ShapePreset::Hud,
+        ShapePreset::Slanted,
+        ShapePreset::Bevel,
+        ShapePreset::Tab,
     ];
 
     pub fn label(self) -> &'static str {
@@ -829,6 +868,13 @@ impl ShapePreset {
             ShapePreset::Pill => "Pill",
             ShapePreset::Soft => "Soft",
             ShapePreset::Sharp => "Sharp",
+            ShapePreset::Squircle => "Squircle",
+            ShapePreset::Tech => "Tech",
+            ShapePreset::TechClean => "Tech clean",
+            ShapePreset::Hud => "HUD",
+            ShapePreset::Slanted => "Slanted",
+            ShapePreset::Bevel => "Bevel",
+            ShapePreset::Tab => "Tab",
             ShapePreset::Custom => "Custom",
         }
     }
@@ -841,7 +887,79 @@ impl ShapePreset {
             ShapePreset::Pill => Some((ShapeConfig::MAX_RADIUS, 34.0, 9.0, 14.0)),
             ShapePreset::Soft => Some((14.0, 20.0, 22.0, 32.0)),
             ShapePreset::Sharp => Some((6.0, 10.0, 4.0, 6.0)),
+            ShapePreset::Squircle => Some((12.0, 36.0, 14.0, 22.0)),
+            ShapePreset::Tech | ShapePreset::TechClean | ShapePreset::Hud => {
+                Some((8.0, 14.0, 10.0, 14.0))
+            }
+            ShapePreset::Slanted => Some((10.0, 22.0, 12.0, 18.0)),
+            ShapePreset::Bevel => Some((14.0, 22.0, 14.0, 20.0)),
+            ShapePreset::Tab => Some((16.0, 24.0, 14.0, 22.0)),
             ShapePreset::Custom => None,
+        }
+    }
+
+    /// The corner style and extras a preset brings, or `None` for `Custom`,
+    /// which keeps whatever is set.
+    pub fn style(self) -> Option<PresetStyle> {
+        let round = PresetStyle::default();
+        let cut = PresetStyle {
+            corners: CornerStyle::Cut,
+            ..round
+        };
+        match self {
+            ShapePreset::Squircle => Some(PresetStyle {
+                corners: CornerStyle::Squircle,
+                ..round
+            }),
+            ShapePreset::Tech => Some(PresetStyle { ticks: true, ..cut }),
+            ShapePreset::TechClean => Some(cut),
+            ShapePreset::Hud => Some(PresetStyle {
+                brackets: true,
+                ..cut
+            }),
+            ShapePreset::Slanted => Some(PresetStyle {
+                corners: CornerStyle::Slant,
+                ..round
+            }),
+            ShapePreset::Bevel => Some(PresetStyle {
+                bevel: true,
+                ..round
+            }),
+            ShapePreset::Tab => Some(PresetStyle { tab: true, ..round }),
+            ShapePreset::Custom => None,
+            _ => Some(round),
+        }
+    }
+}
+
+/// How the notch's corners are drawn. The corner sliders size them either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CornerStyle {
+    /// Smooth rounded corners.
+    #[default]
+    Round,
+    /// Longer, more gradual curves (a squircle).
+    Squircle,
+    /// Straight 45° cuts (chamfers). A fused top keeps its shoulders.
+    Cut,
+    /// Rounded corners on side walls that lean in toward the bottom.
+    Slant,
+}
+
+impl CornerStyle {
+    pub const ALL: [CornerStyle; 4] = [
+        CornerStyle::Round,
+        CornerStyle::Squircle,
+        CornerStyle::Cut,
+        CornerStyle::Slant,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CornerStyle::Round => "Round",
+            CornerStyle::Squircle => "Squircle",
+            CornerStyle::Cut => "Cut",
+            CornerStyle::Slant => "Slanted",
         }
     }
 }
@@ -872,6 +990,17 @@ pub struct ShapeConfig {
     pub sheen: f32,
     /// Strength of the drop shadow, 0 to 2.
     pub shadow: f32,
+    /// Round, squircle, cut or slanted corners.
+    pub corners: CornerStyle,
+    /// Three small tick marks beside two cut corners. Only drawn with
+    /// [`CornerStyle::Cut`].
+    pub ticks: bool,
+    /// Draw the outline only round the corners, as L-shaped brackets.
+    pub brackets: bool,
+    /// A second outline just inside the first.
+    pub bevel: bool,
+    /// A small tab under the middle of the resting pill.
+    pub tab: bool,
 }
 
 impl Default for ShapeConfig {
@@ -885,6 +1014,11 @@ impl Default for ShapeConfig {
             outline: 1.0,
             sheen: 1.0,
             shadow: 1.0,
+            corners: CornerStyle::Round,
+            ticks: false,
+            brackets: false,
+            bevel: false,
+            tab: false,
         };
         shape.apply_preset(ShapePreset::Classic);
         shape
@@ -899,6 +1033,11 @@ impl ShapeConfig {
     /// the top edge as a free edge and stroke a line along the screen's own
     /// edge; a single pixel reads as square and keeps the top fused.
     pub const MIN_FUSED_SHOULDER: f32 = 1.0;
+    /// Slanted: how far a wall leans in, as a share of the slab's height.
+    pub const SLANT_RATIO: f32 = 0.3;
+    /// Slanted: the most a wall leans in, in pixels, so the tall open panel
+    /// keeps the pill's angle without cutting into its content.
+    pub const SLANT_MAX: f32 = 24.0;
 
     /// Load a preset's geometry. Strengths are a separate concern (the finish,
     /// not the silhouette) and are left alone.
@@ -910,6 +1049,13 @@ impl ShapeConfig {
             self.shoulder = shoulder;
             self.shoulder_open = shoulder_open;
         }
+        if let Some(style) = preset.style() {
+            self.corners = style.corners;
+            self.ticks = style.ticks;
+            self.brackets = style.brackets;
+            self.bevel = style.bevel;
+            self.tab = style.tab;
+        }
     }
 
     /// Bottom-corner radius at expansion `t` (0 = pill, 1 = panel) for a pill
@@ -918,6 +1064,21 @@ impl ShapeConfig {
         let pill = clean(self.corner_radius, Self::MAX_RADIUS).min(pill_height.max(0.0) * 0.5);
         let panel = clean(self.corner_radius_open, Self::MAX_RADIUS);
         pill + (panel - pill) * t.clamp(0.0, 1.0)
+    }
+
+    /// Whether corners are straight cuts rather than curves.
+    pub fn cut(&self) -> bool {
+        self.corners == CornerStyle::Cut
+    }
+
+    /// How far each side wall leans in over a slab `height` tall, in pixels.
+    /// Zero unless slanted. The same angle at every height, up to
+    /// [`Self::SLANT_MAX`], so opening the notch keeps it visibly slanted.
+    pub fn slant_for(&self, height: f32) -> f32 {
+        if self.corners != CornerStyle::Slant {
+            return 0.0;
+        }
+        (height.max(0.0) * Self::SLANT_RATIO).min(Self::SLANT_MAX)
     }
 
     /// Shoulder reach at expansion `t` while fused to the bezel.
@@ -1360,6 +1521,14 @@ pub struct NotchConfig {
     pub offset_y: i32,
     pub collapsed_width: u32,
     pub collapsed_height: u32,
+    /// Room above and below the pill's content, in pixels. The pill grows
+    /// taller than `collapsed_height` when its content plus this padding
+    /// needs it.
+    #[serde(default = "default_pill_padding", alias = "pill_padding")]
+    pub pill_padding_y: u32,
+    /// Room left and right of the pill's content, in pixels.
+    #[serde(default = "default_pill_padding_x")]
+    pub pill_padding_x: u32,
     pub expanded_width: u32,
     pub expanded_height: u32,
     pub slides: Vec<SlideKind>,
@@ -1443,6 +1612,8 @@ impl Default for NotchConfig {
             offset_y: 0,
             collapsed_width: 188,
             collapsed_height: 34,
+            pill_padding_y: default_pill_padding(),
+            pill_padding_x: default_pill_padding_x(),
             expanded_width: 760,
             expanded_height: 208,
             slides: SlideKind::default_deck(),
@@ -1478,6 +1649,27 @@ impl Default for NotchConfig {
 impl NotchConfig {
     /// Bump with each page that should appear once for existing users.
     pub const DECK_REVISION: u32 = 1;
+
+    /// Default and largest room above and below the pill's content.
+    pub const DEFAULT_PILL_PADDING: u32 = 6;
+    pub const MAX_PILL_PADDING: u32 = 16;
+    /// Default and largest room left and right of the pill's content.
+    pub const DEFAULT_PILL_PADDING_X: u32 = 14;
+    pub const MAX_PILL_PADDING_X: u32 = 40;
+
+    /// Room left and right of the pill's content, in pixels.
+    pub fn pill_inset_x(&self) -> f32 {
+        self.pill_padding_x.min(Self::MAX_PILL_PADDING_X) as f32
+    }
+
+    /// The shortest the resting pill can be for content `content` px tall:
+    /// the content plus the padding above and below it.
+    pub fn padded_pill_height(&self, content: f32) -> f32 {
+        if content <= 0.0 {
+            return 0.0;
+        }
+        content + 2.0 * self.pill_padding_y.min(Self::MAX_PILL_PADDING) as f32
+    }
 
     /// Add pages introduced since this config was last saved. Returns whether
     /// anything changed.
@@ -1546,12 +1738,6 @@ impl NotchConfig {
         true
     }
 
-    /// Switch a feature on in its remembered place in the order.
-    pub fn show_feature(&mut self, kind: SlideKind) {
-        let on = self.slides.clone();
-        self.set_deck(self.deck_order(), |k| k == kind || on.contains(&k));
-    }
-
     /// Slides, guaranteed non-empty, so the carousel always has something to
     /// land on even if every slide was unchecked in settings.
     /// The deck as it is actually shown.
@@ -1587,6 +1773,7 @@ impl NotchConfig {
 
     /// Add or remove only the Stats face, preserving the current face and the
     /// user's order for every other slide.
+    #[cfg(test)]
     pub fn set_stats_enabled(&mut self, enabled: bool) {
         let previous_kind = self.effective_slides().get(self.clamped_active()).copied();
         let previous_index = self.clamped_active();
@@ -1941,7 +2128,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             text: "⭐ REMINDER: Stay focused & stay hydrated! • Venu Dynamic Notch ⭐".to_string(),
-            overlay_enabled: true,
+            // New installs start with just the notch; the banner and the
+            // flash are switched on from Settings. A saved file without
+            // the field keeps the old default, through `default_true`.
+            overlay_enabled: false,
             phrase_spacing: 6,
             edges: EdgeSelection::default(),
             padding: PaddingConfig::default(),
@@ -2080,18 +2270,65 @@ mod tests {
     }
 
     #[test]
+    fn shape_written_before_corner_styles_loads_round() {
+        let mut value = serde_json::to_value(ShapeConfig::default()).unwrap();
+        let shape = value.as_object_mut().unwrap();
+        shape.remove("corners");
+        shape.remove("ticks");
+        shape.insert("preset".into(), serde_json::json!("Soft"));
+        let loaded: ShapeConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.corners, CornerStyle::Round);
+        assert!(!loaded.ticks);
+        assert_eq!(loaded.preset, ShapePreset::Soft);
+    }
+
+    #[test]
+    fn presets_set_corner_style_and_custom_keeps_it() {
+        let mut look = ShapeConfig::default();
+        look.apply_preset(ShapePreset::Tech);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Cut, true));
+        look.apply_preset(ShapePreset::TechClean);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Cut, false));
+        look.apply_preset(ShapePreset::Custom);
+        assert_eq!(look.corners, CornerStyle::Cut);
+        look.apply_preset(ShapePreset::Slanted);
+        assert_eq!(look.corners, CornerStyle::Slant);
+        // Same angle open or closed, capped so a tall panel isn't a wedge.
+        assert!((look.slant_for(34.0) - 10.2).abs() < 1e-4);
+        assert_eq!(look.slant_for(400.0), ShapeConfig::SLANT_MAX);
+        look.apply_preset(ShapePreset::Hud);
+        assert!(look.brackets && look.cut() && !look.ticks);
+        look.apply_preset(ShapePreset::Squircle);
+        assert_eq!(look.corners, CornerStyle::Squircle);
+        assert!(!look.brackets);
+        look.apply_preset(ShapePreset::Bevel);
+        assert!(look.bevel && !look.tab);
+        look.apply_preset(ShapePreset::Tab);
+        assert!(look.tab && !look.bevel);
+        look.apply_preset(ShapePreset::Pill);
+        assert_eq!((look.corners, look.ticks), (CornerStyle::Round, false));
+        assert_eq!(look.slant_for(34.0), 0.0);
+        assert!(!look.tab);
+    }
+
+    #[test]
     fn notch_config_written_before_shape_split_and_pods_still_loads() {
         // Strip the new keys out of a current config, as an older Venu
         // would have written it, and read it back.
         let mut value = serde_json::to_value(AppConfig::default()).unwrap();
         let notch = value["notch"].as_object_mut().unwrap();
-        for key in ["shape", "split", "pods"] {
+        for key in ["shape", "split", "pods", "pill_padding_y", "pill_padding_x"] {
             assert!(notch.remove(key).is_some(), "{key} is serialised");
         }
         let old: AppConfig = serde_json::from_value(value).unwrap();
         assert_eq!(old.notch.shape, ShapeConfig::default());
         assert_eq!(old.notch.split, SplitConfig::default());
         assert_eq!(old.notch.pods, PodsConfig::default());
+        assert_eq!(old.notch.pill_padding_y, NotchConfig::DEFAULT_PILL_PADDING);
+        assert_eq!(
+            old.notch.pill_padding_x,
+            NotchConfig::DEFAULT_PILL_PADDING_X
+        );
         assert!(
             !old.notch.split.enabled && !old.notch.pods.enabled,
             "both are opt-in"

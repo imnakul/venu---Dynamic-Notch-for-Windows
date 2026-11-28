@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2};
 
-use crate::config::{AppConfig, SlideKind};
+use crate::config::{AppConfig, ShapeConfig, SlideKind};
 use crate::notch::geom::NotchShape;
 use crate::notch::layout::{self, PodKind};
 use crate::notch::theme::Palette;
@@ -63,6 +63,8 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             look.radius_at(pill_h, 1.0) * 0.8,
             look.shoulder_at(1.0) * 0.8,
             floating,
+            look,
+            1.0,
         );
         paint_slab(&painter, &shape, cfg, &pal, 1.0);
         let ink = rgba(pal.text_hi, 1.0);
@@ -84,7 +86,10 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
     }
 
     // -- the pill, with whatever the layout puts beside and around it -------
-    let h = (cfg.notch.collapsed_height as f32).clamp(24.0, 52.0);
+    // At least one line of pill text plus the padding, as on the notch.
+    let h = (cfg.notch.collapsed_height as f32)
+        .max(cfg.notch.padded_pill_height(18.0))
+        .clamp(24.0, 52.0);
     let center_w = (cfg.notch.collapsed_width as f32).clamp(110.0, 240.0);
     let (left_kind, right_kind) = if content == Content::Layout {
         let [l, r] = layout::split_targets(&cfg.notch.split, None);
@@ -139,7 +144,17 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
 
     let w = s(left_w + center_w + right_w);
     let radius = look.radius_at(h, 0.0);
-    let main = slab(cx - w * 0.5, top, w, h, radius, shoulder, floating);
+    let main = slab(
+        cx - w * 0.5,
+        top,
+        w,
+        h,
+        radius,
+        shoulder,
+        floating,
+        look,
+        0.0,
+    );
 
     // Pods first: in the notch they bud out from under the slab.
     for (index, kind) in &pods {
@@ -152,7 +167,7 @@ pub fn show(ui: &mut egui::Ui, cfg: &AppConfig, mode: Mode, content: Content) {
             s(kind.width()),
             pod_shoulder,
         );
-        let pod = slab(l, top, r - l, h, radius, pod_shoulder, floating);
+        let pod = slab(l, top, r - l, h, radius, pod_shoulder, floating, look, 1.0);
         paint_slab(&painter, &pod, cfg, &pal, 1.0);
         paint_pod_face(&painter, &pod, *kind, cfg, &pal);
     }
@@ -221,6 +236,7 @@ fn palette(cfg: &AppConfig) -> Palette {
     pal
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slab(
     left: f32,
     top: f32,
@@ -229,6 +245,8 @@ fn slab(
     radius: f32,
     shoulder: f32,
     floating: bool,
+    look: &ShapeConfig,
+    t: f32,
 ) -> NotchShape {
     NotchShape {
         left,
@@ -238,7 +256,9 @@ fn slab(
         radius_top: if floating { radius } else { 0.0 },
         radius_bottom: radius,
         flare: if floating { 0.0 } else { shoulder },
+        ..NotchShape::default()
     }
+    .styled(look, t)
 }
 
 /// A soft "desktop" behind the notch, so it reads as sitting on a screen.
@@ -307,10 +327,45 @@ fn paint_slab(
     // Hairline round the free edges (never along a fused top: that is the
     // screen's edge), then the specular lip across the top of the slab.
     let edge = rgba(pal.edge, alpha);
+    let look = &cfg.notch.shape;
     if edge.a() > 0 {
-        painter.add(Shape::line(rim.clone(), Stroke::new(1.0_f32, edge)));
+        let mut ring = rim.clone();
         if !shape.fused() {
-            painter.line_segment([rim[rim.len() - 1], rim[0]], Stroke::new(1.0_f32, edge));
+            ring.push(rim[0]);
+        }
+        if look.brackets {
+            // HUD: only the stretches of outline inside the corner boxes.
+            let boxes = shape.bracket_boxes();
+            let inside = |p: Pos2| {
+                boxes
+                    .iter()
+                    .any(|&(l, t, r, b)| p.x >= l && p.x <= r && p.y >= t && p.y <= b)
+            };
+            for pair in ring.windows(2) {
+                if inside(pair[0]) && inside(pair[1]) {
+                    painter.line_segment(
+                        [pair[0], pair[1]],
+                        Stroke::new(2.0_f32, rgba(pal.text_lo, alpha * 0.75)),
+                    );
+                }
+            }
+        } else {
+            painter.add(Shape::line(ring, Stroke::new(1.0_f32, edge)));
+        }
+    }
+    if look.bevel {
+        let inner_edge = rgba(pal.text_lo, alpha * 0.35);
+        if inner_edge.a() > 0 {
+            let mut inner: Vec<Pos2> = shape
+                .inset(crate::notch::paint::BEVEL_INSET)
+                .rim_points()
+                .into_iter()
+                .map(|(x, y)| Pos2::new(x, y))
+                .collect();
+            if !shape.fused() {
+                inner.push(inner[0]);
+            }
+            painter.add(Shape::line(inner, Stroke::new(1.0_f32, inner_edge)));
         }
     }
     let sheen = rgba(pal.sheen, alpha);

@@ -31,8 +31,19 @@ pub struct Palette {
     pub surface_hover: Color32,
     /// The same, pressed.
     pub surface_active: Color32,
-    /// Hairlines and control outlines.
+    /// The panel a group of settings sits on: fainter than a control, so
+    /// the controls on it still read as controls.
+    pub card: Color32,
+    /// Hairlines between rows and round cards.
     pub divider: Color32,
+    /// The edge of a control at rest.
+    pub outline: Color32,
+    /// A firmer edge, for controls that are only an outline (a checkbox).
+    pub outline_strong: Color32,
+    /// The recessed fill of a text input or value box.
+    pub field: Color32,
+    /// A slider's empty rail.
+    pub rail: Color32,
     /// Popups and menus. Nearly opaque: a list floating over glass over a
     /// busy desktop is unreadable otherwise.
     pub popup: Color32,
@@ -69,9 +80,10 @@ impl Palette {
         let tint = |rgb: [u8; 3], alpha: f32| {
             Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (alpha * 255.0).round() as u8)
         };
-        let film = |alpha: f32| Color32::from_white_alpha((alpha * 255.0).round() as u8);
 
-        let bg = 0.28 + 0.70 * s;
+        // Never thinner than this: below it a bright desktop behind the glass
+        // washes out small type, whatever its colour.
+        let bg = 0.48 + 0.50 * s;
         // A breath of the accent in the backgrounds: enough to make the
         // window feel like the user's, little enough that it never competes
         // with what is on it. A touch more on the rail than the page.
@@ -84,21 +96,33 @@ impl Palette {
                 blend(base[2], rgb[2]),
             ]
         };
+        // Controls are nearly opaque: Windows composites this window's
+        // translucent pixels so that a light, thin film is brightened many
+        // times over, which made every see-through control look milky.
+        let solid = |rgb: [u8; 3]| tint(mix(rgb, 0.06), 0.97);
         Palette {
             bg: tint(mix([16, 16, 22], 0.09), bg),
             sidebar: tint(mix([9, 9, 13], 0.12), (bg + 0.14).min(1.0)),
-            surface: film(0.06),
-            surface_hover: film(0.10),
-            surface_active: film(0.15),
-            divider: film(0.09),
-            popup: tint([22, 22, 29], 0.97),
-            text_primary: Color32::from_rgb(244, 244, 247),
-            // A touch brighter than on an opaque panel: the glass behind them
-            // can be bright.
-            text_secondary: Color32::from_rgb(178, 178, 190),
-            text_tertiary: Color32::from_rgb(128, 128, 142),
+            surface: solid([36, 36, 43]),
+            surface_hover: solid([44, 44, 52]),
+            surface_active: solid([54, 54, 63]),
+            // Cards stay glass, but a dark glass: dark tints are not brightened
+            // the way light ones are, so the desktop and the accent still come
+            // through without the milky cast.
+            card: tint(mix([22, 22, 29], 0.10), 0.55),
+            // A hairline is too thin to turn milky, and a solid one vanishes
+            // against the glass card.
+            divider: tint(mix([88, 88, 102], 0.08), 0.45),
+            outline: solid([50, 50, 59]),
+            outline_strong: solid([86, 86, 98]),
+            field: solid([17, 17, 22]),
+            rail: solid([58, 58, 68]),
+            popup: tint([26, 26, 32], 0.98),
+            text_primary: Color32::from_rgb(242, 242, 246),
+            text_secondary: Color32::from_rgb(188, 188, 199),
+            text_tertiary: Color32::from_rgb(140, 140, 154),
             accent: Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-            accent_wash: tint(rgb, 0.22),
+            accent_wash: solid(mix([25, 25, 31], 0.26)),
             on_accent: if luma > 0.55 {
                 Color32::from_rgb(10, 10, 14)
             } else {
@@ -132,43 +156,52 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
     *v = egui::Visuals::dark();
     v.window_fill = pal.popup;
     v.panel_fill = pal.bg;
-    v.window_stroke = Stroke::new(1.0, pal.divider);
+    v.window_stroke = Stroke::new(1.0, pal.outline);
     v.window_rounding = Rounding::same(10.0);
     v.menu_rounding = Rounding::same(10.0);
     v.window_shadow = Shadow {
-        offset: egui::vec2(0.0, 8.0),
-        blur: 24.0,
+        offset: egui::vec2(0.0, 10.0),
+        blur: 28.0,
         spread: 0.0,
-        color: Color32::from_black_alpha(110),
+        color: Color32::from_black_alpha(120),
     };
     v.popup_shadow = v.window_shadow;
-    v.extreme_bg_color = Color32::from_black_alpha(70);
+    // Text inputs and value boxes sit sunk into the card.
+    v.extreme_bg_color = pal.field;
     v.faint_bg_color = pal.surface;
+    v.code_bg_color = pal.field;
     v.override_text_color = Some(pal.text_primary);
     v.hyperlink_color = pal.accent;
-    v.selection.bg_fill = pal.accent;
-    v.selection.stroke = Stroke::new(1.0, pal.on_accent);
+    // A wash, not the solid accent: it marks the picked row of a dropdown
+    // and selected text, and solid would shout.
+    v.selection.bg_fill = pal.accent_wash;
+    // Also the focus ring of a text input.
+    v.selection.stroke = Stroke::new(1.0, pal.accent);
+    v.text_cursor.stroke = Stroke::new(2.0, pal.text_primary);
     v.slider_trailing_fill = true;
+    v.striped = false;
 
     v.widgets.noninteractive.bg_fill = pal.surface;
     v.widgets.noninteractive.weak_bg_fill = pal.surface;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.divider);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text_secondary);
-    v.widgets.inactive.bg_fill = pal.surface_hover;
+    // Rest, hover, press and open share one fill ladder and one edge, so a
+    // dropdown, a value box and a button answer the pointer alike.
+    v.widgets.inactive.bg_fill = pal.rail;
     v.widgets.inactive.weak_bg_fill = pal.surface;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.divider);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.outline);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text_primary);
     v.widgets.hovered.bg_fill = pal.surface_active;
     v.widgets.hovered.weak_bg_fill = pal.surface_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent.gamma_multiply(0.55));
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.outline_strong);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text_primary);
     v.widgets.active.bg_fill = pal.accent;
     v.widgets.active.weak_bg_fill = pal.surface_active;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, pal.outline_strong);
     v.widgets.active.fg_stroke = Stroke::new(1.0, pal.text_primary);
     v.widgets.open.bg_fill = pal.surface_hover;
     v.widgets.open.weak_bg_fill = pal.surface_hover;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, pal.divider);
+    v.widgets.open.bg_stroke = Stroke::new(1.0, pal.accent.gamma_multiply(0.7));
     v.widgets.open.fg_stroke = Stroke::new(1.0, pal.text_primary);
 
     for w in [
@@ -178,9 +211,33 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.rounding = Rounding::same(7.0);
+        w.rounding = Rounding::same(super::controls::CONTROL_RADIUS);
         w.expansion = 0.0;
     }
+
+    // Unstyled labels and buttons use the same face and size as every
+    // hand-set control label, so nothing drawn by egui itself stands out.
+    use egui::{FontId, TextStyle};
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(SIZE_LABEL));
+    style
+        .text_styles
+        .insert(TextStyle::Button, medium(SIZE_LABEL));
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::proportional(SIZE_HELP));
+    // Values in value boxes read as numbers in the window's face, not code.
+    style.drag_value_text_style = TextStyle::Button;
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    // With the label size these land buttons and dropdowns on the shared
+    // control height.
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = super::controls::CONTROL_HEIGHT;
+    style.spacing.combo_width = super::controls::DROPDOWN_WIDTH;
+    style.spacing.icon_width = 14.0;
+    style.spacing.icon_spacing = 8.0;
+    style.spacing.menu_margin = egui::Margin::same(6.0);
 
     ctx.set_style(style);
 }
@@ -208,7 +265,12 @@ token!(
     surface,
     surface_hover,
     surface_active,
+    card,
     divider,
+    outline,
+    outline_strong,
+    field,
+    rail,
     text_primary,
     text_secondary,
     text_tertiary,
@@ -216,3 +278,31 @@ token!(
     accent_wash,
     on_accent,
 );
+
+// -- type ----------------------------------------------------------------
+//
+// One scale for the whole window. Weight comes from separate static font
+// files: egui draws only a variable font's default instance, so the bundled
+// variable Geist can only ever be Regular.
+
+/// Geist Medium: control labels.
+pub fn medium(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(MEDIUM.into()))
+}
+
+/// Geist SemiBold: page, section and group headings.
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
+
+pub const MEDIUM: &str = "GeistMedium";
+pub const SEMIBOLD: &str = "GeistSemiBold";
+
+/// The page title in the title bar.
+pub const SIZE_TITLE: f32 = 20.0;
+/// A section heading inside a page.
+pub const SIZE_HEADING: f32 = 15.0;
+/// Group subheads, control labels and control text.
+pub const SIZE_LABEL: f32 = 13.0;
+/// Help text under a label.
+pub const SIZE_HELP: f32 = 12.0;

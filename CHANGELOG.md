@@ -2,6 +2,76 @@
 
 What's new in each version of Venu, written for the people who use it.
 
+## [Unreleased]
+
+## [0.7.0] - 2026-11-28
+
+New looks for the notch, and a Settings window rebuilt around one clean,
+consistent design.
+
+### New
+- **A redesigned Settings window.** Buttons, dropdowns, text boxes, sliders,
+  checkboxes, switches and tabs now share one look: the same height, corners,
+  outline and colours everywhere. Buttons come in clear kinds (main action,
+  normal, quiet, and red for removing or clearing), dropdowns show a chevron,
+  sliders have a slim track with a round knob, and everything gives a small
+  press response. Controls are solid while the window and cards stay glass
+  with your accent tint, so a bright desktop no longer washes controls out.
+- **A simpler Settings window.** The sidebar now lists Venu's three features:
+  **Notch** (its pages fold open under it: Appearance, Widgets and
+  Notifications), **Banner** and **Flash**, with **Settings**
+  pinned at the bottom. Each page is one scrolling list of sections instead
+  of tabs, and search jumps straight to the section you pick.
+- **Appearance in one place.** The notch's look, size, position and behaviour
+  share one page, with tabs at the top (Look, Size & position, Behaviour)
+  that jump to each part and show where you are.
+- **Slides are now Widgets.** Each widget's settings open right under its row
+  when you click it, so the list stays short and settings sit beside the
+  switch.
+- **Clearer, consistent type in Settings.** Headings and labels now use real
+  Medium and SemiBold weights instead of thin regular text, on one size scale.
+  Group titles are sentence case instead of small grey capitals, help text is
+  brighter, and the glass behind the page is never so thin that a bright
+  desktop washes the text out.
+- **One look for every choice.** Settings that pick one option (theme finish,
+  shape, corners, flash content, intervals and more) are dropdowns; the jump
+  links at the top of Appearance and the Pill / Open panel preview switch are
+  tabs with a sliding underline.
+- **Switch features on and off in one place.** Settings › Features turns the
+  Notch, Banner and Flash on or off; a feature that is off leaves the
+  sidebar. New installs start with just the notch.
+- **Edge Marquee is now Banner:** a strip of text across the screen, still or
+  scrolling, anywhere you place it.
+- **Seven new notch shapes.** Settings › Notch › Appearance › Shape adds
+  **Squircle** (longer, gentler curves), **Tech** (cut corners with three
+  small tick marks), **Tech clean** (cut corners, no marks), **HUD** (the
+  outline only round the corners), **Slanted** (sides that lean in toward the
+  bottom, open or closed), **Bevel** (a second line just inside the outline)
+  and **Tab** (a small handle under the middle of the resting pill). A
+  **Corners** row puts round, squircle, cut or slanted corners on any style,
+  and a **Details** row turns brackets, bevel and the tab on or off. They work
+  attached to the top edge or floating.
+- **Padding for the resting pill.** Settings › Notch › Appearance ›
+  Size › Collapsed has two new sliders: padding top & bottom, and padding
+  left & right. The pill grows taller when its content needs it, so the Stats
+  pill no longer touches its edges.
+
+### Improved
+- Settings: each section's settings now sit on a card, one setting per row
+  with a thin line between rows; switches sit at the right edge like every
+  other control; every dropdown highlights its picked option the same way;
+  units sit inside the value box.
+- Settings: the Settings row now sits right under the features, below a
+  divider line; the bottom of the sidebar shows only the greeting and version.
+- Settings: Appearance is split into three tabs (Look, Size & position,
+  Behaviour) instead of one long page; each section heading folds its
+  section away with a click; dropdowns sit on the same line as their label;
+  and pages have even room on every side.
+- When the notch floats, the notification glow now runs all the way round it,
+  including along the top.
+- When the notch floats, its hover area no longer grows extra space beside
+  the top corners.
+
 ## [0.6.1] - 2026-10-27
 
 ### New

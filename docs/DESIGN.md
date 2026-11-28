@@ -1,0 +1,47 @@
+# Settings design language
+
+The Settings window uses one small set of tokens and components. New UI should
+use these and should not paint its own controls.
+
+## Colour tokens (`src/gui/theme.rs`)
+
+| Token | Use |
+| --- | --- |
+| `bg`, `sidebar` | Window glass, tinted with the accent. |
+| `card` | Dark glass card behind each group of settings rows. |
+| `surface` / `surface_hover` / `surface_active` | Control fills: rest, hover, open or pressed. |
+| `field` | Text box and slider-value wells. |
+| `outline` / `outline_strong` | Control border at rest / on hover. |
+| `divider` | Hairlines between rows and the card border. |
+| `rail` | Slider track and switch track when off. |
+| `accent`, `accent_wash` | Selected, on, focused. The wash is the soft selected fill. |
+| `text_primary` / `text_secondary` / `text_tertiary` | Labels / help text / hints and section titles. |
+
+Control colours are **solid** (97% opaque). Windows brightens thin
+white films on this acrylic window many times over, which made translucent
+controls look milky. The window and cards stay glass with the accent tint; cards use a dark tint, which is not brightened.
+
+## Components (`src/gui/controls.rs`)
+
+| Component | Call | Notes |
+| --- | --- | --- |
+| Button | `controls::button`, `Btn::new(..)` | `.primary()` main action, `.ghost()` quiet, `.danger()` remove or clear, `.small()` 26 px, `.selected(bool)` |
+| Checkbox | `controls::check` | For picking several items. Tick draws in over 0.12 s. |
+| Switch | `ui.toggle(..)` (`ToggleExt`) | For turning one setting on or off. |
+| Dropdown | `controls::combo`, `controls::choice`, `controls::pick` | Chevron flips when open; selected row shows an accent tick. |
+| Text box | `controls::field`, `controls::area` | Shared margin `FIELD_MARGIN`. |
+| Slider | `controls::Slider` | Thin rail, accent fill, white knob, value box on the right. |
+| Tabs | `controls::tabs` | Underline under the current tab. |
+| Colour | `color_picker::color_picker_button` | Same height, corners and outline as a dropdown. |
+
+## Sizes
+
+- Control height `CONTROL_HEIGHT` 30, corners `CONTROL_RADIUS` 8, cards 12.
+- Type: Geist; body 13, button labels Medium 13, help 12, section titles SemiBold.
+- Spacing: 8 between items; rows are padded by `ROW_PAD_Y` inside cards.
+
+## Motion
+
+- Press: scale to 0.97 over 0.08 s.
+- Hover and colour changes: 0.12 s.
+- No motion on keyboard actions.

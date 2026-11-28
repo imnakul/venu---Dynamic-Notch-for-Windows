@@ -175,8 +175,6 @@ pub fn shadow_spread(expand: f32) -> f32 {
 }
 /// Panel padding when expanded.
 pub const GUTTER: f32 = 26.0;
-/// Padding inside the collapsed pill.
-pub const PILL_GUTTER: f32 = 14.0;
 /// Fraction of the panel width given to the left half of a split slide.
 pub const SPLIT_RATIO: f32 = 0.44;
 // Corner radii and shoulder reach are user settings now — see
