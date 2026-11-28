@@ -3744,8 +3744,9 @@ impl SettingsApp {
         Self::section_title(ui, "Size");
 
         let n = &mut cfg.notch;
-        let collapsed = "The resting pill. Padding is the room round what it shows; the \
-                         pill grows taller if its content needs it.";
+        let collapsed = "The resting pill. Padding is the room round what it shows: V \
+                         above and below, H to the sides. The pill grows taller if \
+                         its content needs it.";
         Self::row_stacked(ui, "Collapsed", Some(collapsed), |ui| {
             *changed |= Self::slider_line(
                 ui,
