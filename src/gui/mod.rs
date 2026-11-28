@@ -264,6 +264,10 @@ struct Section {
     /// names of the controls in it, and what people tend to call them.
     keywords: &'static str,
     draw: fn(&mut egui::Ui, &mut PageCtx<'_>),
+    /// Set for a widget's settings: drawn inside that widget's row on
+    /// the Widgets page, which opens when clicked, rather than as a
+    /// section of its own.
+    widget: Option<SlideKind>,
 }
 
 /// One page: a single scrolling column of sections.
@@ -276,6 +280,9 @@ struct Page {
     /// One line under the heading, only where the name alone does not say
     /// what the page is.
     blurb: Option<&'static str>,
+    /// Chips above a long page that scroll to a group of its sections:
+    /// a label and the index of the group's first section.
+    jumps: &'static [(&'static str, usize)],
     sections: &'static [Section],
 }
 
@@ -305,22 +312,24 @@ enum NativeNotificationAction {
 
 /// The notch's pages are the first [`NOTCH_PAGES`] entries; they sit under
 /// one collapsible row in the rail.
-const NOTCH_PAGES: usize = 5;
+const NOTCH_PAGES: usize = 3;
 /// Index of the Settings page, pinned to the bottom of the rail.
-const SETTINGS_PAGE: usize = 7;
+const SETTINGS_PAGE: usize = 5;
 
 /// The rail, top to bottom. Order here is order on screen.
 const PAGES: &[Page] = &[
     Page {
         feature: Feature::Notch,
-        title: "Look",
+        title: "Appearance",
         blurb: None,
+        jumps: &[("Look", 0), ("Size & position", 4), ("Behaviour", 6)],
         sections: &[
             Section {
                 title: "Style",
                 keywords: "theme surface dark light frosted transparent blurred acrylic glass \
                            accent panel colour color font typeface 24-hour clock collapse delay",
                 draw: SettingsApp::tab_notch_style,
+                widget: None,
             },
             Section {
                 title: "Shape",
@@ -329,6 +338,15 @@ const PAGES: &[Page] = &[
                            classic preset look tech cut chamfer ticks slanted slant trapezoid \
                            squircle hud brackets bevel tab handle",
                 draw: SettingsApp::tab_notch_shape,
+                widget: None,
+            },
+            Section {
+                title: "Layout",
+                keywords: "split pill segments multiple items several faces left right side \
+                           satellite pods live activities agent claude codex timer calendar \
+                           media now playing beside notch",
+                draw: SettingsApp::tab_notch_layout,
+                widget: None,
             },
             Section {
                 title: "Border effects",
@@ -336,36 +354,26 @@ const PAGES: &[Page] = &[
                            interval continuous loop duration preview aurora comet neon \
                            heartbeat fire pill only open panel",
                 draw: SettingsApp::tab_notch_effects,
+                widget: None,
             },
-        ],
-    },
-    Page {
-        feature: Feature::Notch,
-        title: "Size & position",
-        blurb: None,
-        sections: &[
             Section {
                 title: "Size",
                 keywords: "width height padding spacing collapsed expanded pill panel dimensions",
                 draw: SettingsApp::tab_notch_size,
+                widget: None,
             },
             Section {
                 title: "Position",
                 keywords: "monitor display screen align left centre center right offset \
                            placement",
                 draw: SettingsApp::tab_notch_position,
+                widget: None,
             },
-        ],
-    },
-    Page {
-        feature: Feature::Notch,
-        title: "Behaviour",
-        blurb: None,
-        sections: &[
             Section {
-                title: "General",
+                title: "Behaviour",
                 keywords: "keep above always on top default collapsed face rest",
                 draw: SettingsApp::tab_notch_behaviour,
+                widget: None,
             },
             Section {
                 title: "Controls",
@@ -375,74 +383,79 @@ const PAGES: &[Page] = &[
                            alt shift trigger keyboard shortcut hotkey global toggle pause right \
                            click context menu",
                 draw: SettingsApp::tab_notch_controls,
-            },
-            Section {
-                title: "Layout",
-                keywords: "split pill segments multiple items several faces left right side \
-                           satellite pods live activities agent claude codex timer calendar \
-                           media now playing beside notch",
-                draw: SettingsApp::tab_notch_layout,
+                widget: None,
             },
         ],
     },
     Page {
         feature: Feature::Notch,
-        title: "Slides",
+        title: "Widgets",
         blurb: None,
+        jumps: &[],
         sections: &[
             Section {
-                title: "Your slides",
-                keywords: "features slides order reorder drag arrange show hide on off add \
-                           remove deck carousel faces media clock usage stats timer calendar \
-                           shelf clipboard quick toggles",
+                title: "Your widgets",
+                keywords: "widgets features slides order reorder drag arrange show hide on off \
+                           add remove deck carousel faces media clock usage stats timer \
+                           calendar shelf clipboard quick toggles",
                 draw: SettingsApp::tab_notch_features,
+                widget: None,
             },
             Section {
                 title: "Status",
                 keywords: "focus heading one line task list on deck todo checklist",
                 draw: SettingsApp::tab_slides_status,
+                widget: Some(SlideKind::Status),
             },
             Section {
                 title: "Now Playing",
                 keywords: "media music player song video youtube spotify wave equaliser \
                            equalizer bars album cover thumbnail timeline size",
                 draw: SettingsApp::tab_slides_media,
+                widget: Some(SlideKind::Media),
             },
             Section {
                 title: "Shelf",
                 keywords: "shelf pin files folders apps shortcuts scripts bat screenshots \
                            downloads recent launcher drop copy",
                 draw: SettingsApp::tab_slides_shelf,
+                widget: Some(SlideKind::Shelf),
             },
             Section {
                 title: "Clipboard",
                 keywords: "clipboard history copy paste text snippets private",
                 draw: SettingsApp::tab_slides_clipboard,
+                widget: Some(SlideKind::Clipboard),
             },
             Section {
                 title: "Wallpaper",
                 keywords: "image picture photo caption crop",
                 draw: SettingsApp::tab_slides_wallpaper,
+                widget: Some(SlideKind::Wallpaper),
             },
             Section {
                 title: "Moving text",
                 keywords: "marquee scrolling text size override",
                 draw: SettingsApp::tab_slides_marquee,
+                widget: Some(SlideKind::Marquee),
             },
             Section {
                 title: "Stats",
                 keywords: "cpu ram memory gpu power battery system usage monitor",
                 draw: SettingsApp::page_app_stats,
+                widget: Some(SlideKind::Stats),
             },
             Section {
-                title: "Timer",
+                title: "Focus Timer",
                 keywords: "pomodoro focus timer break rounds countdown",
                 draw: SettingsApp::tab_slides_timer,
+                widget: Some(SlideKind::Timer),
             },
             Section {
                 title: "Calendar",
                 keywords: "calendar events meetings ical ics google outlook agenda",
                 draw: SettingsApp::tab_slides_calendar,
+                widget: Some(SlideKind::Calendar),
             },
         ],
     },
@@ -450,28 +463,33 @@ const PAGES: &[Page] = &[
         feature: Feature::Notch,
         title: "Notifications",
         blurb: None,
+        jumps: &[],
         sections: &[
             Section {
                 title: "General",
                 keywords: "enable dynamic notifications alerts toast windows",
                 draw: SettingsApp::tab_notif_general,
+                widget: None,
             },
             Section {
                 title: "Apps",
                 keywords: "allowed apps whitelist antigravity codex claude cursor terminal \
                            vs code slack discord program colours colors badge",
                 draw: SettingsApp::tab_notif_apps,
+                widget: None,
             },
             Section {
                 title: "Alerts",
                 keywords: "toast duration alert border animation glow drain battery charging \
                            low battery charger",
                 draw: SettingsApp::tab_notif_alerts,
+                widget: None,
             },
             Section {
                 title: "Integration",
                 keywords: "webhook server port http post test alert clear",
                 draw: SettingsApp::tab_notif_integration,
+                widget: None,
             },
         ],
     },
@@ -479,27 +497,32 @@ const PAGES: &[Page] = &[
         feature: Feature::Banner,
         title: "Banner",
         blurb: Some(BANNER_BLURB),
+        jumps: &[],
         sections: &[
             Section {
                 title: "Edges",
                 keywords: "edge marquee edges top right bottom left strip thickness clearance \
                            margins padding",
                 draw: SettingsApp::tab_edge_general,
+                widget: None,
             },
             Section {
                 title: "Message",
                 keywords: "text message presets spacing repeat gap",
                 draw: SettingsApp::tab_edge_message,
+                widget: None,
             },
             Section {
                 title: "Style",
                 keywords: "font family size bold italic text colour color background",
                 draw: SettingsApp::tab_edge_style,
+                widget: None,
             },
             Section {
                 title: "Motion",
                 keywords: "scroll speed reverse direction still always on top click through",
                 draw: SettingsApp::tab_edge_motion,
+                widget: None,
             },
         ],
     },
@@ -507,28 +530,33 @@ const PAGES: &[Page] = &[
         feature: Feature::Flash,
         title: "Flash",
         blurb: Some(FLASH_BLURB),
+        jumps: &[],
         sections: &[
             Section {
                 title: "Schedule",
                 keywords: "flashscreen reminders schedule interval every duration preview \
                            monitor always on top click through",
                 draw: SettingsApp::tab_flash_general,
+                widget: None,
             },
             Section {
                 title: "Content",
                 keywords: "text image quote what appears message",
                 draw: SettingsApp::tab_flash_content,
+                widget: None,
             },
             Section {
                 title: "Style",
                 keywords: "font type size bold italic colour color shine sweep background \
                            backdrop dim",
                 draw: SettingsApp::tab_flash_style,
+                widget: None,
             },
             Section {
                 title: "Animation",
                 keywords: "animation enter exit fade zoom slide speed",
                 draw: SettingsApp::tab_flash_animation,
+                widget: None,
             },
         ],
     },
@@ -536,33 +564,104 @@ const PAGES: &[Page] = &[
         feature: Feature::Settings,
         title: "Settings",
         blurb: None,
+        jumps: &[],
         sections: &[
             Section {
                 title: "Features",
                 keywords: "enable disable on off notch banner edge marquee flash flashscreen \
                            show hide",
                 draw: SettingsApp::tab_settings_features,
+                widget: None,
             },
             Section {
-                title: "Appearance",
+                title: "Theme",
                 keywords: "accent colour color theme glass blur transparency strength frosted \
                            opacity background",
                 draw: SettingsApp::tab_settings_appearance,
+                widget: None,
             },
             Section {
                 title: "General",
                 keywords: "pin always on top float floating window launch on startup sign in \
                            autostart boot",
                 draw: SettingsApp::tab_settings_general,
+                widget: None,
             },
             Section {
                 title: "Storage",
                 keywords: "settings file path config json copy",
                 draw: SettingsApp::tab_prefs_storage,
+                widget: None,
             },
         ],
     },
 ];
+
+/// Which rows of the Widgets list are open, kept in egui's memory so it
+/// survives switching pages but not a restart.
+mod widget_list {
+    use super::SlideKind;
+    use eframe::egui;
+
+    fn open_id() -> egui::Id {
+        egui::Id::new("widgets_open")
+    }
+
+    fn reveal_id() -> egui::Id {
+        egui::Id::new("widgets_reveal")
+    }
+
+    pub(super) fn is_open(ctx: &egui::Context, kind: SlideKind) -> bool {
+        ctx.data(|d| d.get_temp::<Vec<SlideKind>>(open_id()))
+            .is_some_and(|open| open.contains(&kind))
+    }
+
+    /// Open a row; with `reveal`, also scroll it into view next time the
+    /// list is drawn.
+    pub(super) fn open(ctx: &egui::Context, kind: SlideKind, reveal: bool) {
+        ctx.data_mut(|d| {
+            let open = d.get_temp_mut_or_default::<Vec<SlideKind>>(open_id());
+            if !open.contains(&kind) {
+                open.push(kind);
+            }
+            if reveal {
+                d.insert_temp(reveal_id(), Some(kind));
+            }
+        });
+    }
+
+    pub(super) fn toggle(ctx: &egui::Context, kind: SlideKind) {
+        ctx.data_mut(|d| {
+            let open = d.get_temp_mut_or_default::<Vec<SlideKind>>(open_id());
+            if let Some(at) = open.iter().position(|k| *k == kind) {
+                open.remove(at);
+            } else {
+                open.push(kind);
+            }
+        });
+    }
+
+    /// Whether `kind` was asked to be brought into view; asking clears it.
+    pub(super) fn take_reveal(ctx: &egui::Context, kind: SlideKind) -> bool {
+        ctx.data_mut(|d| {
+            let slot = d.get_temp_mut_or_default::<Option<SlideKind>>(reveal_id());
+            if *slot == Some(kind) {
+                *slot = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+}
+
+/// The settings section drawn inside a widget's row, if it has any.
+fn widget_settings(kind: SlideKind) -> Option<&'static Section> {
+    PAGES
+        .iter()
+        .flat_map(|p| p.sections.iter())
+        .find(|s| s.widget == Some(kind))
+}
 
 /// Every section whose title, page or keywords contain all the words of
 /// `query`, as `(page, section)` indices, in rail order. Pages of a feature
@@ -1490,30 +1589,7 @@ impl SettingsApp {
         Self::sec_calendar(ui, cx.cfg, cx.changed);
     }
 
-    /// "This slide is not in the deck. Add it" — shown on a slide's own tab
-    /// when it is switched off, so setting it up never dead-ends.
-    fn deck_hint(ui: &mut egui::Ui, cfg: &mut AppConfig, kind: SlideKind, changed: &mut bool) {
-        if cfg.notch.slides.contains(&kind) {
-            return;
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("This one is switched off in General › Features.")
-                    .size(11.0)
-                    .color(theme::text_secondary()),
-            );
-            if ui.small_button("Switch it on").clicked() {
-                cfg.notch.show_feature(kind);
-                *changed = true;
-            }
-        });
-        ui.add_space(10.0);
-    }
-
     fn sec_timer(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::deck_hint(ui, cfg, SlideKind::Timer, changed);
-
         Self::section_title(ui, "RIGHT NOW");
         let view = crate::notch::timer::view(&cfg.notch.timer);
         ui.horizontal(|ui| {
@@ -1606,7 +1682,6 @@ impl SettingsApp {
 
     fn sec_calendar(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         use crate::notch::calendar::{self, Status};
-        Self::deck_hint(ui, cfg, SlideKind::Calendar, changed);
 
         Self::section_title(ui, "YOUR CALENDAR");
         let cal = &mut cfg.notch.calendar;
@@ -1898,15 +1973,7 @@ impl SettingsApp {
             });
 
         ui.add_space(20.0);
-        Self::section_title(ui, "SHOW IN THE NOTCH");
-        let mut include_stats = cx.cfg.notch.slides.contains(&SlideKind::Stats);
-        if ui
-            .toggle(&mut include_stats, "Include Stats in the notch carousel")
-            .changed()
-        {
-            cx.cfg.notch.set_stats_enabled(include_stats);
-            *cx.changed = true;
-        }
+        Self::section_title(ui, "WHEN THE NOTCH CLOSES");
         let mut default_stats =
             cx.cfg.notch.default_collapsed == crate::config::CollapsedMode::Stats;
         if ui
@@ -2396,21 +2463,6 @@ impl SettingsApp {
                 });
             },
         );
-
-        if !cfg.notch.slides.contains(&SlideKind::Marquee) {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("This slide is not in the deck.")
-                        .size(11.0)
-                        .color(theme::text_secondary()),
-                );
-                if ui.small_button("Add it").clicked() {
-                    cfg.notch.slides.push(SlideKind::Marquee);
-                    *changed = true;
-                }
-            });
-        }
     }
 
     fn sec_edge_edges(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -4548,21 +4600,6 @@ impl SettingsApp {
                 }
             },
         );
-
-        if !cfg.notch.slides.contains(&SlideKind::Wallpaper) {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("This slide is not in the deck.")
-                        .size(11.0)
-                        .color(theme::text_secondary()),
-                );
-                if ui.small_button("Add it").clicked() {
-                    cfg.notch.slides.push(SlideKind::Wallpaper);
-                    *changed = true;
-                }
-            });
-        }
     }
 
     /// A width/height pair of override fields, with the "auto" formatting and
@@ -4883,7 +4920,31 @@ impl eframe::App for SettingsApp {
                     }
                 };
                 let glows: Vec<f32> = (0..page.sections.len()).map(glow_for).collect();
-                let scroll_to = self.scroll_to.take();
+                let mut scroll_to = self.scroll_to.take();
+
+                // Jump chips over a long page: one per group of sections,
+                // the group being read lit. Which one that is was measured
+                // while drawing the previous frame.
+                let reading_id = egui::Id::new(("reading", self.active));
+                if !page.jumps.is_empty() {
+                    let reading: usize = ctx.data(|d| d.get_temp(reading_id)).unwrap_or(0);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (index, (label, first)) in page.jumps.iter().enumerate() {
+                            if Self::segment(ui, label, index == reading).clicked() {
+                                scroll_to = Some(*first);
+                                ctx.data_mut(|d| d.insert_temp(reading_id, index));
+                            }
+                        }
+                    });
+                }
+                // A widget's settings live inside its row: finding one by
+                // search opens that row and brings it into view.
+                if let Some(kind) = scroll_to.and_then(|s| page.sections.get(s)?.widget) {
+                    widget_list::open(ctx, kind, true);
+                }
+                let drawn = page.sections.iter().filter(|s| s.widget.is_none()).count();
                 Frame::none()
                     .inner_margin(Margin {
                         left: 16.0,
@@ -4923,21 +4984,51 @@ impl eframe::App for SettingsApp {
                                         .native_notification_action,
                                     recording_hotkey: &mut self.recording_hotkey,
                                 };
+                                let view_top = ui.clip_rect().top();
+                                let mut reading = 0;
+                                let mut first = true;
                                 for (index, section) in page.sections.iter().enumerate() {
-                                    if index > 0 {
+                                    if section.widget.is_some() {
+                                        continue;
+                                    }
+                                    if !first {
                                         ui.add_space(14.0);
                                         Self::divider(ui);
                                     }
-                                    let heading =
-                                        Self::section_heading(ui, section.title, glows[index]);
+                                    first = false;
+                                    // A page of one section needs no heading:
+                                    // the page title already says it.
+                                    let heading = if drawn > 1 {
+                                        Self::section_heading(ui, section.title, glows[index])
+                                    } else {
+                                        Rect::from_min_size(ui.cursor().min, Vec2::ZERO)
+                                    };
                                     if scroll_to == Some(index) {
                                         ui.scroll_to_rect(heading, Some(Align::TOP));
+                                    }
+                                    if let Some(group) =
+                                        page.jumps.iter().position(|(_, s)| *s == index)
+                                    {
+                                        if heading.top() <= view_top + 48.0 {
+                                            reading = group;
+                                        }
                                     }
                                     HEADING.with(|h| h.set(section.title));
                                     (section.draw)(ui, &mut cx);
                                     HEADING.with(|h| h.set(""));
                                 }
                                 ui.add_space(28.0);
+                                if !page.jumps.is_empty() && scroll_to.is_none() {
+                                    // Scrolled to the very end, the last group
+                                    // may never reach the top: it is the one
+                                    // being read all the same.
+                                    if ui.cursor().top() <= ui.clip_rect().bottom() + 1.0
+                                        && ui.min_rect().top() < view_top - 1.0
+                                    {
+                                        reading = page.jumps.len() - 1;
+                                    }
+                                    ctx.data_mut(|d| d.insert_temp(reading_id, reading));
+                                }
                             });
                     });
             });
@@ -4996,7 +5087,7 @@ impl eframe::App for SettingsApp {
         // while it is in the tray it does not run at all.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let page = &PAGES[self.active];
-        if self.on_screen && !minimized && page.title == "Slides" {
+        if self.on_screen && !minimized && page.title == "Widgets" {
             crate::stats::request_sampling();
         }
         if self.on_screen && !minimized {
@@ -5133,6 +5224,31 @@ mod nav_tests {
         saved.as_object_mut().unwrap().remove("overlay_enabled");
         let cfg: AppConfig = serde_json::from_value(saved).unwrap();
         assert!(cfg.overlay_enabled);
+    }
+
+    #[test]
+    fn every_widget_has_one_settings_section_on_the_widgets_page() {
+        let widgets = PAGES.iter().position(|p| p.title == "Widgets").unwrap();
+        for (p, page) in PAGES.iter().enumerate() {
+            for section in page.sections {
+                if let Some(kind) = section.widget {
+                    assert_eq!(p, widgets, "{} is not on the Widgets page", section.title);
+                    assert_eq!(widget_settings(kind).unwrap().title, section.title);
+                }
+            }
+        }
+        assert!(search("pomodoro", &AppConfig::default())
+            .iter()
+            .any(|(p, _)| *p == widgets));
+    }
+
+    #[test]
+    fn jump_chips_point_at_drawn_sections() {
+        for page in PAGES {
+            for (_, first) in page.jumps {
+                assert!(page.sections[*first].widget.is_none());
+            }
+        }
     }
 
     #[test]

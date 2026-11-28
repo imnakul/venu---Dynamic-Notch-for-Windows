@@ -1738,12 +1738,6 @@ impl NotchConfig {
         true
     }
 
-    /// Switch a feature on in its remembered place in the order.
-    pub fn show_feature(&mut self, kind: SlideKind) {
-        let on = self.slides.clone();
-        self.set_deck(self.deck_order(), |k| k == kind || on.contains(&k));
-    }
-
     /// Slides, guaranteed non-empty, so the carousel always has something to
     /// land on even if every slide was unchecked in settings.
     /// The deck as it is actually shown.
@@ -1779,6 +1773,7 @@ impl NotchConfig {
 
     /// Add or remove only the Stats face, preserving the current face and the
     /// user's order for every other slide.
+    #[cfg(test)]
     pub fn set_stats_enabled(&mut self, enabled: bool) {
         let previous_kind = self.effective_slides().get(self.clamped_active()).copied();
         let previous_index = self.clamped_active();

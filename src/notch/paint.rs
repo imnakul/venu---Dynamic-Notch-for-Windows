@@ -2628,7 +2628,7 @@ impl Painter {
             let (head, line) = match calendar::status() {
                 Status::Unset => (
                     "CALENDAR",
-                    "Add your calendar\u{2019}s iCal link in Settings \u{2192} Slides \u{2192} Calendar.",
+                    "Add your calendar\u{2019}s iCal link in Settings \u{2192} Widgets \u{2192} Calendar.",
                 ),
                 Status::Loading => ("CALENDAR", "Loading your calendar\u{2026}"),
                 Status::Failed(_) => (

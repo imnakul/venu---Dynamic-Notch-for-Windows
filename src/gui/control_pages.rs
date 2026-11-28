@@ -9,8 +9,8 @@ use eframe::egui::{self, Color32, RichText};
 
 use super::{filedlg, theme, PageCtx, SettingsApp, ToggleExt};
 use crate::config::{
-    AppConfig, ClipboardConfig, Hotkey, InputConfig, MouseTrigger, OpenWith, ScrollPages,
-    ShelfConfig, SlideKind,
+    ClipboardConfig, Hotkey, InputConfig, MouseTrigger, OpenWith, ScrollPages, ShelfConfig,
+    SlideKind,
 };
 use crate::notch::keys::{self, HotkeyStatus};
 
@@ -372,27 +372,46 @@ impl SettingsApp {
     pub(super) fn tab_notch_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         Self::note(
             ui,
-            "Drag a row to change the order the notch and the scroll wheel go through. A \
-             feature you switch off keeps its place for when you switch it back on. Each \
-             one's own settings are under Slides.",
+            "Switch on what the notch shows. Drag to change the order; click a widget to see \n             its settings.",
         );
-        Self::feature_list(ui, cx.cfg, cx.changed);
+        Self::feature_list(ui, cx);
     }
 
-    fn feature_list(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
+    fn feature_list(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let drag_id = egui::Id::new("feature_list_drag");
         let dragging: Option<SlideKind> = ui.ctx().data(|d| d.get_temp(drag_id)).flatten();
         let mut next_drag = dragging;
 
-        let mut order = cfg.notch.deck_order();
-        let mut on: Vec<SlideKind> = cfg.notch.slides.clone();
+        let mut order = cx.cfg.notch.deck_order();
+        let mut on: Vec<SlideKind> = cx.cfg.notch.slides.clone();
         let on_count = on.len();
         let mut rows: Vec<(SlideKind, egui::Rect)> = Vec::with_capacity(order.len());
         let mut edited = false;
         let mut nudge: Option<(SlideKind, bool)> = None;
 
         for &kind in &order {
-            let row = Self::feature_row(ui, kind, &mut on, on_count, dragging == Some(kind));
+            let settings = super::widget_settings(kind);
+            let row = Self::feature_row(
+                ui,
+                kind,
+                &mut on,
+                on_count,
+                dragging == Some(kind),
+                settings.map(|section| {
+                    let cx = &mut *cx;
+                    move |ui: &mut egui::Ui| {
+                        super::HEADING.with(|h| h.set(section.title));
+                        (section.draw)(ui, cx);
+                        super::HEADING.with(|h| h.set(""));
+                    }
+                }),
+            );
+            if settings.is_some() && row.handle.clicked() {
+                super::widget_list::toggle(ui.ctx(), kind);
+            }
+            if super::widget_list::take_reveal(ui.ctx(), kind) {
+                ui.scroll_to_rect(row.rect, Some(egui::Align::TOP));
+            }
             edited |= row.toggled;
             if row.handle.drag_started() {
                 next_drag = Some(kind);
@@ -452,8 +471,8 @@ impl SettingsApp {
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, next_drag));
 
-        if edited && cfg.notch.set_deck(order, |kind| on.contains(&kind)) {
-            *changed = true;
+        if edited && cx.cfg.notch.set_deck(order, |kind| on.contains(&kind)) {
+            *cx.changed = true;
         }
     }
 
@@ -465,6 +484,7 @@ impl SettingsApp {
         on: &mut Vec<SlideKind>,
         on_count: usize,
         lifted: bool,
+        settings: Option<impl FnOnce(&mut egui::Ui)>,
     ) -> FeatureRow {
         let background = ui.painter().add(egui::Shape::Noop);
         let mut shown = on.contains(&kind);
@@ -472,57 +492,115 @@ impl SettingsApp {
         let locked = shown && on_count <= 1;
         let mut toggled = false;
         let mut switch_left = f32::INFINITY;
+        let has_settings = settings.is_some();
+        let open = egui::Id::new(("widget_open", kind));
+        let t = ui.ctx().animate_bool_with_time(
+            open,
+            has_settings && super::widget_list::is_open(ui.ctx(), kind),
+            super::NAV_TREE_SECS,
+        );
+        let reveal = 1.0 - (1.0 - t).powi(3);
 
-        let inner = ui.horizontal(|ui| {
-            ui.set_min_height(40.0);
-            ui.add_space(12.0);
-            let (grip, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-            let dot = if lifted {
-                theme::accent()
-            } else {
-                theme::text_tertiary()
-            };
-            for col in 0..2 {
-                for line in 0..3 {
-                    ui.painter().circle_filled(
-                        egui::pos2(
-                            grip.left() + 2.0 + col as f32 * 6.0,
-                            grip.top() + 2.5 + line as f32 * 5.5,
-                        ),
-                        1.4,
-                        dot,
-                    );
+        let card = ui.vertical(|ui| {
+            let inner = ui.horizontal(|ui| {
+                ui.set_min_height(40.0);
+                ui.add_space(12.0);
+                let (grip, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                let dot = if lifted {
+                    theme::accent()
+                } else {
+                    theme::text_tertiary()
+                };
+                for col in 0..2 {
+                    for line in 0..3 {
+                        ui.painter().circle_filled(
+                            egui::pos2(
+                                grip.left() + 2.0 + col as f32 * 6.0,
+                                grip.top() + 2.5 + line as f32 * 5.5,
+                            ),
+                            1.4,
+                            dot,
+                        );
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(RichText::new(kind.label()).size(13.0).color(if shown {
+                    theme::text_primary()
+                } else {
+                    theme::text_secondary()
+                }));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    let switch = ui
+                        .add_enabled_ui(!locked, |ui| ui.toggle(&mut shown, ""))
+                        .inner
+                        .on_hover_text(if locked {
+                            "At least one feature stays on"
+                        } else if shown {
+                            "Hide from the notch"
+                        } else {
+                            "Show in the notch"
+                        });
+                    switch_left = switch.rect.left();
+                    if switch.changed() {
+                        toggled = true;
+                    }
+                    if has_settings {
+                        ui.add_space(6.0);
+                        let (spot, _) =
+                            ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
+                        Self::paint_chevron(ui.painter(), spot.center(), reveal);
+                    }
+                });
+            });
+            let header = inner.response.rect;
+
+            // The settings fold open inside the card, under a hairline. The
+            // height they took last time is remembered so the fold can run
+            // to it; the first opening corrects a guess.
+            if let Some(draw) = settings.filter(|_| reveal > 0.001) {
+                let full_id = egui::Id::new(("widget_height", kind));
+                let full = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(full_id))
+                    .unwrap_or(240.0);
+                let width = ui.available_width();
+                let (area, _) =
+                    ui.allocate_exact_size(egui::vec2(width, full * reveal), egui::Sense::hover());
+                let mut body = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            area.min + egui::vec2(16.0, 0.0),
+                            egui::vec2(width - 32.0, full.max(1.0)),
+                        ))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                body.set_clip_rect(area.intersect(ui.clip_rect()));
+                body.multiply_opacity(reveal);
+                let line = body.cursor().top();
+                body.painter().hline(
+                    body.max_rect().x_range(),
+                    line,
+                    egui::Stroke::new(1.0, theme::divider()),
+                );
+                body.add_space(14.0);
+                draw(&mut body);
+                body.add_space(14.0);
+                let used = body.min_rect().height();
+                ui.ctx().data_mut(|d| d.insert_temp(full_id, used));
+                if (used - full).abs() > 0.5 {
+                    ui.ctx().request_repaint();
                 }
             }
-            ui.add_space(12.0);
-            ui.label(RichText::new(kind.label()).size(13.0).color(if shown {
-                theme::text_primary()
-            } else {
-                theme::text_tertiary()
-            }));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(12.0);
-                let switch = ui
-                    .add_enabled_ui(!locked, |ui| ui.toggle(&mut shown, ""))
-                    .inner
-                    .on_hover_text(if locked {
-                        "At least one feature stays on"
-                    } else if shown {
-                        "Hide from the notch"
-                    } else {
-                        "Show in the notch"
-                    });
-                switch_left = switch.rect.left();
-                if switch.changed() {
-                    toggled = true;
-                }
-            });
+            header
         });
-        let rect = inner.response.rect;
+        let rect = card.response.rect;
+        let header = card.inner;
 
         let handle_rect = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2((switch_left - 8.0).min(rect.right()), rect.bottom()),
+            header.min,
+            egui::pos2((switch_left - 8.0).min(header.right()), header.bottom()),
         );
         let handle = ui
             .interact(
@@ -535,7 +613,14 @@ impl SettingsApp {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
                 true,
-                format!("{}, drag or Alt+arrow keys to reorder", kind.label()),
+                if has_settings {
+                    format!(
+                        "{}, click for settings, drag or Alt+arrow keys to reorder",
+                        kind.label()
+                    )
+                } else {
+                    format!("{}, drag or Alt+arrow keys to reorder", kind.label())
+                },
             )
         });
 
@@ -743,7 +828,6 @@ impl SettingsApp {
                     .suffix(" files"),
             );
         }
-        Self::deck_note(ui, cx, SlideKind::Shelf);
     }
 
     // -- Slides › Clipboard -----------------------------------------------------
@@ -785,29 +869,6 @@ impl SettingsApp {
             }
             ui.add_space(6.0);
         }
-        Self::deck_note(ui, cx, SlideKind::Clipboard);
-    }
-
-    /// A page only shows if its slide is in the carousel; offer to add it.
-    fn deck_note(ui: &mut egui::Ui, cx: &mut PageCtx<'_>, kind: SlideKind) {
-        if cx.cfg.notch.slides.contains(&kind) {
-            return;
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} is switched off in General › Features.",
-                    kind.label()
-                ))
-                .size(11.5)
-                .color(theme::text_secondary()),
-            );
-            if ui.small_button("Switch it on").clicked() {
-                cx.cfg.notch.show_feature(kind);
-                *cx.changed = true;
-            }
-        });
     }
 }
 

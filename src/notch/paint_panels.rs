@@ -848,7 +848,7 @@ impl Painter {
             self.centred_label(
                 t,
                 family,
-                "Or add them in Settings \u{203A} Slides \u{203A} Shelf. Venu keeps the path, never a copy.",
+                "Or add them in Settings \u{203A} Widgets \u{203A} Shelf. Venu keeps the path, never a copy.",
                 11.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
@@ -1021,7 +1021,7 @@ impl Painter {
             self.centred_label(
                 t,
                 family,
-                "Turn it on in Settings \u{203A} Slides \u{203A} Clipboard. Kept in memory only.",
+                "Turn it on in Settings \u{203A} Widgets \u{203A} Clipboard. Kept in memory only.",
                 11.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
