@@ -56,7 +56,6 @@ pub struct Btn {
     text: WidgetText,
     kind: Kind,
     selected: bool,
-    min_size: Vec2,
     small: bool,
 }
 
@@ -66,7 +65,6 @@ impl Btn {
             text: text.into(),
             kind: Kind::Secondary,
             selected: false,
-            min_size: Vec2::ZERO,
             small: false,
         }
     }
@@ -85,10 +83,6 @@ impl Btn {
     /// Drawn as the picked one of a set: the accent wash and an accent edge.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-        self
-    }
-    pub fn min_size(mut self, size: Vec2) -> Self {
-        self.min_size = size;
         self
     }
     /// A shorter button for actions inside a row (Copy, Clear, Reset).
@@ -111,7 +105,7 @@ impl egui::Widget for Btn {
             f32::INFINITY,
             theme::medium(size),
         );
-        let desired = Vec2::new(galley.size().x + 2.0 * pad, height).max(self.min_size);
+        let desired = Vec2::new(galley.size().x + 2.0 * pad, height);
         let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), galley.text())

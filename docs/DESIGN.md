@@ -7,8 +7,8 @@ use these and should not paint its own controls.
 
 | Token | Use |
 | --- | --- |
-| `bg`, `sidebar` | Window glass. The only see-through surfaces. |
-| `card` | Card behind each group of settings rows. |
+| `bg`, `sidebar` | Window glass, tinted with the accent. |
+| `card` | Dark glass card behind each group of settings rows. |
 | `surface` / `surface_hover` / `surface_active` | Control fills: rest, hover, open or pressed. |
 | `field` | Text box and slider-value wells. |
 | `outline` / `outline_strong` | Control border at rest / on hover. |
@@ -17,9 +17,9 @@ use these and should not paint its own controls.
 | `accent`, `accent_wash` | Selected, on, focused. The wash is the soft selected fill. |
 | `text_primary` / `text_secondary` / `text_tertiary` | Labels / help text / hints and section titles. |
 
-Control and card colours are **solid** (97% opaque). Windows brightens thin
+Control colours are **solid** (97% opaque). Windows brightens thin
 white films on this acrylic window many times over, which made translucent
-controls look milky. Only the window background is glass.
+controls look milky. The window and cards stay glass with the accent tint; cards use a dark tint, which is not brightened.
 
 ## Components (`src/gui/controls.rs`)
 

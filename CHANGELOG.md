@@ -10,8 +10,8 @@ What's new in each version of Venu, written for the people who use it.
   outline and colours everywhere. Buttons come in clear kinds (main action,
   normal, quiet, and red for removing or clearing), dropdowns show a chevron,
   sliders have a slim track with a round knob, and everything gives a small
-  press response. Controls and cards are solid instead of see-through, so a
-  bright desktop no longer washes them out.
+  press response. Controls are solid while the window and cards stay glass
+  with your accent tint, so a bright desktop no longer washes controls out.
 - **A simpler Settings window.** The sidebar now lists Venu's three features:
   **Notch** (its pages fold open under it: Appearance, Widgets and
   Notifications), **Banner** and **Flash**, with **Settings**

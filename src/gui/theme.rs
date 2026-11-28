@@ -82,8 +82,8 @@ impl Palette {
         };
 
         // Never thinner than this: below it a bright desktop behind the glass
-        // turns every film on top of it milky, and small type washes out.
-        let bg = 0.88 + 0.11 * s;
+        // washes out small type, whatever its colour.
+        let bg = 0.48 + 0.50 * s;
         // A breath of the accent in the backgrounds: enough to make the
         // window feel like the user's, little enough that it never competes
         // with what is on it. A touch more on the rail than the page.
@@ -96,19 +96,23 @@ impl Palette {
                 blend(base[2], rgb[2]),
             ]
         };
-        // Nearly opaque, so the glass shows only in the page behind them.
-        let solid = |rgb: [u8; 3]| tint(mix(rgb, 0.03), 0.97);
+        // Controls are nearly opaque: Windows composites this window's
+        // translucent pixels so that a light, thin film is brightened many
+        // times over, which made every see-through control look milky.
+        let solid = |rgb: [u8; 3]| tint(mix(rgb, 0.06), 0.97);
         Palette {
-            bg: tint(mix([15, 15, 19], 0.04), bg),
-            sidebar: tint(mix([10, 10, 13], 0.05), (bg + 0.06).min(1.0)),
-            // Solid tones, not white films: Windows composites this window's
-            // translucent pixels in a way that brightens a thin white film many
-            // times over, which is what made every control look milky.
+            bg: tint(mix([16, 16, 22], 0.09), bg),
+            sidebar: tint(mix([9, 9, 13], 0.12), (bg + 0.14).min(1.0)),
             surface: solid([36, 36, 43]),
             surface_hover: solid([44, 44, 52]),
             surface_active: solid([54, 54, 63]),
-            card: solid([25, 25, 31]),
-            divider: solid([40, 40, 48]),
+            // Cards stay glass, but a dark glass: dark tints are not brightened
+            // the way light ones are, so the desktop and the accent still come
+            // through without the milky cast.
+            card: tint(mix([22, 22, 29], 0.10), 0.55),
+            // A hairline is too thin to turn milky, and a solid one vanishes
+            // against the glass card.
+            divider: tint(mix([88, 88, 102], 0.08), 0.45),
             outline: solid([50, 50, 59]),
             outline_strong: solid([86, 86, 98]),
             field: solid([17, 17, 22]),

@@ -2497,24 +2497,24 @@ impl SettingsApp {
         let path = AppConfig::config_path();
         let shown = path.display().to_string();
         let mut readonly = shown.as_str();
-        ui.horizontal(|ui| {
-            ui.add(
-                controls::field(&mut readonly)
-                    .desired_width(ui.available_width() - 104.0)
-                    // Same height as the button beside it, with room
-                    // round the text.
-                    .margin(Margin::symmetric(10.0, 8.0))
-                    .min_size(Vec2::new(0.0, 30.0))
-                    .vertical_align(Align::Center)
-                    .font(egui::FontId::proportional(11.5)),
-            );
+        // Right to left: the button takes its width first and the path
+        // fills what is left, so the row never runs past the card.
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .add(controls::Btn::new("Copy path").min_size(Vec2::new(92.0, 30.0)))
+                .add(controls::Btn::new("Copy path"))
                 .on_hover_text("Copy the settings file path to the clipboard")
                 .clicked()
             {
                 ui.ctx().copy_text(shown.clone());
             }
+            // `desired_width` is the text width; the margin is added on top.
+            let margin = controls::FIELD_MARGIN;
+            ui.add(
+                controls::field(&mut readonly)
+                    .desired_width(ui.available_width() - margin.left - margin.right)
+                    .vertical_align(Align::Center)
+                    .font(egui::FontId::proportional(theme::SIZE_HELP)),
+            );
         });
     }
 
@@ -3677,17 +3677,20 @@ impl SettingsApp {
         ui.add_space(10.0);
         let id = egui::Id::new("notif_add_app");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-        ui.horizontal(|ui| {
+        // Right to left, so the field fills only what the button leaves.
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let add = controls::button(ui, "Add").clicked();
+            let margin = controls::FIELD_MARGIN;
             let field = ui.add(
                 controls::field(&mut name)
                     .hint_text(
                         RichText::new("App name, as it appears in its notifications")
                             .color(theme::text_tertiary()),
                     )
-                    .desired_width(ui.available_width() - 70.0),
+                    .desired_width(ui.available_width() - margin.left - margin.right),
             );
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (controls::button(ui, "Add").clicked() || entered) && !name.trim().is_empty() {
+            if (add || entered) && !name.trim().is_empty() {
                 let new = name.trim().to_owned();
                 if !notes
                     .allowed_apps
