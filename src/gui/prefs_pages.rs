@@ -1,0 +1,377 @@
+//! Preferences: app stats, features, the window's own look, general and storage.
+
+use super::*;
+
+impl SettingsApp {
+    pub(super) fn page_app_stats(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+
+        let stats = crate::stats::snapshot();
+        let metrics = [
+            ("CPU", stats.cpu_pct, "All processors"),
+            ("RAM", stats.ram_pct, "Physical memory"),
+            ("GPU", stats.gpu_pct, "Busiest engine across the PC"),
+        ];
+
+        Frame::none()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0_f32, theme::divider()))
+            .rounding(Rounding::same(14.0))
+            .inner_margin(Margin::same(20.0))
+            .show(ui, |ui| {
+                ui.set_min_height(206.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Your PC")
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
+                        );
+                        ui.label(
+                            RichText::new("Whole-system overview")
+                                .font(theme::semibold(theme::SIZE_HEADING))
+                                .color(theme::text_primary()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Updates every second")
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
+                        );
+                        ui.add_space(7.0);
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.5, theme::accent());
+                    });
+                });
+
+                ui.add_space(16.0);
+                ui.columns(3, |columns| {
+                    for (column, (label, value, hint)) in columns.iter_mut().zip(metrics) {
+                        column.label(
+                            RichText::new(label)
+                                .font(theme::medium(theme::SIZE_HELP))
+                                .color(theme::text_secondary()),
+                        );
+                        let sample = value;
+                        let rendered_value = sample
+                            .map(|pct| format!("{pct:.0}%"))
+                            .unwrap_or_else(|| "—".to_string());
+                        column.label(
+                            RichText::new(rendered_value)
+                                .font(egui::FontId::new(29.0, egui::FontFamily::Monospace))
+                                .strong()
+                                .color(theme::text_primary()),
+                        );
+                        column.add_space(2.0);
+                        column.label(
+                            RichText::new(hint)
+                                .font(theme::help_font())
+                                .color(theme::text_secondary()),
+                        );
+                        if let Some(pct) = sample {
+                            column.add_space(8.0);
+                            column.add(
+                                egui::ProgressBar::new(pct / 100.0)
+                                    .desired_width(column.available_width()),
+                            );
+                        } else {
+                            column.add_space(11.0);
+                            column.label(
+                                RichText::new("Waiting for sample")
+                                    .font(theme::help_font())
+                                    .color(theme::text_tertiary()),
+                            );
+                        }
+                    }
+                });
+
+                ui.add_space(13.0);
+                ui.separator();
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Memory")
+                            .font(theme::medium(theme::SIZE_HELP))
+                            .color(theme::text_secondary()),
+                    );
+                    let memory = if stats.ram_total > 0 {
+                        format!(
+                            "{} of {}",
+                            crate::stats::format_bytes(stats.ram_used),
+                            crate::stats::format_bytes(stats.ram_total)
+                        )
+                    } else {
+                        "—".to_string()
+                    };
+                    ui.label(
+                        RichText::new(memory)
+                            .font(egui::FontId::monospace(12.0))
+                            .color(theme::text_primary()),
+                    );
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new("Power")
+                            .font(theme::medium(theme::SIZE_HELP))
+                            .color(theme::text_secondary()),
+                    );
+                    ui.label(
+                        RichText::new(stats.power_value())
+                            .font(egui::FontId::monospace(12.0))
+                            .color(theme::text_primary()),
+                    );
+                    ui.label(
+                        RichText::new(format!("· {}", stats.power_hint()))
+                            .font(theme::help_font())
+                            .color(theme::text_secondary()),
+                    );
+                });
+            });
+
+        ui.add_space(20.0);
+        Self::section_title(ui, "When the notch closes");
+        let mut default_stats =
+            cx.cfg.notch.default_collapsed == crate::config::CollapsedMode::Stats;
+        if ui
+            .toggle(&mut default_stats, "Rest on Stats when the notch closes")
+            .changed()
+        {
+            cx.cfg.notch.set_stats_default(default_stats);
+            *cx.changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "CPU and memory cover the entire PC. GPU is the busiest physical engine after combining its process readings.",
+            )
+            .font(theme::help_font())
+            .color(theme::text_secondary()),
+        );
+    }
+
+    /// A feature's on/off row: its name, an optional line saying what it is,
+    /// and a switch on the right. Returns whether the switch moved.
+    pub(super) fn feature_switch(
+        ui: &mut egui::Ui,
+        name: &str,
+        about: Option<&str>,
+        on: &mut bool,
+    ) -> bool {
+        let mut changed = false;
+        Self::setting_row(ui, name, about, 40., 12., |ui| {
+            changed = ui.toggle(on, "").changed();
+        });
+        changed
+    }
+
+    pub(super) fn tab_settings_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let cfg = &mut *cx.cfg;
+        let mut changed = Self::feature_switch(ui, "Notch", None, &mut cfg.notch.enabled);
+        changed |= Self::feature_switch(ui, "Banner", Some(BANNER_BLURB), &mut cfg.overlay_enabled);
+        changed |= Self::feature_switch(ui, "Flash", Some(FLASH_BLURB), &mut cfg.flash.enabled);
+        if changed {
+            *cx.changed = true;
+        }
+    }
+
+    pub(super) fn tab_settings_appearance(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let win = &mut cx.cfg.settings_window;
+
+        Self::row_select(
+            ui,
+            "Settings theme",
+            Some("Changes this window only. The notch keeps its own colours."),
+            |ui| {
+                let options: Vec<(SettingsTheme, &str)> =
+                    SettingsTheme::ALL.iter().map(|t| (*t, t.label())).collect();
+                if let Some(picked) = controls::choice(ui, "settings_theme", win.theme, &options) {
+                    win.theme = picked;
+                    *cx.changed = true;
+                }
+            },
+        );
+
+        // One line, swatches beside the label. The row lays out right to
+        // left, so the picker comes first and the swatches run in reverse.
+        Self::row_inline(ui, "Settings accent colour", |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if color_picker::color_picker_button(ui, "Custom accent", &mut win.accent).changed() {
+                win.accent[3] = 1.0;
+                *cx.changed = true;
+            }
+            ui.add_space(4.0);
+            for preset in ACCENT_PRESETS.iter().rev() {
+                if Self::accent_dot(ui, *preset, win.accent == *preset).clicked() {
+                    win.accent = *preset;
+                    *cx.changed = true;
+                }
+            }
+        });
+
+        // Opaque themes have no glass, so the strength would do nothing.
+        // The saved value stays put for when glass comes back.
+        if win.theme != SettingsTheme::GlassTint {
+            return;
+        }
+        Self::row_stacked(
+            ui,
+            "Glass strength",
+            Some("Lower lets more of your desktop show through this window."),
+            |ui| {
+                let mut pct = (win.glass * 100.0).round();
+                let floor = (crate::config::SettingsWindowConfig::MIN_GLASS * 100.0).round();
+                if ui
+                    .add(
+                        controls::Slider::new(&mut pct, floor..=100.0)
+                            .fixed_decimals(0)
+                            .suffix("%"),
+                    )
+                    .changed()
+                {
+                    win.glass = pct / 100.0;
+                    *cx.changed = true;
+                }
+            },
+        );
+    }
+
+    pub(super) fn tab_settings_general(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let win = &mut cx.cfg.settings_window;
+        Self::row_inline(ui, "Pin Settings above other windows", |ui| {
+            // The window level follows in render_settings.
+            if ui
+                .toggle(&mut win.pinned, "")
+                .on_hover_text("Keep Settings above other windows")
+                .changed()
+            {
+                *cx.changed = true;
+            }
+        });
+
+        Self::row_inline(ui, "Settings view", |ui| {
+            if let Some(to) = controls::choice(ui, "settings_view", win.view, &VIEW_OPTIONS) {
+                switch_view_request(ui.ctx(), to);
+            }
+        });
+        Self::row_inline(ui, "Interaction sounds", |ui| {
+            if ui.toggle(&mut win.interaction_sounds, "").changed() {
+                *cx.changed = true;
+            }
+        });
+        Self::row_inline(ui, "Reduce motion", |ui| {
+            if ui
+                .toggle(&mut win.reduce_motion, "")
+                .on_hover_text("Fades instead of moving. Windows' own setting also applies.")
+                .changed()
+            {
+                *cx.changed = true;
+            }
+        });
+        Self::row_inline(ui, "What’s new", |ui| {
+            if controls::small_button(ui, "Open").clicked() {
+                slots::OPEN_NEWS.set(ui.ctx(), ());
+            }
+        });
+
+        let store = crate::autostart::managed_by_windows();
+        // Why the last request did not stick, kept until the next one.
+        let note_id = egui::Id::new("startup_note");
+        Self::setting_row(
+            ui,
+            "Start with Windows",
+            Some("Venu starts quietly in the tray when you sign in."),
+            40.,
+            12.,
+            |ui| {
+                let mut enabled = cx.cfg.launch_on_startup;
+                let check = ui.toggle(&mut enabled, "").on_hover_text(if store {
+                    "Uses the Store app's Windows startup task"
+                } else {
+                    "Registers venu.exe under your user's Run key, no admin rights needed"
+                });
+                if check.changed() {
+                    let result = if enabled {
+                        crate::autostart::enable()
+                    } else {
+                        crate::autostart::disable().map(|()| crate::autostart::StartupState::Off)
+                    };
+                    let note = match result {
+                        Ok(state) => {
+                            cx.cfg.launch_on_startup = state.is_on();
+                            *cx.changed = true;
+                            match state {
+                            crate::autostart::StartupState::BlockedByUser => Some(
+                                "Venu is switched off in Windows Settings \u{203A} Apps \u{203A} \
+                                 Startup. Switch it on there; Venu will not override your choice.",
+                            ),
+                            crate::autostart::StartupState::BlockedByPolicy => {
+                                Some("Your organisation's policy controls startup apps on this PC.")
+                            }
+                            _ => None,
+                        }
+                        }
+                        Err(e) => {
+                            eprintln!("[settings] autostart toggle failed: {e}");
+                            Some("Windows did not accept the change. Try again, or use Settings \u{203A} Apps \u{203A} Startup.")
+                        }
+                    };
+                    ui.ctx().data_mut(|d| match note {
+                        Some(text) => d.insert_temp(note_id, text.to_owned()),
+                        None => d.remove::<String>(note_id),
+                    });
+                }
+            },
+        );
+        if let Some(text) = ui.ctx().data(|d| d.get_temp::<String>(note_id)) {
+            ui.label(
+                RichText::new(text)
+                    .font(theme::help_font())
+                    .color(Color32::from_rgb(244, 160, 92)),
+            );
+        }
+        if cx.cfg.launch_on_startup && !store {
+            if let Some(cmd) = crate::autostart::registered_command() {
+                ui.label(
+                    RichText::new(cmd)
+                        .font(theme::help_font())
+                        .color(theme::text_tertiary()),
+                );
+            }
+        }
+    }
+
+    pub(super) fn tab_prefs_storage(ui: &mut egui::Ui, _cx: &mut PageCtx<'_>) {
+        ui.label(
+            RichText::new("Saved here as soon as you change anything.")
+                .font(theme::help_font())
+                .color(theme::text_secondary()),
+        );
+        ui.add_space(8.0);
+
+        let path = AppConfig::config_path();
+        let shown = path.display().to_string();
+        let mut readonly = shown.as_str();
+        // Right to left: the button takes its width first and the path
+        // fills what is left, so the row never runs past the card.
+        let row = Vec2::new(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(controls::Btn::new("Copy path"))
+                .on_hover_text("Copy the settings file path to the clipboard")
+                .clicked()
+            {
+                ui.ctx().copy_text(shown.clone());
+            }
+            // `desired_width` is the text width; the margin is added on top.
+            let margin = controls::FIELD_MARGIN;
+            ui.add(
+                controls::field(&mut readonly)
+                    .desired_width(ui.available_width() - margin.left - margin.right)
+                    .vertical_align(Align::Center)
+                    .font(egui::FontId::proportional(theme::SIZE_HELP)),
+            );
+        });
+    }
+}

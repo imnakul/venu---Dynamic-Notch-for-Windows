@@ -1,6 +1,7 @@
 //! Settings renderer tests, driven under `egui::Context::run` with a fixed
 //! window size. Nothing here reads or writes the real config file.
 
+use super::finder::{finder_rect, finder_value, FINDER_EMPTY};
 use super::*;
 
 /// One frame of the title bar at a fixed 980×640 window, returning the

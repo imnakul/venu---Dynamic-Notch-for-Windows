@@ -1,0 +1,263 @@
+//! Row and field helpers every page builds on.
+
+use super::*;
+
+impl SettingsApp {
+    pub(super) fn section_title(ui: &mut egui::Ui, title: &str) {
+        if HEADING.with(|h| h.get().eq_ignore_ascii_case(title)) {
+            return;
+        }
+        // In a card, a title starts a new group: it ends the card above
+        // and sits between the two.
+        let draw = |ui: &mut egui::Ui| {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(theme::SIZE_HELP))
+                    .color(theme::text_tertiary()),
+            );
+            ui.add_space(2.0);
+        };
+        Self::card_break(ui, draw);
+    }
+
+    pub(super) fn divider(ui: &mut egui::Ui) {
+        // In a card, a divider splits it into two cards instead.
+        if Self::card_break(ui, |_| {}) {
+            return;
+        }
+        ui.add_space(6.0);
+        let width = ui.available_width();
+        let (line, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+        ui.painter().hline(
+            line.x_range(),
+            line.center().y,
+            Stroke::new(1.0, theme::divider()),
+        );
+        ui.add_space(16.0);
+    }
+
+    pub(super) fn row_stacked(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::row_begin(ui);
+        ui.label(
+            RichText::new(label)
+                .font(theme::setting_label())
+                .color(theme::text_primary()),
+        );
+        if let Some(h) = help {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(h)
+                    .font(theme::help_font())
+                    .color(theme::text_secondary()),
+            );
+        }
+        ui.add_space(8.0);
+        ui.scope(|ui| {
+            // A slider under a heading runs the full width of the column, so
+            // the sliders on a page share both their edges.
+            ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
+            let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(160.0);
+            if NEW_VIEW.with(|v| v.get()) {
+                // The controls sit in a column at the right, so a row reads
+                // label, then value, and the tracks stay short.
+                let column = (SLIDER_LABEL_WIDTH + COMPACT_TRACK + SLIDER_VALUE_WIDTH)
+                    .min(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add_space(ui.available_width() - column);
+                    ui.vertical(|ui| {
+                        ui.set_width(column);
+                        ui.spacing_mut().slider_width = column - SLIDER_VALUE_WIDTH;
+                        add_contents(ui);
+                    });
+                });
+            } else {
+                ui.spacing_mut().slider_width = full;
+                add_contents(ui);
+            }
+        });
+        Self::row_end(ui, 18.0);
+    }
+
+    /// A round swatch for the accent chooser, ringed when it is the one in use.
+    pub(super) fn accent_dot(ui: &mut egui::Ui, rgba: [f32; 4], picked: bool) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+        let color = Color32::from_rgb(
+            (rgba[0] * 255.0).round() as u8,
+            (rgba[1] * 255.0).round() as u8,
+            (rgba[2] * 255.0).round() as u8,
+        );
+        let ring = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("ring"), picked, 0.16);
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
+        let center = rect.center();
+        // The swatch shrinks inside its ring when picked, so the ring reads as
+        // a setting rather than an outline.
+        ui.painter()
+            .circle_filled(center, 10.0 - 2.5 * ring + hover * 1.0, color);
+        if ring > 0.01 {
+            ui.painter().circle_stroke(
+                center,
+                12.0,
+                Stroke::new(1.6, Color32::WHITE.gamma_multiply(ring)),
+            );
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// One labelled slider on its own line: a short label in a fixed column,
+    /// then the slider filling the rest. Returns whether the value changed.
+    pub(super) fn slider_line(
+        ui: &mut egui::Ui,
+        label: &str,
+        slider: controls::Slider<'_, impl egui::emath::Numeric>,
+    ) -> bool {
+        Self::row_begin(ui);
+        let changed = ui
+            .horizontal(|ui| {
+                // The label column lines sliders up; a label too long for it
+                // widens its own line rather than running under the slider.
+                let galley = ui.painter().layout_no_wrap(
+                    label.to_owned(),
+                    egui::FontId::proportional(12.0),
+                    theme::text_secondary(),
+                );
+                let width = SLIDER_LABEL_WIDTH.max(galley.size().x + 12.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+                ui.painter().galley(
+                    rect.left_center() - Vec2::new(0.0, galley.size().y / 2.0),
+                    galley,
+                    theme::text_secondary(),
+                );
+                ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
+                let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
+                if NEW_VIEW.with(|v| v.get()) {
+                    // Pushed to the right edge; a right-to-left row would
+                    // put the value box before the track.
+                    ui.add_space(full - full.min(COMPACT_TRACK));
+                    ui.spacing_mut().slider_width = full.min(COMPACT_TRACK);
+                    ui.add(slider).changed()
+                } else {
+                    ui.spacing_mut().slider_width = full;
+                    ui.add(slider).changed()
+                }
+            })
+            .inner;
+        Self::row_end(ui, 0.0);
+        changed
+    }
+
+    /// A label, with optional help under it, and its control on the same
+    /// line at the right: for dropdowns, which are too narrow to deserve a
+    /// line of their own.
+    pub(super) fn row_select(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::setting_row(ui, label, help, controls::DROPDOWN_WIDTH, 16., add_contents);
+    }
+
+    /// Measure the entire label block before placing the control so even
+    /// wrapped descriptions share a vertical center with their control.
+    pub(super) fn setting_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        control_width: f32,
+        loose_gap: f32,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::row_begin(ui);
+        ui.horizontal(|ui| {
+            let title = RichText::new(label)
+                .font(theme::setting_label())
+                .color(theme::text_primary());
+            if let Some(help) = help {
+                let text_width = (ui.available_width() - control_width - 24.).max(140.);
+                ui.vertical(|ui| {
+                    ui.set_width(text_width);
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.label(title);
+                    ui.label(
+                        RichText::new(help)
+                            .font(theme::help_font())
+                            .color(theme::text_secondary()),
+                    );
+                });
+            } else {
+                ui.label(title);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
+        });
+        Self::row_end(ui, loose_gap);
+    }
+
+    pub(super) fn row_inline(
+        ui: &mut egui::Ui,
+        label: &str,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        Self::setting_row(ui, label, None, 0., 12., add_contents);
+    }
+
+    /// A width/height pair of override fields, with the "auto" formatting and
+    /// the inherit button they always come with.
+    pub(super) fn size_pair(
+        ui: &mut egui::Ui,
+        width: &mut u32,
+        height: &mut u32,
+        max_w: u32,
+        max_h: u32,
+        changed: &mut bool,
+    ) {
+        *changed |= Self::slider_line(
+            ui,
+            "Width",
+            controls::Slider::new(width, 0..=max_w).custom_formatter(|v, _| Self::size_text(v)),
+        );
+        *changed |= Self::slider_line(
+            ui,
+            "Height",
+            controls::Slider::new(height, 0..=max_h).custom_formatter(|v, _| Self::size_text(v)),
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(SLIDER_LABEL_WIDTH);
+            if controls::small_button(ui, "Match notch").clicked() {
+                *width = 0;
+                *height = 0;
+                *changed = true;
+            }
+        });
+    }
+
+    pub(super) fn color_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        value: &mut [f32; 4],
+        changed: &mut bool,
+    ) {
+        Self::row_inline(ui, label, |ui| {
+            if color_picker::color_picker_button(ui, label, value).changed() {
+                *changed = true;
+            }
+        });
+    }
+
+    pub(super) fn size_text(value: f64) -> String {
+        if value <= 0.0 {
+            "auto".to_string()
+        } else {
+            format!("{}", value.round() as i64)
+        }
+    }
+}
