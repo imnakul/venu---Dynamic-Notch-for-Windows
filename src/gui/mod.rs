@@ -365,18 +365,92 @@ enum Icon {
     Search,
 }
 
+/// Names a page in code. Titles are for people and differ between layouts;
+/// code finds a page by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PageId {
+    Appearance,
+    Layout,
+    Behaviour,
+    Widgets,
+    Notifications,
+    Banner,
+    Flash,
+    Preferences,
+}
+
+impl PageId {
+    /// The page's glyph in the rail.
+    fn icon(self) -> Icon {
+        match self {
+            PageId::Appearance => Icon::Appearance,
+            PageId::Layout => Icon::Layout,
+            PageId::Behaviour => Icon::Behaviour,
+            PageId::Widgets => Icon::Widgets,
+            PageId::Notifications => Icon::Notifications,
+            PageId::Banner => Icon::Monitor,
+            PageId::Flash => Icon::Bolt,
+            PageId::Preferences => Icon::Gear,
+        }
+    }
+}
+
+/// Names a section in code. A section both layouts share keeps its id where
+/// New View gives it another title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SectionId {
+    NotchStyle,
+    Shape,
+    Surface,
+    Typography,
+    SplitLayout,
+    Effects,
+    Size,
+    Position,
+    NotchBehaviour,
+    Timing,
+    Controls,
+    YourWidgets,
+    /// A widget's settings, drawn inside that widget's row on the Widgets
+    /// page, which opens when clicked, rather than as a section of its own.
+    Widget(SlideKind),
+    NotifyGeneral,
+    NotifyApps,
+    NotifyAlerts,
+    NotifyIntegration,
+    BannerEdges,
+    BannerMessage,
+    BannerStyle,
+    BannerMotion,
+    FlashSchedule,
+    FlashContent,
+    FlashStyle,
+    FlashAnimation,
+    Features,
+    Theme,
+    General,
+    Storage,
+}
+
 /// One section of a page: a heading and the controls under it.
 #[derive(Clone, Copy)]
 struct Section {
+    id: SectionId,
     title: &'static str,
     /// What someone might type to find this section, beyond its title: the
     /// names of the controls in it, and what people tend to call them.
     keywords: &'static str,
     draw: fn(&mut egui::Ui, &mut PageCtx<'_>),
-    /// Set for a widget's settings: drawn inside that widget's row on
-    /// the Widgets page, which opens when clicked, rather than as a
-    /// section of its own.
-    widget: Option<SlideKind>,
+}
+
+impl Section {
+    /// The widget whose row this section is drawn in, if any.
+    fn widget(&self) -> Option<SlideKind> {
+        match self.id {
+            SectionId::Widget(kind) => Some(kind),
+            _ => None,
+        }
+    }
 }
 
 /// One page: a single scrolling column of sections.
@@ -385,6 +459,7 @@ struct Section {
 /// and one function. The rail, search and the transitions pick it up.
 #[derive(Clone, Copy)]
 struct Page {
+    id: PageId,
     feature: Feature,
     title: &'static str,
     /// One line under the heading, only where the name alone does not say
@@ -394,6 +469,8 @@ struct Page {
     /// label and the index of the part's first section. Empty for a page
     /// shown whole.
     tabs: &'static [(&'static str, usize)],
+    /// The sections lay out their own cards, so the page adds none.
+    own_cards: bool,
     sections: &'static [Section],
 }
 
@@ -441,371 +518,415 @@ enum NativeNotificationAction {
     Disconnect,
 }
 
-/// The notch's pages are the first [`NOTCH_PAGES`] entries; they sit under
-/// one collapsible row in the rail.
-const NOTCH_PAGES: usize = 3;
-/// Index of the Settings page, pinned to the bottom of the rail.
-const SETTINGS_PAGE: usize = 5;
+/// The sections, each defined once. Both layouts list them, so they edit the
+/// same fields with the same limits and side effects.
+mod sections {
+    use super::{SectionId, SettingsApp, SlideKind};
 
-/// The rail, top to bottom. Order here is order on screen.
+    type Section = super::Section;
+
+    const fn section(
+        id: SectionId,
+        title: &'static str,
+        keywords: &'static str,
+        draw: fn(&mut egui::Ui, &mut super::PageCtx<'_>),
+    ) -> Section {
+        Section {
+            id,
+            title,
+            keywords,
+            draw,
+        }
+    }
+
+    pub const NOTCH_STYLE: Section = section(
+        SectionId::NotchStyle,
+        "Style",
+        "theme surface dark light frosted transparent blurred acrylic glass accent panel \
+         colour color font typeface 24-hour clock collapse delay",
+        SettingsApp::tab_notch_style,
+    );
+    pub const SHAPE: Section = section(
+        SectionId::Shape,
+        "Shape",
+        "shape roundness rounded corners radius shoulders curve fused bezel outline border \
+         hairline sheen highlight shadow depth pill soft sharp classic preset look tech cut \
+         chamfer ticks slanted slant trapezoid squircle hud brackets bevel tab handle",
+        SettingsApp::tab_notch_shape,
+    );
+    pub const SURFACE: Section = section(
+        SectionId::Surface,
+        "Surface",
+        "theme surface finish material dark light frosted transparent blurred acrylic glass \
+         accent panel colour color",
+        SettingsApp::tab_notch_surface,
+    );
+    pub const TYPOGRAPHY: Section = section(
+        SectionId::Typography,
+        "Typography",
+        "font typeface text 24-hour clock",
+        SettingsApp::tab_notch_type,
+    );
+    pub const SPLIT_LAYOUT: Section = section(
+        SectionId::SplitLayout,
+        "Layout",
+        "split pill segments multiple items several faces left right side satellite pods \
+         live activities agent claude codex timer calendar media now playing beside notch",
+        SettingsApp::tab_notch_layout,
+    );
+    pub const EFFECTS: Section = section(
+        SectionId::Effects,
+        "Border effects",
+        "rainbow rgb glass reflection shine sweep breathe glow animation interval continuous \
+         loop duration preview aurora comet neon heartbeat fire pill only open panel",
+        SettingsApp::tab_notch_effects,
+    );
+    pub const SIZE: Section = section(
+        SectionId::Size,
+        "Size",
+        "width height padding spacing collapsed expanded pill panel dimensions",
+        SettingsApp::tab_notch_size,
+    );
+    pub const POSITION: Section = section(
+        SectionId::Position,
+        "Position",
+        "monitor display screen align left centre center right offset placement",
+        SettingsApp::tab_notch_position,
+    );
+    pub const NOTCH_BEHAVIOUR: Section = section(
+        SectionId::NotchBehaviour,
+        "Behaviour",
+        "keep above always on top default collapsed face rest",
+        SettingsApp::tab_notch_behaviour,
+    );
+    pub const TIMING: Section = section(
+        SectionId::Timing,
+        "Timing",
+        "collapse delay grace close leave brush past",
+        SettingsApp::tab_notch_timing,
+    );
+    pub const CONTROLS: Section = section(
+        SectionId::Controls,
+        "Controls",
+        "open close click hover delay accidental fullscreen full screen game esc escape \
+         outside leave automatic click through pass through reset scroll wheel pages mouse \
+         middle click back forward side button ctrl alt shift trigger keyboard shortcut \
+         hotkey global toggle pause right click context menu",
+        SettingsApp::tab_notch_controls,
+    );
+
+    pub const WIDGETS: &[Section] = &[
+        section(
+            SectionId::YourWidgets,
+            "Your widgets",
+            "widgets features slides order reorder drag arrange show hide on off add remove \
+             deck carousel faces media clock usage stats timer calendar shelf clipboard \
+             quick toggles",
+            SettingsApp::tab_notch_features,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Status),
+            "Status",
+            "focus heading one line task list on deck todo checklist",
+            SettingsApp::tab_slides_status,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Media),
+            "Now Playing",
+            "media music player song video youtube spotify wave equaliser equalizer bars \
+             album cover thumbnail timeline size",
+            SettingsApp::tab_slides_media,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Shelf),
+            "Shelf",
+            "shelf pin files folders apps shortcuts scripts bat screenshots downloads recent \
+             launcher drop copy",
+            SettingsApp::tab_slides_shelf,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Clipboard),
+            "Clipboard",
+            "clipboard history copy paste text snippets private",
+            SettingsApp::tab_slides_clipboard,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Wallpaper),
+            "Wallpaper",
+            "image picture photo caption crop",
+            SettingsApp::tab_slides_wallpaper,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Marquee),
+            "Moving text",
+            "marquee scrolling text message edit size override",
+            SettingsApp::tab_slides_marquee,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Stats),
+            "Stats",
+            "cpu ram memory gpu power battery system usage monitor",
+            SettingsApp::page_app_stats,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Timer),
+            "Focus Timer",
+            "pomodoro focus timer break rounds countdown",
+            SettingsApp::tab_slides_timer,
+        ),
+        section(
+            SectionId::Widget(SlideKind::Calendar),
+            "Calendar",
+            "calendar events meetings ical ics google outlook agenda",
+            SettingsApp::tab_slides_calendar,
+        ),
+    ];
+
+    pub const NOTIFICATIONS: &[Section] = &[
+        section(
+            SectionId::NotifyGeneral,
+            "General",
+            "enable dynamic notifications alerts toast windows",
+            SettingsApp::tab_notif_general,
+        ),
+        section(
+            SectionId::NotifyApps,
+            "Apps",
+            "allowed apps whitelist antigravity codex claude cursor terminal vs code slack \
+             discord program colours colors badge",
+            SettingsApp::tab_notif_apps,
+        ),
+        section(
+            SectionId::NotifyAlerts,
+            "Alerts",
+            "toast duration alert border animation glow drain battery charging low battery \
+             charger",
+            SettingsApp::tab_notif_alerts,
+        ),
+        section(
+            SectionId::NotifyIntegration,
+            "Integration",
+            "webhook server port http post test alert clear",
+            SettingsApp::tab_notif_integration,
+        ),
+    ];
+
+    pub const BANNER: &[Section] = &[
+        section(
+            SectionId::BannerEdges,
+            "Edges",
+            "edge marquee edges top right bottom left strip thickness clearance margins padding",
+            SettingsApp::tab_edge_general,
+        ),
+        section(
+            SectionId::BannerMessage,
+            "Message",
+            "text message presets spacing repeat gap",
+            SettingsApp::tab_edge_message,
+        ),
+        section(
+            SectionId::BannerStyle,
+            "Style",
+            "font family size bold italic text colour color background",
+            SettingsApp::tab_edge_style,
+        ),
+        section(
+            SectionId::BannerMotion,
+            "Motion",
+            "scroll speed reverse direction still always on top click through",
+            SettingsApp::tab_edge_motion,
+        ),
+    ];
+
+    pub const FLASH: &[Section] = &[
+        section(
+            SectionId::FlashSchedule,
+            "Schedule",
+            "flashscreen reminders schedule interval every duration preview monitor always on \
+             top click through",
+            SettingsApp::tab_flash_general,
+        ),
+        section(
+            SectionId::FlashContent,
+            "Content",
+            "text image quote what appears message",
+            SettingsApp::tab_flash_content,
+        ),
+        section(
+            SectionId::FlashStyle,
+            "Style",
+            "font type size bold italic colour color shine sweep background backdrop dim",
+            SettingsApp::tab_flash_style,
+        ),
+        section(
+            SectionId::FlashAnimation,
+            "Animation",
+            "animation enter exit fade zoom slide speed",
+            SettingsApp::tab_flash_animation,
+        ),
+    ];
+
+    pub const PREFERENCES: &[Section] = &[
+        section(
+            SectionId::Features,
+            "Features",
+            "enable disable on off notch banner edge marquee flash flashscreen show hide",
+            SettingsApp::tab_settings_features,
+        ),
+        section(
+            SectionId::Theme,
+            "Theme",
+            "accent colour color theme glass blur transparency strength frosted opacity \
+             background",
+            SettingsApp::tab_settings_appearance,
+        ),
+        section(
+            SectionId::General,
+            "General",
+            "pin always on top float floating window launch on startup sign in autostart boot",
+            SettingsApp::tab_settings_general,
+        ),
+        section(
+            SectionId::Storage,
+            "Storage",
+            "settings file path config json copy",
+            SettingsApp::tab_prefs_storage,
+        ),
+    ];
+}
+
+/// A page with no tabs or blurb, whose sections sit on cards.
+const fn page(
+    id: PageId,
+    feature: Feature,
+    title: &'static str,
+    sections: &'static [Section],
+) -> Page {
+    Page {
+        id,
+        feature,
+        title,
+        blurb: None,
+        tabs: &[],
+        own_cards: false,
+        sections,
+    }
+}
+
+const WIDGETS_PAGE: Page = page(
+    PageId::Widgets,
+    Feature::Notch,
+    "Widgets",
+    sections::WIDGETS,
+);
+const NOTIFICATIONS_PAGE: Page = page(
+    PageId::Notifications,
+    Feature::Notch,
+    "Notifications",
+    sections::NOTIFICATIONS,
+);
+const BANNER_PAGE: Page = Page {
+    blurb: Some(BANNER_BLURB),
+    ..page(PageId::Banner, Feature::Banner, "Banner", sections::BANNER)
+};
+const FLASH_PAGE: Page = Page {
+    blurb: Some(FLASH_BLURB),
+    ..page(PageId::Flash, Feature::Flash, "Flash", sections::FLASH)
+};
+
+/// Old View's rail, top to bottom. Order here is order on screen. The notch
+/// pages come first and sit under one collapsible row; Settings is pinned
+/// to the bottom.
 const PAGES: &[Page] = &[
     Page {
-        feature: Feature::Notch,
-        title: "Appearance",
-        blurb: None,
         tabs: &[("Look", 0), ("Size & position", 4), ("Behaviour", 6)],
-        sections: &[
-            Section {
-                title: "Style",
-                keywords: "theme surface dark light frosted transparent blurred acrylic glass \
-                           accent panel colour color font typeface 24-hour clock collapse delay",
-                draw: SettingsApp::tab_notch_style,
-                widget: None,
-            },
-            Section {
-                title: "Shape",
-                keywords: "shape roundness rounded corners radius shoulders curve fused bezel \
-                           outline border hairline sheen highlight shadow depth pill soft sharp \
-                           classic preset look tech cut chamfer ticks slanted slant trapezoid \
-                           squircle hud brackets bevel tab handle",
-                draw: SettingsApp::tab_notch_shape,
-                widget: None,
-            },
-            Section {
-                title: "Layout",
-                keywords: "split pill segments multiple items several faces left right side \
-                           satellite pods live activities agent claude codex timer calendar \
-                           media now playing beside notch",
-                draw: SettingsApp::tab_notch_layout,
-                widget: None,
-            },
-            Section {
-                title: "Border effects",
-                keywords: "rainbow rgb glass reflection shine sweep breathe glow animation \
-                           interval continuous loop duration preview aurora comet neon \
-                           heartbeat fire pill only open panel",
-                draw: SettingsApp::tab_notch_effects,
-                widget: None,
-            },
-            Section {
-                title: "Size",
-                keywords: "width height padding spacing collapsed expanded pill panel dimensions",
-                draw: SettingsApp::tab_notch_size,
-                widget: None,
-            },
-            Section {
-                title: "Position",
-                keywords: "monitor display screen align left centre center right offset \
-                           placement",
-                draw: SettingsApp::tab_notch_position,
-                widget: None,
-            },
-            Section {
-                title: "Behaviour",
-                keywords: "keep above always on top default collapsed face rest",
-                draw: SettingsApp::tab_notch_behaviour,
-                widget: None,
-            },
-            Section {
-                title: "Controls",
-                keywords: "open close click hover delay accidental fullscreen full screen game \
-                           esc escape outside leave automatic click through pass through reset \
-                           scroll wheel pages mouse middle click back forward side button ctrl \
-                           alt shift trigger keyboard shortcut hotkey global toggle pause right \
-                           click context menu",
-                draw: SettingsApp::tab_notch_controls,
-                widget: None,
-            },
-        ],
+        ..page(
+            PageId::Appearance,
+            Feature::Notch,
+            "Appearance",
+            &[
+                sections::NOTCH_STYLE,
+                sections::SHAPE,
+                sections::SPLIT_LAYOUT,
+                sections::EFFECTS,
+                sections::SIZE,
+                sections::POSITION,
+                sections::NOTCH_BEHAVIOUR,
+                sections::CONTROLS,
+            ],
+        )
     },
-    Page {
-        feature: Feature::Notch,
-        title: "Widgets",
-        blurb: None,
-        tabs: &[],
-        sections: &[
-            Section {
-                title: "Your widgets",
-                keywords: "widgets features slides order reorder drag arrange show hide on off \
-                           add remove deck carousel faces media clock usage stats timer \
-                           calendar shelf clipboard quick toggles",
-                draw: SettingsApp::tab_notch_features,
-                widget: None,
-            },
-            Section {
-                title: "Status",
-                keywords: "focus heading one line task list on deck todo checklist",
-                draw: SettingsApp::tab_slides_status,
-                widget: Some(SlideKind::Status),
-            },
-            Section {
-                title: "Now Playing",
-                keywords: "media music player song video youtube spotify wave equaliser \
-                           equalizer bars album cover thumbnail timeline size",
-                draw: SettingsApp::tab_slides_media,
-                widget: Some(SlideKind::Media),
-            },
-            Section {
-                title: "Shelf",
-                keywords: "shelf pin files folders apps shortcuts scripts bat screenshots \
-                           downloads recent launcher drop copy",
-                draw: SettingsApp::tab_slides_shelf,
-                widget: Some(SlideKind::Shelf),
-            },
-            Section {
-                title: "Clipboard",
-                keywords: "clipboard history copy paste text snippets private",
-                draw: SettingsApp::tab_slides_clipboard,
-                widget: Some(SlideKind::Clipboard),
-            },
-            Section {
-                title: "Wallpaper",
-                keywords: "image picture photo caption crop",
-                draw: SettingsApp::tab_slides_wallpaper,
-                widget: Some(SlideKind::Wallpaper),
-            },
-            Section {
-                title: "Moving text",
-                keywords: "marquee scrolling text message edit size override",
-                draw: SettingsApp::tab_slides_marquee,
-                widget: Some(SlideKind::Marquee),
-            },
-            Section {
-                title: "Stats",
-                keywords: "cpu ram memory gpu power battery system usage monitor",
-                draw: SettingsApp::page_app_stats,
-                widget: Some(SlideKind::Stats),
-            },
-            Section {
-                title: "Focus Timer",
-                keywords: "pomodoro focus timer break rounds countdown",
-                draw: SettingsApp::tab_slides_timer,
-                widget: Some(SlideKind::Timer),
-            },
-            Section {
-                title: "Calendar",
-                keywords: "calendar events meetings ical ics google outlook agenda",
-                draw: SettingsApp::tab_slides_calendar,
-                widget: Some(SlideKind::Calendar),
-            },
-        ],
-    },
-    Page {
-        feature: Feature::Notch,
-        title: "Notifications",
-        blurb: None,
-        tabs: &[],
-        sections: &[
-            Section {
-                title: "General",
-                keywords: "enable dynamic notifications alerts toast windows",
-                draw: SettingsApp::tab_notif_general,
-                widget: None,
-            },
-            Section {
-                title: "Apps",
-                keywords: "allowed apps whitelist antigravity codex claude cursor terminal \
-                           vs code slack discord program colours colors badge",
-                draw: SettingsApp::tab_notif_apps,
-                widget: None,
-            },
-            Section {
-                title: "Alerts",
-                keywords: "toast duration alert border animation glow drain battery charging \
-                           low battery charger",
-                draw: SettingsApp::tab_notif_alerts,
-                widget: None,
-            },
-            Section {
-                title: "Integration",
-                keywords: "webhook server port http post test alert clear",
-                draw: SettingsApp::tab_notif_integration,
-                widget: None,
-            },
-        ],
-    },
-    Page {
-        feature: Feature::Banner,
-        title: "Banner",
-        blurb: Some(BANNER_BLURB),
-        tabs: &[],
-        sections: &[
-            Section {
-                title: "Edges",
-                keywords: "edge marquee edges top right bottom left strip thickness clearance \
-                           margins padding",
-                draw: SettingsApp::tab_edge_general,
-                widget: None,
-            },
-            Section {
-                title: "Message",
-                keywords: "text message presets spacing repeat gap",
-                draw: SettingsApp::tab_edge_message,
-                widget: None,
-            },
-            Section {
-                title: "Style",
-                keywords: "font family size bold italic text colour color background",
-                draw: SettingsApp::tab_edge_style,
-                widget: None,
-            },
-            Section {
-                title: "Motion",
-                keywords: "scroll speed reverse direction still always on top click through",
-                draw: SettingsApp::tab_edge_motion,
-                widget: None,
-            },
-        ],
-    },
-    Page {
-        feature: Feature::Flash,
-        title: "Flash",
-        blurb: Some(FLASH_BLURB),
-        tabs: &[],
-        sections: &[
-            Section {
-                title: "Schedule",
-                keywords: "flashscreen reminders schedule interval every duration preview \
-                           monitor always on top click through",
-                draw: SettingsApp::tab_flash_general,
-                widget: None,
-            },
-            Section {
-                title: "Content",
-                keywords: "text image quote what appears message",
-                draw: SettingsApp::tab_flash_content,
-                widget: None,
-            },
-            Section {
-                title: "Style",
-                keywords: "font type size bold italic colour color shine sweep background \
-                           backdrop dim",
-                draw: SettingsApp::tab_flash_style,
-                widget: None,
-            },
-            Section {
-                title: "Animation",
-                keywords: "animation enter exit fade zoom slide speed",
-                draw: SettingsApp::tab_flash_animation,
-                widget: None,
-            },
-        ],
-    },
-    Page {
-        feature: Feature::Settings,
-        title: "Settings",
-        blurb: None,
-        tabs: &[],
-        sections: &[
-            Section {
-                title: "Features",
-                keywords: "enable disable on off notch banner edge marquee flash flashscreen \
-                           show hide",
-                draw: SettingsApp::tab_settings_features,
-                widget: None,
-            },
-            Section {
-                title: "Theme",
-                keywords: "accent colour color theme glass blur transparency strength frosted \
-                           opacity background",
-                draw: SettingsApp::tab_settings_appearance,
-                widget: None,
-            },
-            Section {
-                title: "General",
-                keywords: "pin always on top float floating window launch on startup sign in \
-                           autostart boot",
-                draw: SettingsApp::tab_settings_general,
-                widget: None,
-            },
-            Section {
-                title: "Storage",
-                keywords: "settings file path config json copy",
-                draw: SettingsApp::tab_prefs_storage,
-                widget: None,
-            },
-        ],
-    },
+    WIDGETS_PAGE,
+    NOTIFICATIONS_PAGE,
+    BANNER_PAGE,
+    FLASH_PAGE,
+    page(
+        PageId::Preferences,
+        Feature::Settings,
+        "Settings",
+        sections::PREFERENCES,
+    ),
 ];
 
-/// New View's notch pages are the first [`NEW_NOTCH_PAGES`] entries of
-/// [`NEW_PAGES`], grouped under “Notch” in the rail.
-const NEW_NOTCH_PAGES: usize = 5;
-/// New View's Preferences page, pinned to the bottom of the rail.
-const NEW_PREFS_PAGE: usize = 7;
-
-/// New View's rail. Every section body is shared with [`PAGES`], so both
-/// layouts edit the same fields with the same limits and side effects.
+/// New View's rail. The notch pages come first, grouped under “Notch”;
+/// Preferences is pinned to the bottom.
 const NEW_PAGES: &[Page] = &[
     Page {
-        feature: Feature::Notch,
-        title: "Appearance",
-        blurb: None,
         tabs: &[
             ("Shape", 0),
             ("Surface", 1),
             ("Typography", 2),
             ("Effects", 3),
         ],
-        sections: &[
-            PAGES[0].sections[1],
-            Section {
-                title: "Surface",
-                keywords: "theme surface finish material dark light frosted transparent \
-                           blurred acrylic glass accent panel colour color",
-                draw: SettingsApp::tab_notch_surface,
-                widget: None,
-            },
-            Section {
-                title: "Typography",
-                keywords: "font typeface text 24-hour clock",
-                draw: SettingsApp::tab_notch_type,
-                widget: None,
-            },
-            Section {
-                title: "Effects",
-                ..PAGES[0].sections[3]
-            },
-        ],
+        own_cards: true,
+        ..page(
+            PageId::Appearance,
+            Feature::Notch,
+            "Appearance",
+            &[
+                sections::SHAPE,
+                sections::SURFACE,
+                sections::TYPOGRAPHY,
+                Section {
+                    title: "Effects",
+                    ..sections::EFFECTS
+                },
+            ],
+        )
     },
-    Page {
-        feature: Feature::Notch,
-        title: "Layout",
-        blurb: None,
-        tabs: &[],
-        sections: &[
-            PAGES[0].sections[4],
-            PAGES[0].sections[5],
+    page(
+        PageId::Layout,
+        Feature::Notch,
+        "Layout",
+        &[
+            sections::SIZE,
+            sections::POSITION,
             Section {
                 title: "Split layout",
-                ..PAGES[0].sections[2]
+                ..sections::SPLIT_LAYOUT
             },
         ],
-    },
-    Page {
-        feature: Feature::Notch,
-        title: "Behaviour",
-        blurb: None,
-        tabs: &[],
-        sections: &[
-            PAGES[0].sections[6],
-            Section {
-                title: "Timing",
-                keywords: "collapse delay grace close leave brush past",
-                draw: SettingsApp::tab_notch_timing,
-                widget: None,
-            },
-            PAGES[0].sections[7],
+    ),
+    page(
+        PageId::Behaviour,
+        Feature::Notch,
+        "Behaviour",
+        &[
+            sections::NOTCH_BEHAVIOUR,
+            sections::TIMING,
+            sections::CONTROLS,
         ],
-    },
-    PAGES[1],
-    PAGES[2],
-    PAGES[3],
-    PAGES[4],
-    Page {
-        title: "Preferences",
-        ..PAGES[5]
-    },
+    ),
+    WIDGETS_PAGE,
+    NOTIFICATIONS_PAGE,
+    BANNER_PAGE,
+    FLASH_PAGE,
+    page(
+        PageId::Preferences,
+        Feature::Settings,
+        "Preferences",
+        sections::PREFERENCES,
+    ),
 ];
 
 /// Shared order for the header and Preferences.
@@ -822,20 +943,22 @@ fn pages_for(view: SettingsView) -> &'static [Page] {
     }
 }
 
-/// How many leading pages belong to the notch group in `view`.
+/// How many leading pages of `view` belong to the notch group in the rail.
 fn notch_pages(view: SettingsView) -> usize {
-    match view {
-        SettingsView::Old => NOTCH_PAGES,
-        SettingsView::New | SettingsView::Experimental => NEW_NOTCH_PAGES,
-    }
+    pages_for(view)
+        .iter()
+        .take_while(|p| p.feature == Feature::Notch)
+        .count()
 }
 
-/// The settings/preferences page of `view`.
+/// The index of page `id` in `view`'s rail.
+fn page_index(view: SettingsView, id: PageId) -> Option<usize> {
+    pages_for(view).iter().position(|p| p.id == id)
+}
+
+/// The Preferences page of `view`, pinned to the bottom of the rail.
 fn prefs_page(view: SettingsView) -> usize {
-    match view {
-        SettingsView::Old => SETTINGS_PAGE,
-        SettingsView::New | SettingsView::Experimental => NEW_PREFS_PAGE,
-    }
+    pages_for(view).len() - 1
 }
 
 /// egui memory key: open What's new on the next frame.
@@ -915,10 +1038,7 @@ mod widget_list {
 
 /// The settings section drawn inside a widget's row, if it has any.
 fn widget_settings(kind: SlideKind) -> Option<&'static Section> {
-    PAGES
-        .iter()
-        .flat_map(|p| p.sections.iter())
-        .find(|s| s.widget == Some(kind))
+    sections::WIDGETS.iter().find(|s| s.widget() == Some(kind))
 }
 
 /// Every section whose title, page or keywords contain all the words of
@@ -932,27 +1052,25 @@ fn search(query: &str, cfg: &AppConfig) -> Vec<(usize, usize)> {
 /// The current value a finder row shows for `section`, where one value
 /// sums it up. Only the user's own settings, never notification text,
 /// clipboard contents or paths.
-fn finder_value(page: &Page, section: &Section, cfg: &AppConfig) -> Option<String> {
-    let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
-    if let Some(kind) = section.widget {
-        return Some(on_off(cfg.notch.slides.contains(&kind)));
-    }
+fn finder_value(section: &Section, cfg: &AppConfig) -> Option<String> {
     let n = &cfg.notch;
-    Some(match (page.title, section.title) {
-        (_, "Shape") | (_, "Style") if page.title == "Appearance" || page.title == "Notch" => {
-            n.shape.preset.label().to_owned()
+    Some(match section.id {
+        SectionId::Widget(kind) => if n.slides.contains(&kind) {
+            "On"
+        } else {
+            "Off"
         }
-        (_, "Size") => format!("{} × {}", n.collapsed_width, n.collapsed_height),
-        (_, "Position") => match n.align {
+        .to_owned(),
+        SectionId::Shape => n.shape.preset.label().to_owned(),
+        SectionId::Size => format!("{} × {}", n.collapsed_width, n.collapsed_height),
+        SectionId::Position => match n.align {
             crate::config::NotchAlign::Left => "Left",
             crate::config::NotchAlign::Center => "Centre",
             crate::config::NotchAlign::Right => "Right",
         }
         .to_owned(),
-        (_, "Timing") => format!("{} ms", n.input.hover_delay_ms),
-        (_, "Theme") => cfg.settings_window.theme.label().to_owned(),
-        (_, "Banner") => on_off(cfg.overlay_enabled),
-        (_, "Flash") => on_off(cfg.flash.enabled),
+        SectionId::Timing => format!("{} ms", n.input.hover_delay_ms),
+        SectionId::Theme => cfg.settings_window.theme.label().to_owned(),
         _ => return None,
     })
 }
@@ -1850,23 +1968,10 @@ impl SettingsApp {
 
         if cfg.notch.enabled && view != SettingsView::Old {
             Self::rail_group_label(ui, "Notch");
-            for (index, icon) in [
-                Icon::Appearance,
-                Icon::Layout,
-                Icon::Behaviour,
-                Icon::Widgets,
-                Icon::Notifications,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let (rect, clicked) = Self::rail_row(
-                    ui,
-                    Some(icon),
-                    NEW_PAGES[index].title,
-                    None,
-                    index == active,
-                );
+            let pages = pages_for(view);
+            for (index, page) in pages.iter().enumerate().take(notch_pages(view)) {
+                let (rect, clicked) =
+                    Self::rail_row(ui, Some(page.id.icon()), page.title, None, index == active);
                 if index == active {
                     target = Some(rect)
                 }
@@ -1949,12 +2054,9 @@ impl SettingsApp {
             if index == prefs_page(view) || !page.feature.enabled(cfg) {
                 continue;
             }
-            let icon = match page.feature {
-                Feature::Flash => Icon::Bolt,
-                _ => Icon::Monitor,
-            };
             let selected = active == index;
-            let (rect, clicked) = Self::rail_row(ui, Some(icon), page.title, None, selected);
+            let (rect, clicked) =
+                Self::rail_row(ui, Some(page.id.icon()), page.title, None, selected);
             if selected {
                 target = Some(rect);
             }
@@ -2167,15 +2269,10 @@ impl SettingsApp {
     }
 
     /// Draws one section, with the heading readers of `HEADING` expect.
-    fn draw_section(ui: &mut egui::Ui, section: &Section, cx: &mut PageCtx<'_>) {
+    fn draw_section(ui: &mut egui::Ui, page: &Page, section: &Section, cx: &mut PageCtx<'_>) {
         HEADING.with(|h| h.set(section.title));
         NEW_VIEW.with(|v| v.set(cx.cfg.settings_window.view != SettingsView::Old));
-        if cx.cfg.settings_window.view != SettingsView::Old
-            && matches!(
-                section.title,
-                "Shape" | "Surface" | "Typography" | "Effects"
-            )
-        {
+        if page.own_cards {
             (section.draw)(ui, cx);
             HEADING.with(|h| h.set(""));
             return;
@@ -3200,10 +3297,12 @@ impl SettingsApp {
         beside: bool,
     ) -> notch_preview::StageAction {
         let ctx = ui.ctx().clone();
+        // Taken, not read: the Shape tab writes it each frame it is drawn,
+        // so a hover left behind by a tab or page change shows nothing.
         let hovered: Option<ShapePreset> = ctx
-            .data(|d| d.get_temp(egui::Id::new("shape_hover_preset")))
+            .data_mut(|d| d.remove_temp(egui::Id::new("shape_hover_preset")))
             .flatten()
-            .filter(|p| page.title == "Appearance" && *p != cfg.notch.shape.preset);
+            .filter(|p| page.id == PageId::Appearance && *p != cfg.notch.shape.preset);
         let copy;
         let shown = match hovered {
             Some(preset) => {
@@ -3220,7 +3319,7 @@ impl SettingsApp {
             .data(|d| d.get_temp(egui::Id::new("deck_preview_kind")))
             .flatten();
         let chosen = chosen.or_else(|| {
-            (page.title == "Appearance" && on.contains(&SlideKind::Media))
+            (page.id == PageId::Appearance && on.contains(&SlideKind::Media))
                 .then_some(SlideKind::Media)
         });
         let widget = control_pages::deck_preview(chosen, &order, on);
@@ -6673,7 +6772,7 @@ fn draw_finder(
                                     egui::FontId::proportional(theme::SIZE_HELP),
                                     theme::text_secondary(),
                                 );
-                                let value = finder_value(&pages[p], section, cfg);
+                                let value = finder_value(section, cfg);
                                 if let Some(value) = &value {
                                     ui.painter().text(
                                         row.right_center() - Vec2::new(10.0, 0.0),
@@ -6770,10 +6869,7 @@ impl SettingsApp {
                 }
             }
             None => {
-                self.active = pages_for(to)
-                    .iter()
-                    .position(|p| p.title == page.title)
-                    .unwrap_or(prefs_page(to));
+                self.active = page_index(to, page.id).unwrap_or(prefs_page(to));
             }
         }
         self.jump = None;
@@ -7377,12 +7473,12 @@ impl SettingsApp {
                 let part = page.part(tab);
                 // A widget's settings live inside its row: finding one by
                 // search opens that row and brings it into view.
-                if let Some(kind) = scroll_to.and_then(|s| page.sections.get(s)?.widget) {
+                if let Some(kind) = scroll_to.and_then(|s| page.sections.get(s)?.widget()) {
                     widget_list::open(ctx, kind, true);
                 }
                 let drawn = page.sections[part.clone()]
                     .iter()
-                    .filter(|s| s.widget.is_none())
+                    .filter(|s| s.widget().is_none())
                     .count();
                 Frame::none()
                     .inner_margin(Margin {
@@ -7431,7 +7527,7 @@ impl SettingsApp {
                                         let mut first = true;
                                         for index in part.clone() {
                                             let section = &page.sections[index];
-                                            if section.widget.is_some() {
+                                            if section.widget().is_some() {
                                                 continue;
                                             }
                                             if !first {
@@ -7449,7 +7545,7 @@ impl SettingsApp {
                                                     );
                                                     ui.scroll_to_rect(top, Some(Align::TOP));
                                                 }
-                                                Self::draw_section(ui, section, &mut cx);
+                                                Self::draw_section(ui, page, section, &mut cx);
                                                 continue;
                                             }
                                             let open_id =
@@ -7483,7 +7579,7 @@ impl SettingsApp {
                                             }
                                             Self::fold(ui, open_id, reveal, |ui| {
                                                 ui.add_space(3.0);
-                                                Self::draw_section(ui, section, &mut cx);
+                                                Self::draw_section(ui, page, section, &mut cx);
                                             });
                                         }
                                         #[cfg(test)]
@@ -7657,7 +7753,7 @@ impl SettingsApp {
         // while it is in the tray it does not run at all.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let page = &pages_for(self.config.read().settings_window.view)[self.active];
-        if self.on_screen && !minimized && page.title == "Widgets" {
+        if self.on_screen && !minimized && page.id == PageId::Widgets {
             crate::stats::request_sampling();
         }
         if self.on_screen && !minimized {
@@ -7787,14 +7883,19 @@ mod nav_tests {
 
     #[test]
     fn page_indices_match_the_table() {
-        assert!(PAGES[..NOTCH_PAGES]
-            .iter()
-            .all(|p| p.feature == Feature::Notch));
-        assert!(PAGES[NOTCH_PAGES..]
-            .iter()
-            .all(|p| p.feature != Feature::Notch));
-        assert_eq!(PAGES[SETTINGS_PAGE].feature, Feature::Settings);
-        assert_eq!(SETTINGS_PAGE, PAGES.len() - 1);
+        for view in [SettingsView::Old, SettingsView::New] {
+            let pages = pages_for(view);
+            let notch = notch_pages(view);
+            assert!(notch > 0);
+            assert!(pages[notch..].iter().all(|p| p.feature != Feature::Notch));
+            assert_eq!(pages[prefs_page(view)].id, PageId::Preferences);
+            assert_eq!(pages[prefs_page(view)].feature, Feature::Settings);
+            for (index, page) in pages.iter().enumerate() {
+                assert_eq!(page_index(view, page.id), Some(index), "one page per id");
+            }
+        }
+        assert_eq!(notch_pages(SettingsView::Old), 3);
+        assert_eq!(notch_pages(SettingsView::New), 5);
     }
 
     #[test]
@@ -7815,10 +7916,10 @@ mod nav_tests {
 
     #[test]
     fn every_widget_has_one_settings_section_on_the_widgets_page() {
-        let widgets = PAGES.iter().position(|p| p.title == "Widgets").unwrap();
+        let widgets = page_index(SettingsView::Old, PageId::Widgets).unwrap();
         for (p, page) in PAGES.iter().enumerate() {
             for section in page.sections {
-                if let Some(kind) = section.widget {
+                if let Some(kind) = section.widget() {
                     assert_eq!(p, widgets, "{} is not on the Widgets page", section.title);
                     assert_eq!(widget_settings(kind).unwrap().title, section.title);
                 }
@@ -7844,7 +7945,7 @@ mod nav_tests {
     fn tabs_point_at_drawn_sections() {
         for page in PAGES {
             for (_, first) in page.tabs {
-                assert!(page.sections[*first].widget.is_none());
+                assert!(page.sections[*first].widget().is_none());
             }
         }
     }

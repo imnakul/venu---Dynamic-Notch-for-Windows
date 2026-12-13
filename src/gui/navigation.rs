@@ -5,34 +5,30 @@
 //! release card or a switch between Old View and New View can always find
 //! the same setting again.
 
-use super::{pages_for, Feature, Page};
-use crate::config::{AppConfig, SettingsView};
+use super::{pages_for, Feature, SectionId};
+use crate::config::{AppConfig, SettingsView, SlideKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ControlId(pub &'static str);
 
-/// A place in one layout: the page and section a control is drawn in.
+/// A place in one layout: the section a control is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
-    pub page: &'static str,
-    pub section: &'static str,
+    pub section: SectionId,
     pub control: ControlId,
 }
 
 /// One logical setting and the section that owns it in each layout.
 pub struct Binding {
     pub id: ControlId,
-    /// (page, section) in Old View.
-    pub old: (&'static str, &'static str),
-    /// (page, section) in New View.
-    pub new: (&'static str, &'static str),
+    /// The owning section in Old View.
+    pub old: SectionId,
+    /// The owning section in New View.
+    pub new: SectionId,
 }
 
-const fn b(
-    id: &'static str,
-    old: (&'static str, &'static str),
-    new: (&'static str, &'static str),
-) -> Binding {
+/// A setting whose section moved between layouts.
+const fn b(id: &'static str, old: SectionId, new: SectionId) -> Binding {
     Binding {
         id: ControlId(id),
         old,
@@ -40,272 +36,111 @@ const fn b(
     }
 }
 
-const AP: &str = "Appearance";
-const LA: &str = "Layout";
-const BE: &str = "Behaviour";
-const WI: &str = "Widgets";
-const NO: &str = "Notifications";
-const BA: &str = "Banner";
-const FL: &str = "Flash";
-const OLD_PREFS: &str = "Settings";
-const NEW_PREFS: &str = "Preferences";
+/// A setting in a section both layouts share.
+const fn both(id: &'static str, section: SectionId) -> Binding {
+    b(id, section, section)
+}
+
+use SectionId as S;
+
+const WIDGETS: SectionId = S::YourWidgets;
 
 /// Every logical setting, with its owner in both layouts. Both layouts edit
 /// the same field through the same section body.
 pub const BINDINGS: &[Binding] = &[
     // Notch look
-    b("notch.surface.finish", (AP, "Style"), (AP, "Surface")),
-    b("notch.surface.accent", (AP, "Style"), (AP, "Surface")),
-    b("notch.surface.panel", (AP, "Style"), (AP, "Surface")),
-    b("notch.type.font", (AP, "Style"), (AP, "Typography")),
-    b("notch.type.clock_24h", (AP, "Style"), (AP, "Typography")),
-    b(
-        "notch.behaviour.collapse_delay",
-        (AP, "Style"),
-        (BE, "Timing"),
-    ),
-    b("notch.shape.preset", (AP, "Shape"), (AP, "Shape")),
-    b("notch.shape.corners", (AP, "Shape"), (AP, "Shape")),
-    b("notch.shape.outline", (AP, "Shape"), (AP, "Shape")),
-    b("notch.layout.split", (AP, "Layout"), (LA, "Split layout")),
-    b("notch.layout.pods", (AP, "Layout"), (LA, "Split layout")),
-    b(
-        "notch.effects.border",
-        (AP, "Border effects"),
-        (AP, "Effects"),
-    ),
+    b("notch.surface.finish", S::NotchStyle, S::Surface),
+    b("notch.surface.accent", S::NotchStyle, S::Surface),
+    b("notch.surface.panel", S::NotchStyle, S::Surface),
+    b("notch.type.font", S::NotchStyle, S::Typography),
+    b("notch.type.clock_24h", S::NotchStyle, S::Typography),
+    b("notch.behaviour.collapse_delay", S::NotchStyle, S::Timing),
+    both("notch.shape.preset", S::Shape),
+    both("notch.shape.corners", S::Shape),
+    both("notch.shape.outline", S::Shape),
+    both("notch.layout.split", S::SplitLayout),
+    both("notch.layout.pods", S::SplitLayout),
+    both("notch.effects.border", S::Effects),
     // Notch size and place
-    b("notch.size.collapsed_width", (AP, "Size"), (LA, "Size")),
-    b("notch.size.collapsed_height", (AP, "Size"), (LA, "Size")),
-    b("notch.size.padding_vertical", (AP, "Size"), (LA, "Size")),
-    b("notch.size.padding_horizontal", (AP, "Size"), (LA, "Size")),
-    b("notch.size.expanded_width", (AP, "Size"), (LA, "Size")),
-    b("notch.size.expanded_height", (AP, "Size"), (LA, "Size")),
-    b("notch.position.monitor", (AP, "Position"), (LA, "Position")),
-    b("notch.position.align", (AP, "Position"), (LA, "Position")),
-    b(
-        "notch.position.offset_x",
-        (AP, "Position"),
-        (LA, "Position"),
-    ),
-    b(
-        "notch.position.offset_y",
-        (AP, "Position"),
-        (LA, "Position"),
-    ),
+    both("notch.size.collapsed_width", S::Size),
+    both("notch.size.collapsed_height", S::Size),
+    both("notch.size.padding_vertical", S::Size),
+    both("notch.size.padding_horizontal", S::Size),
+    both("notch.size.expanded_width", S::Size),
+    both("notch.size.expanded_height", S::Size),
+    both("notch.position.monitor", S::Position),
+    both("notch.position.align", S::Position),
+    both("notch.position.offset_x", S::Position),
+    both("notch.position.offset_y", S::Position),
     // Notch behaviour
-    b(
-        "notch.behaviour.keep_above",
-        (AP, "Behaviour"),
-        (BE, "Behaviour"),
-    ),
-    b(
-        "notch.behaviour.resting_face",
-        (AP, "Behaviour"),
-        (BE, "Behaviour"),
-    ),
-    b("notch.controls.opening", (AP, "Controls"), (BE, "Controls")),
-    b("notch.controls.closing", (AP, "Controls"), (BE, "Controls")),
-    b(
-        "notch.controls.click_through",
-        (AP, "Controls"),
-        (BE, "Controls"),
-    ),
-    b(
-        "notch.controls.menu_pages",
-        (AP, "Controls"),
-        (BE, "Controls"),
-    ),
-    b(
-        "notch.controls.shortcuts",
-        (AP, "Controls"),
-        (BE, "Controls"),
-    ),
+    both("notch.behaviour.keep_above", S::NotchBehaviour),
+    both("notch.behaviour.resting_face", S::NotchBehaviour),
+    both("notch.controls.opening", S::Controls),
+    both("notch.controls.closing", S::Controls),
+    both("notch.controls.click_through", S::Controls),
+    both("notch.controls.menu_pages", S::Controls),
+    both("notch.controls.shortcuts", S::Controls),
     // Widgets
-    b("widgets.order", (WI, "Your widgets"), (WI, "Your widgets")),
-    b(
-        "widgets.status.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.clock.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.marquee.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.wallpaper.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.media.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.notifications.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.usage.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.stats.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.timer.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.calendar.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.controls.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.shelf.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b(
-        "widgets.clipboard.enabled",
-        (WI, "Your widgets"),
-        (WI, "Your widgets"),
-    ),
-    b("widgets.status.options", (WI, "Status"), (WI, "Status")),
-    b(
-        "widgets.media.options",
-        (WI, "Now Playing"),
-        (WI, "Now Playing"),
-    ),
-    b("widgets.shelf.options", (WI, "Shelf"), (WI, "Shelf")),
-    b(
-        "widgets.clipboard.options",
-        (WI, "Clipboard"),
-        (WI, "Clipboard"),
-    ),
-    b(
-        "widgets.wallpaper.options",
-        (WI, "Wallpaper"),
-        (WI, "Wallpaper"),
-    ),
-    b(
-        "widgets.marquee.options",
-        (WI, "Moving text"),
-        (WI, "Moving text"),
-    ),
-    b("widgets.stats.options", (WI, "Stats"), (WI, "Stats")),
-    b(
-        "widgets.timer.options",
-        (WI, "Focus Timer"),
-        (WI, "Focus Timer"),
-    ),
-    b(
-        "widgets.calendar.options",
-        (WI, "Calendar"),
-        (WI, "Calendar"),
-    ),
+    both("widgets.order", WIDGETS),
+    both("widgets.status.enabled", WIDGETS),
+    both("widgets.clock.enabled", WIDGETS),
+    both("widgets.marquee.enabled", WIDGETS),
+    both("widgets.wallpaper.enabled", WIDGETS),
+    both("widgets.media.enabled", WIDGETS),
+    both("widgets.notifications.enabled", WIDGETS),
+    both("widgets.usage.enabled", WIDGETS),
+    both("widgets.stats.enabled", WIDGETS),
+    both("widgets.timer.enabled", WIDGETS),
+    both("widgets.calendar.enabled", WIDGETS),
+    both("widgets.controls.enabled", WIDGETS),
+    both("widgets.shelf.enabled", WIDGETS),
+    both("widgets.clipboard.enabled", WIDGETS),
+    both("widgets.status.options", S::Widget(SlideKind::Status)),
+    both("widgets.media.options", S::Widget(SlideKind::Media)),
+    both("widgets.shelf.options", S::Widget(SlideKind::Shelf)),
+    both("widgets.clipboard.options", S::Widget(SlideKind::Clipboard)),
+    both("widgets.wallpaper.options", S::Widget(SlideKind::Wallpaper)),
+    both("widgets.marquee.options", S::Widget(SlideKind::Marquee)),
+    both("widgets.stats.options", S::Widget(SlideKind::Stats)),
+    both("widgets.timer.options", S::Widget(SlideKind::Timer)),
+    both("widgets.calendar.options", S::Widget(SlideKind::Calendar)),
     // Notifications
-    b("notifications.general", (NO, "General"), (NO, "General")),
-    b("notifications.windows", (NO, "General"), (NO, "General")),
-    b("notifications.apps", (NO, "Apps"), (NO, "Apps")),
-    b("notifications.alerts", (NO, "Alerts"), (NO, "Alerts")),
-    b(
-        "notifications.integration",
-        (NO, "Integration"),
-        (NO, "Integration"),
-    ),
+    both("notifications.general", S::NotifyGeneral),
+    both("notifications.windows", S::NotifyGeneral),
+    both("notifications.apps", S::NotifyApps),
+    both("notifications.alerts", S::NotifyAlerts),
+    both("notifications.integration", S::NotifyIntegration),
     // Banner
-    b("banner.edges", (BA, "Edges"), (BA, "Edges")),
-    b("banner.message", (BA, "Message"), (BA, "Message")),
-    b("banner.style", (BA, "Style"), (BA, "Style")),
-    b("banner.motion", (BA, "Motion"), (BA, "Motion")),
+    both("banner.edges", S::BannerEdges),
+    both("banner.message", S::BannerMessage),
+    both("banner.style", S::BannerStyle),
+    both("banner.motion", S::BannerMotion),
     // Flash
-    b("flash.schedule", (FL, "Schedule"), (FL, "Schedule")),
-    b("flash.content", (FL, "Content"), (FL, "Content")),
-    b("flash.style", (FL, "Style"), (FL, "Style")),
-    b("flash.animation", (FL, "Animation"), (FL, "Animation")),
+    both("flash.schedule", S::FlashSchedule),
+    both("flash.content", S::FlashContent),
+    both("flash.style", S::FlashStyle),
+    both("flash.animation", S::FlashAnimation),
     // Preferences
-    b(
-        "settings.features.notch",
-        (OLD_PREFS, "Features"),
-        (NEW_PREFS, "Features"),
-    ),
-    b(
-        "settings.features.banner",
-        (OLD_PREFS, "Features"),
-        (NEW_PREFS, "Features"),
-    ),
-    b(
-        "settings.features.flash",
-        (OLD_PREFS, "Features"),
-        (NEW_PREFS, "Features"),
-    ),
-    b("settings.theme", (OLD_PREFS, "Theme"), (NEW_PREFS, "Theme")),
-    b(
-        "settings.accent",
-        (OLD_PREFS, "Theme"),
-        (NEW_PREFS, "Theme"),
-    ),
-    b("settings.glass", (OLD_PREFS, "Theme"), (NEW_PREFS, "Theme")),
-    b(
-        "settings.view",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.pinned",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.startup",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.sounds",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.reduce_motion",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.whats_new",
-        (OLD_PREFS, "General"),
-        (NEW_PREFS, "General"),
-    ),
-    b(
-        "settings.storage",
-        (OLD_PREFS, "Storage"),
-        (NEW_PREFS, "Storage"),
-    ),
+    both("settings.features.notch", S::Features),
+    both("settings.features.banner", S::Features),
+    both("settings.features.flash", S::Features),
+    both("settings.theme", S::Theme),
+    both("settings.accent", S::Theme),
+    both("settings.glass", S::Theme),
+    both("settings.view", S::General),
+    both("settings.pinned", S::General),
+    both("settings.startup", S::General),
+    both("settings.sounds", S::General),
+    both("settings.reduce_motion", S::General),
+    both("settings.whats_new", S::General),
+    both("settings.storage", S::Storage),
 ];
 
 pub fn binding(id: ControlId) -> Option<&'static Binding> {
     BINDINGS.iter().find(|b| b.id == id)
 }
 
-fn owner(view: SettingsView, b: &Binding) -> (&'static str, &'static str) {
+fn owner(view: SettingsView, b: &Binding) -> SectionId {
     match view {
         SettingsView::Old => b.old,
         SettingsView::New | SettingsView::Experimental => b.new,
@@ -314,17 +149,10 @@ fn owner(view: SettingsView, b: &Binding) -> (&'static str, &'static str) {
 
 /// The page and section indices of a destination in `view`'s table.
 pub fn locate(view: SettingsView, dest: &Destination) -> Option<(usize, usize)> {
-    let pages = pages_for(view);
-    let p = pages.iter().position(|p| p.title == dest.page)?;
-    let s = pages[p]
-        .sections
-        .iter()
-        .position(|s| s.title == dest.section)?;
-    Some((p, s))
-}
-
-fn page<'a>(pages: &'a [Page], title: &str) -> Option<&'a Page> {
-    pages.iter().find(|p| p.title == title)
+    pages_for(view).iter().enumerate().find_map(|(p, page)| {
+        let s = page.sections.iter().position(|s| s.id == dest.section)?;
+        Some((p, s))
+    })
 }
 
 /// The switch that turns a feature on, for a destination whose feature is
@@ -342,22 +170,19 @@ fn feature_switch(feature: Feature) -> ControlId {
 /// resolves to that feature's switch in Preferences (never enabling it).
 /// `None` for an unknown control.
 pub fn resolve(view: SettingsView, target: ControlId, cfg: &AppConfig) -> Option<Destination> {
-    let b = binding(target)?;
-    let (page_title, section) = owner(view, b);
-    let pages = pages_for(view);
-    let page = page(pages, page_title)?;
-    if page.feature.enabled(cfg) {
-        return Some(Destination {
-            page: page.title,
-            section,
-            control: target,
-        });
+    let section = owner(view, binding(target)?);
+    let here = Destination {
+        section,
+        control: target,
+    };
+    let (p, _) = locate(view, &here)?;
+    let feature = pages_for(view)[p].feature;
+    if feature.enabled(cfg) {
+        return Some(here);
     }
-    let switch = feature_switch(page.feature);
-    let (prefs, features) = owner(view, binding(switch)?);
+    let switch = feature_switch(feature);
     Some(Destination {
-        page: prefs,
-        section: features,
+        section: owner(view, binding(switch)?),
         control: switch,
     })
 }
@@ -365,13 +190,8 @@ pub fn resolve(view: SettingsView, target: ControlId, cfg: &AppConfig) -> Option
 /// The first control drawn in section `section` of page `page` in `view`,
 /// used to carry the current place across a layout switch.
 pub fn control_at(view: SettingsView, page: usize, section: usize) -> Option<ControlId> {
-    let pages = pages_for(view);
-    let p = pages.get(page)?;
-    let s = p.sections.get(section)?;
-    BINDINGS
-        .iter()
-        .find(|b| owner(view, b) == (p.title, s.title))
-        .map(|b| b.id)
+    let id = pages_for(view).get(page)?.sections.get(section)?.id;
+    BINDINGS.iter().find(|b| owner(view, b) == id).map(|b| b.id)
 }
 
 #[cfg(test)]
@@ -434,11 +254,15 @@ mod tests {
             .flat_map(|p| p.sections.iter().map(move |s| (p.title, s.title)))
             .collect();
         assert_eq!(live, SNAPSHOT_SECTIONS, "Old View keeps the native groups");
-        for pair in SNAPSHOT_SECTIONS {
-            assert!(
-                BINDINGS.iter().any(|b| b.old == *pair),
-                "no logical setting maps {pair:?}"
-            );
+        for p in old {
+            for s in p.sections {
+                assert!(
+                    BINDINGS.iter().any(|b| b.old == s.id),
+                    "no logical setting maps {}/{}",
+                    p.title,
+                    s.title
+                );
+            }
         }
     }
 
@@ -466,7 +290,7 @@ mod tests {
         for p in pages_for(SettingsView::New) {
             for s in p.sections {
                 assert!(
-                    BINDINGS.iter().any(|b| b.new == (p.title, s.title)),
+                    BINDINGS.iter().any(|b| b.new == s.id),
                     "New View section {}/{} owns nothing",
                     p.title,
                     s.title
@@ -487,7 +311,7 @@ mod tests {
         ] {
             let dest = resolve(view, ControlId("banner.message"), &cfg).unwrap();
             assert_eq!(dest.control, ControlId("settings.features.banner"));
-            assert_eq!(dest.section, "Features");
+            assert_eq!(dest.section, SectionId::Features);
             let dest = resolve(view, ControlId("notch.size.padding_vertical"), &cfg).unwrap();
             assert_eq!(dest.control, ControlId("settings.features.notch"));
             assert!(locate(view, &dest).is_some());

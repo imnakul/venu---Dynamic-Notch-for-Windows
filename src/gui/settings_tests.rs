@@ -236,7 +236,11 @@ fn release_read_state_card_targets_land_in_both_views() {
         .find(|c| c.target.0 == "notch.size.padding_vertical")
         .unwrap();
     let dest = navigation::resolve(SettingsView::New, spacing.target, &cfg).unwrap();
-    assert_eq!((dest.page, dest.section), ("Layout", "Size"));
+    let (p, _) = navigation::locate(SettingsView::New, &dest).unwrap();
+    assert_eq!(
+        (NEW_PAGES[p].id, dest.section),
+        (PageId::Layout, SectionId::Size)
+    );
 
     // Activating it marks only that card read.
     let mut read = Vec::new();
@@ -253,8 +257,9 @@ fn release_read_state_disabled_feature_card_opens_its_switch_without_enabling() 
     cfg.notch.enabled = false;
     let card = &announcements::RELEASES[0];
     let dest = navigation::resolve(SettingsView::New, card.target, &cfg).unwrap();
-    assert_eq!(dest.page, "Preferences");
-    assert_eq!(dest.section, "Features");
+    let (p, _) = navigation::locate(SettingsView::New, &dest).unwrap();
+    assert_eq!(NEW_PAGES[p].id, PageId::Preferences);
+    assert_eq!(dest.section, SectionId::Features);
     assert!(!cfg.notch.enabled);
 }
 
@@ -1483,7 +1488,7 @@ fn finder_and_history_rows_show_values_but_never_private_text() {
     ] {
         for page in pages_for(view) {
             for section in page.sections {
-                if let Some(v) = finder_value(page, section, &cfg) {
+                if let Some(v) = finder_value(section, &cfg) {
                     values += 1;
                     assert!(
                         !v.contains("PRIVATE"),
@@ -1652,7 +1657,7 @@ fn editor_fits_the_narrowest_content_column() {
                         },
                         |c| app.render_settings(c, |_| panic!("passive render attempted to save")),
                     );
-                    if view != SettingsView::Old && index != NEW_PREFS_PAGE {
+                    if view != SettingsView::Old && index != prefs_page(view) {
                         let (frame, body) = ctx
                             .data(|d| d.get_temp::<(Rect, Rect)>(key))
                             .expect("preview rendered");
@@ -1700,7 +1705,7 @@ fn editor_fits_the_narrowest_content_column() {
                         .data(|d| d.get_temp::<Rect>(egui::Id::new("title_bar_rect")))
                         .unwrap();
                     assert_eq!(selector.center(), bar.center());
-                    if view == SettingsView::New && index != NEW_PREFS_PAGE {
+                    if view == SettingsView::New && index != prefs_page(view) {
                         let (preview, _) = ctx.data(|d| d.get_temp::<(Rect, Rect)>(key)).unwrap();
                         assert!((selector.center().x - preview.center().x).abs() < 0.1);
                     }
