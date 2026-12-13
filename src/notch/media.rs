@@ -384,6 +384,22 @@ fn now_universal_ticks() -> i64 {
     (unix.as_nanos() / 100) as i64 + 116_444_736_000_000_000
 }
 
+fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
+    let stream = reference.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > MAX_ART_BYTES {
+        return None;
+    }
+
+    let input: IInputStream = stream.cast().ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    reader.LoadAsync(size as u32).ok()?.get().ok()?;
+
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,20 +431,4 @@ mod tests {
         now.position_secs = 99.0;
         assert_eq!(now.position_now(), 100.0);
     }
-}
-
-fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
-    let stream = reference.OpenReadAsync().ok()?.get().ok()?;
-    let size = stream.Size().ok()?;
-    if size == 0 || size > MAX_ART_BYTES {
-        return None;
-    }
-
-    let input: IInputStream = stream.cast().ok()?;
-    let reader = DataReader::CreateDataReader(&input).ok()?;
-    reader.LoadAsync(size as u32).ok()?.get().ok()?;
-
-    let mut buf = vec![0u8; size as usize];
-    reader.ReadBytes(&mut buf).ok()?;
-    Some(buf)
 }

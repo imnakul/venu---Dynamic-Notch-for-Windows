@@ -345,7 +345,7 @@ impl Painter {
                         );
                     }
                     if let Some(on) = toggle {
-                        self.switch(t, cfg, &colors, right - 10.0, cy, *on, a);
+                        self.switch(t, cfg, &colors, (right - 10.0, cy), *on, a);
                     }
                 }
                 MenuRow::Pair(first, second) => {
@@ -398,14 +398,13 @@ impl Painter {
         }
     }
 
-    /// A small on/off switch ending at `right`, centred on `cy`.
+    /// A small on/off switch whose right edge and vertical centre are `(right, cy)`.
     fn switch(
         &self,
         t: &ID2D1DCRenderTarget,
         cfg: &AppConfig,
         colors: &MenuColors,
-        right: f32,
-        cy: f32,
+        (right, cy): (f32, f32),
         on: bool,
         a: f32,
     ) {

@@ -234,8 +234,7 @@ impl GpuQuery {
 
             // PDH writes the item array plus its strings into one caller-owned
             // byte buffer. usize gives it enough alignment for the item array.
-            let words =
-                (bytes as usize + std::mem::size_of::<usize>() - 1) / std::mem::size_of::<usize>();
+            let words = (bytes as usize).div_ceil(std::mem::size_of::<usize>());
             self.buffer.clear();
             self.buffer.resize(words, 0);
             let items = self.buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_A;

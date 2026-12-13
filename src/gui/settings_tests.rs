@@ -1048,7 +1048,7 @@ fn shape_sliders_edit_only_the_selected_state_and_details_are_visible() {
     cfg.notch.shape.corner_radius_open = 2.;
     for expanded in [false, true] {
         set_expanded(&ctx, expanded);
-        let before = cfg.notch.shape.clone();
+        let before = cfg.notch.shape;
         let mut changed = false;
         let mut render = |events| {
             ctx.run(

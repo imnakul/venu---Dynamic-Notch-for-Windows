@@ -71,7 +71,7 @@ pub unsafe fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
         None,
         windows::core::PCWSTR(title.as_ptr()),
     ) {
-        if !hwnd.is_invalid() && hwnd.0 != std::ptr::null_mut() {
+        if !hwnd.is_invalid() && !hwnd.0.is_null() {
             let mut pid = 0u32;
             windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid == std::process::id() {
@@ -1217,7 +1217,7 @@ fn flash_interval_text(v: f64) -> String {
     if s < 60 {
         format!("{s} s")
     } else if s < 3600 {
-        if s % 60 == 0 {
+        if s.is_multiple_of(60) {
             format!("{} min", s / 60)
         } else {
             format!("{:.1} min", s as f64 / 60.0)

@@ -416,10 +416,8 @@ impl Painter {
     fn line(
         &self,
         t: &ID2D1DCRenderTarget,
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
+        (x1, y1): (f32, f32),
+        (x2, y2): (f32, f32),
         width: f32,
         color: Rgba,
     ) {
@@ -454,13 +452,13 @@ impl Painter {
         for i in 0..3 {
             let i = i as f32;
             let x = right_x(shape.radius_bottom, i);
-            self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+            self.line(t, (x, bottom - 3.0), (x + 4.0, bottom - 7.0), 1.2, colour);
             if shape.fused() {
                 let x = left_x(shape.radius_bottom, i);
-                self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+                self.line(t, (x, bottom - 3.0), (x + 4.0, bottom - 7.0), 1.2, colour);
             } else {
                 let x = left_x(shape.radius_top, i);
-                self.line(t, x, top + 7.0, x + 4.0, top + 3.0, 1.2, colour);
+                self.line(t, (x, top + 7.0), (x + 4.0, top + 3.0), 1.2, colour);
             }
         }
     }
@@ -624,6 +622,8 @@ impl Painter {
     /// needs it to know which part of the screen to capture. `may_capture` is
     /// false until the window is confirmed hidden from screen capture, without
     /// which sampling the desktop would sample the notch itself.
+    // Each input comes from a different owner; bundling them would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         surface: &mut D2DSurface,
@@ -938,28 +938,22 @@ impl Painter {
 
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             7.0,
                             theme::fade(seg_color, glow_alpha * 0.25),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             3.6,
                             theme::fade(seg_color, glow_alpha * 0.6),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             1.8,
                             theme::fade(seg_color, glow_alpha * 0.98),
                         );
@@ -982,19 +976,15 @@ impl Painter {
 
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             stroke_w * 2.2,
                             theme::fade(seg_color, glow_alpha * 0.28),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             stroke_w,
                             theme::fade(seg_color, glow_alpha * 0.95),
                         );
@@ -2370,7 +2360,7 @@ impl Painter {
         let mut from = at(0.0);
         for i in 1..=steps {
             let to = at(sweep * i as f32 / steps as f32);
-            self.line(t, from.0, from.1, to.0, to.1, 1.8, theme::fade(tone, alpha));
+            self.line(t, from, to, 1.8, theme::fade(tone, alpha));
             from = to;
         }
     }

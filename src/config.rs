@@ -1922,6 +1922,8 @@ impl FlashContent {
 }
 
 /// How the text sits against the image when the flash carries both.
+// The variant names are the saved format, so they keep their shared prefix.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FlashLayout {
     #[default]
@@ -2565,9 +2567,11 @@ mod tests {
 
     #[test]
     fn stats_controls_preserve_other_slides_and_the_current_face() {
-        let mut notch = NotchConfig::default();
-        notch.slides = vec![SlideKind::Clock, SlideKind::Media, SlideKind::Usage];
-        notch.active_slide = 1;
+        let mut notch = NotchConfig {
+            slides: vec![SlideKind::Clock, SlideKind::Media, SlideKind::Usage],
+            active_slide: 1,
+            ..Default::default()
+        };
         notch.set_stats_enabled(true);
         assert_eq!(
             notch.slides,
@@ -2596,9 +2600,11 @@ mod tests {
     fn configs_from_before_the_controls_load_with_safe_defaults() {
         // A notch block as v0.5.2 wrote it: no input, media, shelf,
         // clipboard or deck revision, and the old scroll switch off.
-        let mut notch = NotchConfig::default();
-        notch.slides = vec![SlideKind::Clock, SlideKind::Media];
-        notch.scroll_to_switch = false;
+        let notch = NotchConfig {
+            slides: vec![SlideKind::Clock, SlideKind::Media],
+            scroll_to_switch: false,
+            ..Default::default()
+        };
         let mut value = serde_json::to_value(&notch).unwrap();
         let object = value.as_object_mut().unwrap();
         for key in ["input", "media", "shelf", "clipboard", "deck_revision"] {
@@ -2644,10 +2650,12 @@ mod tests {
 
     #[test]
     fn the_notch_always_keeps_a_way_to_close() {
-        let mut input = InputConfig::default();
-        input.close_on_esc = false;
-        input.close_on_outside_click = false;
-        input.close_on_leave = false;
+        let mut input = InputConfig {
+            close_on_esc: false,
+            close_on_outside_click: false,
+            close_on_leave: false,
+            ..Default::default()
+        };
         input.clean();
         assert!(input.close_on_outside_click);
     }
