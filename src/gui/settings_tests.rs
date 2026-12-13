@@ -798,6 +798,54 @@ fn finder_and_history_dependent_fields_undo_together_and_exclusions_stay() {
 }
 
 #[test]
+fn finder_and_history_undoing_the_pin_moves_the_window_too() {
+    let ctx = egui::Context::default();
+    let mut start = AppConfig::default();
+    start.settings_window.pinned = true;
+    let cfg = Arc::new(RwLock::new(start.clone()));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
+    // The switch was turned off on an earlier frame.
+    let before = serde_json::to_value(&start).unwrap();
+    cfg.write().settings_window.pinned = false;
+    app.history
+        .record(&before, &serde_json::to_value(&*cfg.read()).unwrap(), None);
+    let mut frame = |events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::from(WINDOW_SIZE),
+                )),
+                events,
+                ..Default::default()
+            },
+            |c| app.render_settings(c, |_| Ok(())),
+        )
+    };
+    let levels = |out: &egui::FullOutput| -> Vec<egui::WindowLevel> {
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::ViewportCommand::WindowLevel(level) => Some(*level),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(levels(&frame(vec![])), [egui::WindowLevel::Normal]);
+    let undo = frame(vec![egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    assert!(cfg.read().settings_window.pinned);
+    assert_eq!(levels(&undo), [egui::WindowLevel::AlwaysOnTop]);
+    assert!(levels(&frame(vec![])).is_empty(), "applied once");
+}
+
+#[test]
 fn finder_and_history_keeps_at_most_fifty() {
     let mut cfg = AppConfig::default();
     let mut history = history::History::default();

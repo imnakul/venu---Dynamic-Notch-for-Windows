@@ -1194,6 +1194,9 @@ pub struct SettingsApp {
     /// Bumped on each press and focus change; edits in one gesture join.
     gesture: u64,
     last_focus: Option<egui::Id>,
+    /// The pin last applied to the window. The window level follows the
+    /// saved setting, however it changed: its switch, undo or redo.
+    window_pinned: Option<bool>,
 }
 
 /// A strong ease-out — the same shape as `cubic-bezier(0.23, 1, 0.32, 1)`.
@@ -1263,6 +1266,8 @@ impl SettingsApp {
     fn with_context(ctx: &egui::Context, config: Arc<RwLock<AppConfig>>, on_screen: bool) -> Self {
         setup_custom_fonts(ctx);
 
+        // main.rs creates the window at the saved level.
+        let window_pinned = Some(config.read().settings_window.pinned);
         let mut style = (*ctx.style()).clone();
         // Spacing, padding and type are set with the palette, in
         // theme::apply_style.
@@ -1295,6 +1300,7 @@ impl SettingsApp {
             history: history::History::default(),
             gesture: 0,
             last_focus: None,
+            window_pinned,
         }
     }
 
@@ -3047,17 +3053,12 @@ impl SettingsApp {
     fn tab_settings_general(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let win = &mut cx.cfg.settings_window;
         Self::row_inline(ui, "Pin Settings above other windows", |ui| {
+            // The window level follows in render_settings.
             if ui
                 .toggle(&mut win.pinned, "")
                 .on_hover_text("Keep Settings above other windows")
                 .changed()
             {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::WindowLevel(if win.pinned {
-                        egui::WindowLevel::AlwaysOnTop
-                    } else {
-                        egui::WindowLevel::Normal
-                    }));
                 *cx.changed = true;
             }
         });
@@ -7613,6 +7614,16 @@ impl SettingsApp {
         // never blocks or fails an edit.
         if let Some(cue) = sound::take(ctx) {
             self.sound.play(cue, std::time::Instant::now());
+        }
+
+        let pinned = cfg_guard.settings_window.pinned;
+        if self.window_pinned != Some(pinned) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if pinned {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+            self.window_pinned = Some(pinned);
         }
 
         if config_changed {
