@@ -144,22 +144,39 @@ pub fn show(
         return;
     }
 
-    // Where in a run we are. Periodic effects get a short gap between runs.
-    let time = ui.input(|i| i.time);
+    paint(&painter, fx, &shape, shown);
+}
+
+pub(super) fn paint(
+    painter: &egui::Painter,
+    fx: &BorderEffectConfig,
+    shape: &NotchShape,
+    shown: f32,
+) {
+    if fx.effect == BorderEffect::Off || shown <= 0.0 {
+        return;
+    }
+    let ctx = painter.ctx();
+    let reduced = super::motion::policy(ctx).reduced;
+    let time = ctx.input(|i| i.time);
     let duration = fx.duration_secs.max(0.1) as f64;
-    let progress = if fx.continuous {
+    let progress = if reduced {
+        Some(0.5)
+    } else if fx.continuous {
         Some((time % duration / duration) as f32)
     } else {
         let t = time % (duration + PREVIEW_GAP_SECS);
         (t <= duration).then(|| (t / duration) as f32)
     };
-    ui.ctx().request_repaint();
+    if !reduced {
+        ctx.request_repaint();
+    }
 
     let Some(progress) = progress else {
         return;
     };
     let (Some(draw), Some((stops, extend))) =
-        (effects::frame(fx, &shape, progress), effects::stops(fx))
+        (effects::frame(fx, shape, progress), effects::stops(fx))
     else {
         return;
     };
@@ -174,6 +191,11 @@ pub fn show(
 
     match &draw.mode {
         Mode::Stroke(passes) => {
+            let rim: Vec<_> = shape
+                .rim_points()
+                .into_iter()
+                .map(|(x, y)| Pos2::new(x, y))
+                .collect();
             for &(width, pass) in passes {
                 let alpha = pass * opacity;
                 for pair in rim.windows(2) {

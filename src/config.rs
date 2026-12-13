@@ -153,6 +153,69 @@ impl NotchTheme {
     }
 }
 
+/// Which layout the Settings window draws. All layouts edit the same saved data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+pub enum SettingsView {
+    /// The layout Venu shipped before the redesign.
+    Old,
+    /// The redesigned layout with the live preview stage.
+    #[default]
+    New,
+    /// Compact navigation with the live preview beside the editor.
+    Experimental,
+}
+
+/// How the Settings window itself is painted. Independent of the notch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+pub enum SettingsTheme {
+    /// Windows blur behind an accent-washed tint.
+    #[default]
+    GlassTint,
+    Dark,
+    Light,
+}
+
+impl SettingsTheme {
+    pub const ALL: [SettingsTheme; 3] = [
+        SettingsTheme::GlassTint,
+        SettingsTheme::Dark,
+        SettingsTheme::Light,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTheme::GlassTint => "Glass + tint",
+            SettingsTheme::Dark => "Dark",
+            SettingsTheme::Light => "Light",
+        }
+    }
+}
+
+/// Reads a variant name, falling back to the default for anything this build
+/// does not know (a file written by a newer Venu, or hand-edited), so one
+/// unfamiliar value never throws the rest of the saved settings away.
+macro_rules! lenient_enum {
+    ($ty:ty, $($name:literal => $variant:expr),+ $(,)?) => {
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let value = serde_json::Value::deserialize(d)?;
+                Ok(match value.as_str() {
+                    $(Some($name) => $variant,)+
+                    _ => <$ty>::default(),
+                })
+            }
+        }
+    };
+}
+
+lenient_enum!(SettingsView, "Old" => SettingsView::Old, "New" => SettingsView::New, "Experimental" => SettingsView::Experimental);
+lenient_enum!(
+    SettingsTheme,
+    "GlassTint" => SettingsTheme::GlassTint,
+    "Dark" => SettingsTheme::Dark,
+    "Light" => SettingsTheme::Light,
+);
+
 /// How the settings window itself looks and sits. Nothing to do with the
 /// overlays — this is only the chrome around the controls.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,12 +223,24 @@ impl NotchTheme {
 pub struct SettingsWindowConfig {
     /// How frosted the glass is, 0 to 1. Low lets the blurred desktop show
     /// through; high is close to a solid panel. Windows sets the blur itself.
+    /// Kept while an opaque theme is chosen, so returning to glass restores it.
     pub glass: f32,
     /// Keep the window above others, like a floating palette.
     pub pinned: bool,
     /// The one saturated colour in the window: switches, tabs, the selected
     /// page, slider fills.
     pub accent: [f32; 4],
+    /// The layout last chosen on purpose. Absent in files from before the
+    /// redesign, which therefore open in New View.
+    pub view: SettingsView,
+    pub theme: SettingsTheme,
+    /// Quiet clicks and ticks when a control is used.
+    pub interaction_sounds: bool,
+    /// Drop travel and scale from Settings motion, in addition to Windows'
+    /// own animation setting.
+    pub reduce_motion: bool,
+    /// IDs of release cards already read. Unknown IDs are kept untouched.
+    pub read_announcement_ids: Vec<String>,
 }
 
 impl SettingsWindowConfig {
@@ -179,6 +254,11 @@ impl Default for SettingsWindowConfig {
             glass: 0.6,
             pinned: true,
             accent: [0.463, 0.580, 0.980, 1.0],
+            view: SettingsView::New,
+            theme: SettingsTheme::GlassTint,
+            interaction_sounds: true,
+            reduce_motion: false,
+            read_announcement_ids: Vec::new(),
         }
     }
 }
@@ -2188,10 +2268,8 @@ impl AppConfig {
         let path = Self::config_path();
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
-                if let Ok(mut config) = serde_json::from_str::<AppConfig>(&content) {
-                    let fonts = config.migrate_font_defaults();
-                    let deck = config.notch.upgrade_deck();
-                    if fonts || deck {
+                if let Some((config, migrated)) = Self::from_saved_json(&content) {
+                    if migrated {
                         config.save();
                     }
                     return config;
@@ -2220,11 +2298,60 @@ impl AppConfig {
         default_cfg
     }
 
+    /// Best-effort save for callers that have nowhere to show an error. Uses
+    /// the same safe write as [`Self::try_save`].
     pub fn save(&self) {
-        let path = Self::config_path();
-        if let Ok(content) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, content);
+        let _ = self.try_save();
+    }
+
+    /// Writes the whole config, reporting serialization and write failures.
+    /// The previous file stays intact unless the new one was fully written.
+    pub fn try_save(&self) -> std::io::Result<()> {
+        self.try_save_to(&Self::config_path())
+    }
+
+    /// [`Self::try_save`] to an explicit path: serialize first, write a
+    /// temporary sibling, then replace the target in one step (Windows
+    /// `MoveFileExW` with replace-existing, which also covers a first save).
+    /// A failed temporary file is removed; the last good file is kept.
+    pub fn try_save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+
+        let content = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut tmp_name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| "config.json".into());
+        tmp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = path.with_file_name(tmp_name);
+        let result = (|| {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            // std's rename is MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows.
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        result
+    }
+
+    /// Parses a saved file with the same migrations [`Self::load`] applies.
+    /// Returns the config and whether a migration changed it.
+    pub fn from_saved_json(content: &str) -> Option<(Self, bool)> {
+        let mut config = serde_json::from_str::<AppConfig>(content).ok()?;
+        let fonts = config.migrate_font_defaults();
+        let deck = config.notch.upgrade_deck();
+        Some((config, fonts || deck))
     }
 }
 
@@ -2590,5 +2717,124 @@ mod tests {
         assert_eq!(notch.active_slide, 0, "still resting on Now Playing");
         assert!(!notch.set_deck(order, |_| false));
         assert_eq!(notch.slides.len(), 2, "an empty deck is refused");
+    }
+
+    // -- Settings redesign: view, theme and safe saving (AC-1, AC-15) -------
+
+    fn pre_redesign_json() -> String {
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("overlay_enabled");
+        let sw = obj
+            .get_mut("settings_window")
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        for key in [
+            "view",
+            "theme",
+            "interaction_sounds",
+            "reduce_motion",
+            "read_announcement_ids",
+        ] {
+            sw.remove(key);
+        }
+        sw.insert("accent".into(), serde_json::json!([0.9, 0.2, 0.3, 1.0]));
+        sw.insert("pinned".into(), serde_json::json!(false));
+        sw.insert("glass".into(), serde_json::json!(0.33));
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("venu-cfg-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn first_open_pre_redesign_file_opens_new_view_and_keeps_custom_values() {
+        let (cfg, _) = AppConfig::from_saved_json(&pre_redesign_json()).unwrap();
+        let sw = &cfg.settings_window;
+        assert_eq!(sw.view, SettingsView::New);
+        assert_eq!(sw.theme, SettingsTheme::GlassTint);
+        assert!(sw.interaction_sounds);
+        assert!(!sw.reduce_motion);
+        assert!(sw.read_announcement_ids.is_empty());
+        assert_eq!(sw.accent, [0.9, 0.2, 0.3, 1.0]);
+        assert!(!sw.pinned);
+        assert!((sw.glass - 0.33).abs() < 1e-6);
+        assert!(cfg.overlay_enabled, "a missing legacy Banner key stays on");
+        assert!(
+            !AppConfig::default().overlay_enabled,
+            "a fresh Banner stays off"
+        );
+    }
+
+    #[test]
+    fn first_open_unknown_view_and_theme_fall_back_without_losing_data() {
+        let mut value: serde_json::Value = serde_json::from_str(&pre_redesign_json()).unwrap();
+        let sw = value["settings_window"].as_object_mut().unwrap();
+        sw.insert("view".into(), serde_json::json!("UnknownLayout"));
+        sw.insert("theme".into(), serde_json::json!({ "odd": 1 }));
+        let (cfg, _) = AppConfig::from_saved_json(&value.to_string()).unwrap();
+        assert_eq!(cfg.settings_window.view, SettingsView::New);
+        assert_eq!(cfg.settings_window.theme, SettingsTheme::GlassTint);
+        assert_eq!(cfg.settings_window.accent, [0.9, 0.2, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn first_open_view_choice_round_trips_through_save() {
+        let dir = scratch_dir("rt");
+        let path = dir.join("config.json");
+        for view in [
+            SettingsView::Old,
+            SettingsView::New,
+            SettingsView::Experimental,
+            SettingsView::Old,
+        ] {
+            let mut cfg = AppConfig::default();
+            cfg.settings_window.view = view;
+            cfg.settings_window.theme = SettingsTheme::Light;
+            cfg.settings_window.read_announcement_ids = vec!["future-id".into()];
+            cfg.try_save_to(&path).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            let (back, _) = AppConfig::from_saved_json(&text).unwrap();
+            assert_eq!(back.settings_window, cfg.settings_window);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failure_and_teardown_failed_write_keeps_last_good_file_and_no_temp() {
+        let dir = scratch_dir("fail");
+        let path = dir.join("config.json");
+        let good = AppConfig::default();
+        good.try_save_to(&path).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+
+        // The temporary file cannot be created when its folder is missing.
+        let mut edited = good.clone();
+        edited.text = "changed".into();
+        assert!(edited
+            .try_save_to(&dir.join("missing").join("config.json"))
+            .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        // A target that cannot be replaced fails and leaves no temporary file.
+        let blocked = dir.join("as_dir");
+        fs::create_dir_all(blocked.join("inner")).unwrap();
+        assert!(edited.try_save_to(&blocked).is_err());
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "stale temporary file left behind");
+
+        // Retry to the real path succeeds and replaces the file.
+        edited.try_save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("changed"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

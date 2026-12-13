@@ -1,0 +1,204 @@
+//! Release cards for “What’s new”.
+//!
+//! The cards are compiled in: no network, no links, no images fetched. Each
+//! one points at a setting by [`ControlId`], and read state is kept by card ID
+//! so a copy change never marks a card unread again.
+
+use super::navigation::{self, ControlId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Announcement {
+    pub id: &'static str,
+    pub version: &'static str,
+    pub date: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+    pub action: &'static str,
+    pub target: ControlId,
+}
+
+/// Published cards, newest first. IDs never change once shipped.
+pub const RELEASES: &[Announcement] = &[
+    Announcement {
+        id: "0.7.0-shapes",
+        version: "0.7.0",
+        date: "28 Nov 2026",
+        title: "Seven new notch shapes",
+        body: "Try Squircle, Tech or Bevel and fine-tune the corners to fit your desktop.",
+        action: "Explore shapes",
+        target: ControlId("notch.shape.preset"),
+    },
+    Announcement {
+        id: "0.7.0-spacing",
+        version: "0.7.0",
+        date: "28 Nov 2026",
+        title: "Give your widgets more room",
+        body: "Adjust the space above and below the resting notch.",
+        action: "Adjust spacing",
+        target: ControlId("notch.size.padding_vertical"),
+    },
+    Announcement {
+        id: "0.6.1-widgets",
+        version: "0.6.1",
+        date: "27 Oct 2026",
+        title: "Choose your widgets",
+        body: "Decide what appears as you scroll through the notch.",
+        action: "Choose widgets",
+        target: ControlId("widgets.media.enabled"),
+    },
+];
+
+/// Cards waiting for a release. Never shown; version and date are filled in
+/// when the release ships (see AGENTS.md).
+pub const UNRELEASED: &[Announcement] = &[
+    Announcement {
+        id: "widgets-moving-text-message",
+        version: "",
+        date: "",
+        title: "Edit your notch message in Widgets",
+        body: "Type directly in Moving text without turning on Banner. Both use the same message.",
+        action: "Edit message",
+        target: ControlId("widgets.marquee.options"),
+    },
+    Announcement {
+        id: "settings-new-view",
+        version: "",
+        date: "",
+        title: "Three ways to view Settings",
+        body: "The gold star marks the view switcher above your settings. Experimental puts the preview beside the controls on wide windows. Star on GitHub opens Venu’s project page from the sidebar.",
+        action: "Explore Settings",
+        target: ControlId("settings.view"),
+    },
+    Announcement {
+        id: "settings-stage",
+        version: "",
+        date: "",
+        title: "See your notch on a desktop",
+        body: "See split widgets, activity pods and border effects in one preview. Even spacing keeps labels aligned with controls and separates Reset to Classic from the last slider.",
+        action: "Open the preview",
+        target: ControlId("notch.shape.preset"),
+    },
+];
+
+/// How many of `cards` are not in `read`.
+pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {
+    cards
+        .iter()
+        .filter(|c| !read.iter().any(|r| r == c.id))
+        .count()
+}
+
+pub fn is_read(card: &Announcement, read: &[String]) -> bool {
+    read.iter().any(|r| r == card.id)
+}
+
+/// Record `id` as read, once. Unknown IDs already in `read` are kept.
+/// Returns whether anything changed.
+pub fn mark_read(read: &mut Vec<String>, id: &str) -> bool {
+    if read.iter().any(|r| r == id) {
+        return false;
+    }
+    read.push(id.to_owned());
+    true
+}
+
+/// Record every card in `cards` as read. Returns whether anything changed.
+pub fn mark_all_read(read: &mut Vec<String>, cards: &[Announcement]) -> bool {
+    let mut changed = false;
+    for c in cards {
+        changed |= mark_read(read, c.id);
+    }
+    changed
+}
+
+/// Why a catalogue is not fit to ship, if it is not.
+pub fn validate(published: &[Announcement], pending: &[Announcement]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    for c in published.iter().chain(pending) {
+        if !ids.insert(c.id) {
+            return Err(format!("duplicate card id {}", c.id));
+        }
+        if navigation::binding(c.target).is_none() {
+            return Err(format!(
+                "card {} targets unknown control {}",
+                c.id, c.target.0
+            ));
+        }
+        if c.title.is_empty() || c.body.is_empty() || c.action.is_empty() {
+            return Err(format!("card {} is missing copy", c.id));
+        }
+    }
+    for c in published {
+        if c.version.is_empty() || c.date.is_empty() {
+            return Err(format!("published card {} has no version or date", c.id));
+        }
+    }
+    for c in pending {
+        if !c.version.is_empty() || !c.date.is_empty() {
+            return Err(format!("pending card {} guesses a version or date", c.id));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_catalog_production_data_is_valid() {
+        validate(RELEASES, UNRELEASED).unwrap();
+        assert_eq!(RELEASES.len(), 3);
+        assert!(RELEASES
+            .iter()
+            .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));
+    }
+
+    #[test]
+    fn release_catalog_rejects_duplicates_bad_targets_and_guessed_dates() {
+        let dup = [RELEASES[0], RELEASES[0]];
+        assert!(validate(&dup, &[]).is_err());
+        let mut bad = RELEASES[0];
+        bad.target = ControlId("nowhere.at.all");
+        assert!(validate(&[bad], &[]).is_err());
+        let mut guessed = UNRELEASED[0];
+        guessed.version = "0.8.0";
+        assert!(validate(&[], &[guessed]).is_err());
+        let mut undated = RELEASES[1];
+        undated.date = "";
+        assert!(validate(&[undated], &[]).is_err());
+    }
+
+    #[test]
+    fn release_read_state_counts_marks_once_and_keeps_unknown_ids() {
+        let mut read = vec!["from-a-newer-venu".to_owned()];
+        assert_eq!(unread_count(RELEASES, &read), 3);
+        assert!(mark_read(&mut read, "0.7.0-spacing"));
+        assert!(!mark_read(&mut read, "0.7.0-spacing"));
+        assert_eq!(unread_count(RELEASES, &read), 2);
+        assert!(mark_all_read(&mut read, RELEASES));
+        assert_eq!(unread_count(RELEASES, &read), 0);
+        assert!(read.contains(&"from-a-newer-venu".to_owned()));
+        assert_eq!(read.len(), 4, "each id appended at most once");
+
+        // A newer release with one new id yields exactly one unread.
+        let newer = Announcement {
+            id: "0.8.0-new",
+            ..RELEASES[0]
+        };
+        let catalogue = [newer, RELEASES[0], RELEASES[1], RELEASES[2]];
+        assert_eq!(unread_count(&catalogue, &read), 1);
+    }
+
+    #[test]
+    fn release_read_state_copy_changes_keep_read_state() {
+        let mut read = Vec::new();
+        mark_read(&mut read, RELEASES[0].id);
+        let reworded = Announcement {
+            title: "Different words",
+            body: "Other copy.",
+            ..RELEASES[0]
+        };
+        assert!(is_read(&reworded, &read));
+    }
+}

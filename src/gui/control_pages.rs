@@ -24,7 +24,7 @@ impl SettingsApp {
         ui.label(
             RichText::new(
                 "Everything about driving the notch, in one place. If it ever ends up in a \
-                 state you cannot use, Reset controls (here, at the top right, or in the tray \
+                 state you cannot use, Reset controls (here or in the tray \
                  menu) puts all of this back.",
             )
             .size(theme::SIZE_HELP)
@@ -216,9 +216,7 @@ impl SettingsApp {
         Self::note(
             ui,
             "The notch still opens on hover and still answers the wheel, its right-click \
-             menu and your shortcuts. To switch this back off: the right-click menu, both \
-             mouse buttons together on the notch, the tray icon's menu, or the button at the \
-             top right of this window.",
+             menu and your shortcuts. To turn this off, use this switch, the notch menu, both mouse buttons together on the notch, or the tray menu.",
         );
     }
 
@@ -382,13 +380,17 @@ impl SettingsApp {
     /// Which features the notch carries and in what order: one row each,
     /// dragged by its grip to reorder, with a switch to show or hide it.
     pub(super) fn tab_notch_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        // Each widget is already a card of its own: no card around them.
+        // Share one panel so adjacent rows meet at a single divider.
         Self::card_end(ui);
         Self::note(
             ui,
             "Switch on what the notch shows. Drag to change the order; click a widget to see its settings.",
         );
-        Self::feature_list(ui, cx);
+        egui::Frame::none()
+            .fill(theme::card())
+            .rounding(9.)
+            .stroke(egui::Stroke::new(1., theme::outline()))
+            .show(ui, |ui| Self::feature_list(ui, cx));
     }
 
     fn feature_list(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
@@ -403,6 +405,10 @@ impl SettingsApp {
         let mut edited = false;
         let mut nudge: Option<(SlideKind, bool)> = None;
 
+        let preview_id = egui::Id::new("deck_preview_kind");
+        let chosen: Option<SlideKind> = ui.ctx().data(|d| d.get_temp(preview_id)).flatten();
+        let showing = deck_preview(chosen, &order, &on);
+        let mut pick_preview = None;
         for &kind in &order {
             let settings = super::widget_settings(kind);
             let row = Self::feature_row(
@@ -411,6 +417,7 @@ impl SettingsApp {
                 &mut on,
                 on_count,
                 dragging == Some(kind),
+                showing == Some(kind),
                 settings.map(|section| {
                     let cx = &mut *cx;
                     move |ui: &mut egui::Ui| {
@@ -427,6 +434,9 @@ impl SettingsApp {
                 ui.scroll_to_rect(row.rect, Some(egui::Align::TOP));
             }
             edited |= row.toggled;
+            if row.preview {
+                pick_preview = Some(kind);
+            }
             if row.handle.drag_started() {
                 next_drag = Some(kind);
             }
@@ -446,7 +456,14 @@ impl SettingsApp {
                 }
             }
             rows.push((kind, row.rect));
-            ui.add_space(6.0);
+            if Some(&kind) != order.last() {
+                ui.painter().hline(
+                    row.rect.x_range(),
+                    row.rect.bottom(),
+                    egui::Stroke::new(1., theme::divider()),
+                );
+                ui.add_space(-ui.spacing().item_spacing.y);
+            }
         }
 
         // While dragging, the row trades places with a neighbour as soon as
@@ -484,6 +501,10 @@ impl SettingsApp {
             next_drag = None;
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, next_drag));
+        if let Some(kind) = pick_preview {
+            // The choice is remembered by kind, so reordering keeps it.
+            ui.ctx().data_mut(|d| d.insert_temp(preview_id, Some(kind)));
+        }
 
         if edited && cx.cfg.notch.set_deck(order, |kind| on.contains(&kind)) {
             *cx.changed = true;
@@ -492,12 +513,13 @@ impl SettingsApp {
 
     /// One row: grip, name and switch. The grip and name are the drag handle;
     /// the switch is left to itself so a click on it never starts a drag.
-    fn feature_row(
+    pub(super) fn feature_row(
         ui: &mut egui::Ui,
         kind: SlideKind,
         on: &mut Vec<SlideKind>,
         on_count: usize,
         lifted: bool,
+        showing: bool,
         settings: Option<impl FnOnce(&mut egui::Ui)>,
     ) -> FeatureRow {
         let background = ui.painter().add(egui::Shape::Noop);
@@ -505,6 +527,7 @@ impl SettingsApp {
         // The last feature that is on stays on: the notch needs a face.
         let locked = shown && on_count <= 1;
         let mut toggled = false;
+        let mut preview = false;
         let mut switch_left = f32::INFINITY;
         let has_settings = settings.is_some();
         let open = egui::Id::new(("widget_open", kind));
@@ -517,7 +540,7 @@ impl SettingsApp {
 
         let card = ui.vertical(|ui| {
             let inner = ui.horizontal(|ui| {
-                ui.set_min_height(40.0);
+                ui.set_min_height(DECK_ROW_HEIGHT);
                 ui.add_space(12.0);
                 let (grip, _) =
                     ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
@@ -563,6 +586,29 @@ impl SettingsApp {
                     switch_left = switch.rect.left();
                     if switch.changed() {
                         toggled = true;
+                    }
+                    // Always the same width, so switching a row on or off
+                    // never shifts the switch or the name.
+                    ui.add_space(8.0);
+                    let (slot, _) = ui.allocate_exact_size(
+                        egui::vec2(DECK_SLOT_WIDTH, 26.0),
+                        egui::Sense::hover(),
+                    );
+                    if shown && showing {
+                        ui.painter().text(
+                            slot.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "Showing",
+                            theme::semibold(13.),
+                            theme::text_primary(),
+                        );
+                    } else if shown {
+                        // Only rows that are on can be previewed; the
+                        // others draw nothing here and take no input.
+                        let button = ui.put(slot, controls::Btn::new("Preview").small().ghost());
+                        preview = button
+                            .on_hover_text("Show this one in the preview")
+                            .clicked();
                     }
                     if has_settings {
                         ui.add_space(6.0);
@@ -618,7 +664,10 @@ impl SettingsApp {
 
         let handle_rect = egui::Rect::from_min_max(
             header.min,
-            egui::pos2((switch_left - 8.0).min(header.right()), header.bottom()),
+            egui::pos2(
+                (switch_left - 8.0 - DECK_SLOT_WIDTH - 8.0).min(header.right()),
+                header.bottom(),
+            ),
         );
         let handle = ui
             .interact(
@@ -650,19 +699,19 @@ impl SettingsApp {
         let fill = if lifted {
             theme::surface_active()
         } else {
-            lerp(theme::surface(), theme::surface_hover(), hover)
+            lerp(theme::card(), theme::surface_hover(), hover)
         };
         let stroke = if lifted || handle.has_focus() {
             egui::Stroke::new(1.0_f32, theme::accent().gamma_multiply(0.7))
         } else {
-            egui::Stroke::new(1.0_f32, theme::divider())
+            egui::Stroke::NONE
         };
         ui.painter().set(
             background,
-            egui::Shape::rect_filled(rect, egui::Rounding::same(10.0), fill),
+            egui::Shape::rect_filled(rect, egui::Rounding::same(9.0), fill),
         );
         ui.painter()
-            .rect_stroke(rect, egui::Rounding::same(10.0), stroke);
+            .rect_stroke(rect, egui::Rounding::same(9.0), stroke);
 
         if toggled {
             if shown {
@@ -675,6 +724,8 @@ impl SettingsApp {
             rect,
             handle,
             toggled,
+            preview,
+            switch_left,
         }
     }
 
@@ -913,10 +964,32 @@ fn screenshots_folder() -> Option<String> {
 }
 
 /// What [`SettingsApp::feature_row`] reports back to the list.
-struct FeatureRow {
-    rect: egui::Rect,
+pub(super) struct FeatureRow {
+    pub(super) rect: egui::Rect,
     handle: egui::Response,
     toggled: bool,
+    /// The row's Preview action was pressed.
+    preview: bool,
+    /// Where the switch starts, for checking it never moves.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) switch_left: f32,
+}
+
+/// Height of a widget row's header.
+pub(super) const DECK_ROW_HEIGHT: f32 = 48.0;
+/// The "Showing" / "Preview" slot beside the switch, kept even when empty.
+pub(super) const DECK_SLOT_WIDTH: f32 = 76.0;
+
+/// Which widget the preview shows: the chosen one while it is on, otherwise
+/// the first one that is on, in deck order.
+pub(super) fn deck_preview(
+    chosen: Option<SlideKind>,
+    order: &[SlideKind],
+    on: &[SlideKind],
+) -> Option<SlideKind> {
+    chosen
+        .filter(|kind| on.contains(kind))
+        .or_else(|| order.iter().copied().find(|kind| on.contains(kind)))
 }
 
 /// Blend two colours, `t` from 0 (`a`) to 1 (`b`).

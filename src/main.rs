@@ -287,16 +287,14 @@ fn main() {
     }
     startup_log::record_event("settings_gui_starting");
 
-    // A floating panel that can be resized from its edges but not maximised:
-    // settings are a handful of pages, and a maximised window just spreads
-    // them thin. It draws its own title bar so the glass runs edge to edge.
+    // Settings draws its own window controls over the glass.
     let pinned = config.read().settings_window.pinned;
     let mut viewport_builder = eframe::egui::ViewportBuilder::default()
         .with_title("Venu - Settings")
-        .with_inner_size(gui::WINDOW_SIZE)
+        .with_inner_size(gui::initial_window_size())
         .with_min_inner_size(gui::MIN_WINDOW_SIZE)
         .with_resizable(true)
-        .with_maximize_button(false)
+        .with_maximize_button(true)
         .with_decorations(false)
         .with_transparent(true)
         .with_visible(true)

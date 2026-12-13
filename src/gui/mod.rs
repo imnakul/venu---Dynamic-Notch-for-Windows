@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use crate::config::{
     AppConfig, BorderEffect, BorderEffectConfig, CornerStyle, EffectScope, FlashAnim,
-    FlashBackground, FlashContent, FlashLayout, NotchAlign, NotchConfig, NotchTheme, ShapeConfig,
-    ShapePreset, SlideKind, StatusItem,
+    FlashBackground, FlashContent, FlashLayout, NotchAlign, NotchConfig, NotchTheme, SettingsTheme,
+    SettingsView, ShapeConfig, ShapePreset, SlideKind, StatusItem,
 };
 
+mod announcements;
 mod color_picker;
 mod control_pages;
 mod controls;
@@ -18,8 +19,14 @@ mod effect_preview;
 mod filedlg;
 mod font_setup;
 mod glass;
+mod motion;
+mod navigation;
 mod notch_preview;
+#[cfg(test)]
+mod settings_tests;
+mod sound;
 mod theme;
+mod view_wave;
 mod wallpaper;
 
 static SETTINGS_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -110,10 +117,51 @@ pub fn setup_custom_fonts(ctx: &egui::Context) {
     font_setup::setup_custom_fonts(ctx);
 }
 
-/// The settings window's fixed size, in points. Big enough that the longest
-/// tab needs only a short scroll, small enough to float beside the notch
-/// without covering what is being tuned.
-pub const WINDOW_SIZE: [f32; 2] = [940.0, 640.0];
+/// Logical size of the interactive demo on a roomy desktop.
+pub const WINDOW_SIZE: [f32; 2] = [1140., 820.];
+
+pub fn initial_window_size() -> [f32; 2] {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX},
+        UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        },
+    };
+    let mut work = RECT::default();
+    // Match the demo's margins within the usable desktop, excluding the taskbar.
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(std::ptr::addr_of_mut!(work).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_err()
+        {
+            return WINDOW_SIZE;
+        }
+        let dc = GetDC(None);
+        if dc.is_invalid() {
+            return WINDOW_SIZE;
+        }
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        let _ = ReleaseDC(None, dc);
+        let scale = 96. / dpi.max(96) as f32;
+        fit_window([
+            (work.right - work.left) as f32 * scale,
+            (work.bottom - work.top) as f32 * scale,
+        ])
+    }
+}
+
+fn fit_window(work: [f32; 2]) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        (work[i] * [0.96, 0.94][i])
+            .floor()
+            .clamp(MIN_WINDOW_SIZE[i], WINDOW_SIZE[i])
+    })
+}
 
 /// The smallest the window can be dragged to.
 pub const MIN_WINDOW_SIZE: [f32; 2] = [720.0, 480.0];
@@ -122,12 +170,11 @@ pub const MIN_WINDOW_SIZE: [f32; 2] = [720.0, 480.0];
 /// window has no system frame, so it draws its own grips.
 const RESIZE_GRIP: f32 = 6.0;
 
-/// Narrowest a page lays out at; a narrower window scrolls it sideways.
-const PAGE_MIN_WIDTH: f32 = 470.0;
-/// Room inside the page on every side, so no setting touches its edges.
-const PAGE_PADDING: f32 = 16.0;
-
 const SIDEBAR_WIDTH: f32 = 224.0;
+/// The icon-only rail used when the window is narrower than [`COMPACT_BELOW`].
+const COMPACT_SIDEBAR_WIDTH: f32 = 64.0;
+/// Below this window width the rail folds to icons.
+const COMPACT_BELOW: f32 = 900.0;
 /// How long the notch's pages take to fold open or shut in the rail.
 const NAV_TREE_SECS: f32 = 0.18;
 
@@ -136,11 +183,13 @@ const NAV_TREE_SECS: f32 = 0.18;
 const SLIDER_LABEL_WIDTH: f32 = 84.0;
 
 /// Room left beside a slider for its value readout.
-const SLIDER_VALUE_WIDTH: f32 = 84.0;
+const SLIDER_VALUE_WIDTH: f32 = SLIDER_VALUE_BOX + 8.0;
 
 /// Width of a slider's value box. Fixed, so a page's sliders end on the same
 /// edge as its dropdowns and colour buttons.
-const SLIDER_VALUE_BOX: f32 = 76.0;
+const SLIDER_VALUE_BOX: f32 = 96.0;
+/// The longest a slider track runs in New View, as in the prototype.
+const COMPACT_TRACK: f32 = 340.0;
 
 /// Accents offered as one-click swatches. Anything else is one click further,
 /// in the full picker beside them.
@@ -174,7 +223,7 @@ impl ToggleExt for egui::Ui {
                 .horizontal(|ui| {
                     ui.label(
                         RichText::new(text)
-                            .font(theme::medium(theme::SIZE_LABEL))
+                            .font(theme::setting_label())
                             .color(theme::text_primary()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.toggle(on, ""))
@@ -184,7 +233,7 @@ impl ToggleExt for egui::Ui {
             SettingsApp::row_end(self, 0.0);
             return response;
         }
-        let track = Vec2::new(34.0, 20.0);
+        let track = Vec2::new(35.0, 20.0);
         let galley = (!label.is_empty()).then(|| {
             label.into_galley(
                 self,
@@ -199,12 +248,23 @@ impl ToggleExt for egui::Ui {
         if response.clicked() {
             *on = !*on;
             response.mark_changed();
+            sound::offer(
+                self.ctx(),
+                if *on { sound::Cue::On } else { sound::Cue::Off },
+            );
         }
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Checkbox, self.is_enabled(), *on, "")
         });
 
-        let t = self.ctx().animate_bool_with_time(response.id, *on, 0.16);
+        let t = motion::animate(
+            self.ctx(),
+            response.id,
+            if *on { 1.0 } else { 0.0 },
+            motion::SWITCH_SECS,
+            motion::FEEDBACK,
+            true,
+        );
         let hover = response.hovered() && self.is_enabled();
         let fade = if self.is_enabled() { 1.0 } else { 0.4 };
         let track_rect = Rect::from_min_size(
@@ -289,13 +349,24 @@ impl Feature {
 /// The glyph drawn beside a page in the rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Icon {
+    Appearance,
+    Layout,
+    Behaviour,
+    Widgets,
+    Notifications,
+    Expand,
+    Shrink,
+    Reset,
+    Image,
     Notch,
     Monitor,
     Bolt,
     Gear,
+    Search,
 }
 
 /// One section of a page: a heading and the controls under it.
+#[derive(Clone, Copy)]
 struct Section {
     title: &'static str,
     /// What someone might type to find this section, beyond its title: the
@@ -312,6 +383,7 @@ struct Section {
 ///
 /// A new feature is one entry in [`PAGES`], or one more section on a page,
 /// and one function. The rail, search and the transitions pick it up.
+#[derive(Clone, Copy)]
 struct Page {
     feature: Feature,
     title: &'static str,
@@ -357,7 +429,6 @@ struct PageCtx<'a> {
     cfg: &'a mut AppConfig,
     /// Set by any page that edited the config, so the shell knows to save.
     changed: &'a mut bool,
-    temp_text: &'a mut String,
     preview: &'a mut wallpaper::PreviewCache,
     native_notification_action: &'a mut Option<NativeNotificationAction>,
     /// Which shortcut is listening for keys, by its index.
@@ -495,7 +566,7 @@ const PAGES: &[Page] = &[
             },
             Section {
                 title: "Moving text",
-                keywords: "marquee scrolling text size override",
+                keywords: "marquee scrolling text message edit size override",
                 draw: SettingsApp::tab_slides_marquee,
                 widget: Some(SlideKind::Marquee),
             },
@@ -657,6 +728,133 @@ const PAGES: &[Page] = &[
     },
 ];
 
+/// New View's notch pages are the first [`NEW_NOTCH_PAGES`] entries of
+/// [`NEW_PAGES`], grouped under “Notch” in the rail.
+const NEW_NOTCH_PAGES: usize = 5;
+/// New View's Preferences page, pinned to the bottom of the rail.
+const NEW_PREFS_PAGE: usize = 7;
+
+/// New View's rail. Every section body is shared with [`PAGES`], so both
+/// layouts edit the same fields with the same limits and side effects.
+const NEW_PAGES: &[Page] = &[
+    Page {
+        feature: Feature::Notch,
+        title: "Appearance",
+        blurb: None,
+        tabs: &[
+            ("Shape", 0),
+            ("Surface", 1),
+            ("Typography", 2),
+            ("Effects", 3),
+        ],
+        sections: &[
+            PAGES[0].sections[1],
+            Section {
+                title: "Surface",
+                keywords: "theme surface finish material dark light frosted transparent \
+                           blurred acrylic glass accent panel colour color",
+                draw: SettingsApp::tab_notch_surface,
+                widget: None,
+            },
+            Section {
+                title: "Typography",
+                keywords: "font typeface text 24-hour clock",
+                draw: SettingsApp::tab_notch_type,
+                widget: None,
+            },
+            Section {
+                title: "Effects",
+                ..PAGES[0].sections[3]
+            },
+        ],
+    },
+    Page {
+        feature: Feature::Notch,
+        title: "Layout",
+        blurb: None,
+        tabs: &[],
+        sections: &[
+            PAGES[0].sections[4],
+            PAGES[0].sections[5],
+            Section {
+                title: "Split layout",
+                ..PAGES[0].sections[2]
+            },
+        ],
+    },
+    Page {
+        feature: Feature::Notch,
+        title: "Behaviour",
+        blurb: None,
+        tabs: &[],
+        sections: &[
+            PAGES[0].sections[6],
+            Section {
+                title: "Timing",
+                keywords: "collapse delay grace close leave brush past",
+                draw: SettingsApp::tab_notch_timing,
+                widget: None,
+            },
+            PAGES[0].sections[7],
+        ],
+    },
+    PAGES[1],
+    PAGES[2],
+    PAGES[3],
+    PAGES[4],
+    Page {
+        title: "Preferences",
+        ..PAGES[5]
+    },
+];
+
+/// Shared order for the header and Preferences.
+const VIEW_OPTIONS: [(SettingsView, &str); 3] = [
+    (SettingsView::Old, "Old View"),
+    (SettingsView::New, "New View"),
+    (SettingsView::Experimental, "Experimental"),
+];
+
+fn pages_for(view: SettingsView) -> &'static [Page] {
+    match view {
+        SettingsView::Old => PAGES,
+        SettingsView::New | SettingsView::Experimental => NEW_PAGES,
+    }
+}
+
+/// How many leading pages belong to the notch group in `view`.
+fn notch_pages(view: SettingsView) -> usize {
+    match view {
+        SettingsView::Old => NOTCH_PAGES,
+        SettingsView::New | SettingsView::Experimental => NEW_NOTCH_PAGES,
+    }
+}
+
+/// The settings/preferences page of `view`.
+fn prefs_page(view: SettingsView) -> usize {
+    match view {
+        SettingsView::Old => SETTINGS_PAGE,
+        SettingsView::New | SettingsView::Experimental => NEW_PREFS_PAGE,
+    }
+}
+
+/// egui memory key: open What's new on the next frame.
+const NEWS_OPEN: &str = "whats_new_open";
+/// egui memory key: switch layout at the start of the next frame.
+const SWITCH_VIEW: &str = "switch_view_request";
+
+/// Ask for a layout switch. It is applied at the start of the next frame,
+/// so one frame never mixes two page tables.
+fn switch_view_request(ctx: &egui::Context, view: SettingsView) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SWITCH_VIEW), view));
+}
+
+/// Where the open tab of page `page` is remembered. Keyed by layout too:
+/// the same index is a different page with different tabs in each.
+fn tab_memory(view: SettingsView, page: usize) -> egui::Id {
+    egui::Id::new(("tab", view, page))
+}
+
 /// Which rows of the Widgets list are open, kept in egui's memory so it
 /// survives switching pages but not a restart.
 mod widget_list {
@@ -726,13 +924,47 @@ fn widget_settings(kind: SlideKind) -> Option<&'static Section> {
 /// Every section whose title, page or keywords contain all the words of
 /// `query`, as `(page, section)` indices, in rail order. Pages of a feature
 /// that is switched off are left out: they are not in the rail either.
+#[cfg(test)]
 fn search(query: &str, cfg: &AppConfig) -> Vec<(usize, usize)> {
+    search_in(SettingsView::Old, query, cfg)
+}
+
+/// The current value a finder row shows for `section`, where one value
+/// sums it up. Only the user's own settings, never notification text,
+/// clipboard contents or paths.
+fn finder_value(page: &Page, section: &Section, cfg: &AppConfig) -> Option<String> {
+    let on_off = |on: bool| if on { "On" } else { "Off" }.to_owned();
+    if let Some(kind) = section.widget {
+        return Some(on_off(cfg.notch.slides.contains(&kind)));
+    }
+    let n = &cfg.notch;
+    Some(match (page.title, section.title) {
+        (_, "Shape") | (_, "Style") if page.title == "Appearance" || page.title == "Notch" => {
+            n.shape.preset.label().to_owned()
+        }
+        (_, "Size") => format!("{} × {}", n.collapsed_width, n.collapsed_height),
+        (_, "Position") => match n.align {
+            crate::config::NotchAlign::Left => "Left",
+            crate::config::NotchAlign::Center => "Centre",
+            crate::config::NotchAlign::Right => "Right",
+        }
+        .to_owned(),
+        (_, "Timing") => format!("{} ms", n.input.hover_delay_ms),
+        (_, "Theme") => cfg.settings_window.theme.label().to_owned(),
+        (_, "Banner") => on_off(cfg.overlay_enabled),
+        (_, "Flash") => on_off(cfg.flash.enabled),
+        _ => return None,
+    })
+}
+
+/// [`search`] over the page table of `view`.
+fn search_in(view: SettingsView, query: &str, cfg: &AppConfig) -> Vec<(usize, usize)> {
     let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
     if terms.is_empty() {
         return Vec::new();
     }
     let mut hits = Vec::new();
-    for (p, page) in PAGES.iter().enumerate() {
+    for (p, page) in pages_for(view).iter().enumerate() {
         if !page.feature.enabled(cfg) {
             continue;
         }
@@ -751,17 +983,22 @@ thread_local! {
     /// The rail row under the pointer this frame, if any, for the gliding
     /// hover wash.
     static RAIL_HOVER: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+    /// Whether the rail is folded to icons this frame.
+    static RAIL_COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The heading of the section being drawn. A section's own first title
     /// that says the same thing is skipped, so no heading is repeated.
     static HEADING: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     /// The card the settings of the section being drawn sit in, if any.
     static CARD: std::cell::RefCell<Option<Card>> = const { std::cell::RefCell::new(None) };
+    /// Whether the page being drawn is New View, where sliders are short
+    /// tracks at the right of their row rather than the full column.
+    static NEW_VIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Room inside a card: from its edges to the settings on it, and above and
 /// below each setting.
 const CARD_PAD_X: f32 = 16.0;
-const ROW_PAD_Y: f32 = 12.0;
+const ROW_PAD_Y: f32 = 16.0;
 
 /// A rounded panel behind a group of settings, one setting to a row with a
 /// hairline between rows. Its background is painted when the group ends,
@@ -816,7 +1053,7 @@ impl SettingsApp {
         }
         // A card that ends on loose content rather than a row still gets
         // the padding a row would have left under itself.
-        if (ui.cursor().top() - card.row_end).abs() > 0.5 {
+        if card.rows == 0 || (ui.cursor().top() - card.row_end).abs() > 0.5 {
             ui.add_space(ROW_PAD_Y - ui.spacing().item_spacing.y);
         }
         let rect = Rect::from_min_max(
@@ -825,7 +1062,7 @@ impl SettingsApp {
         );
         card.painter.set(card.slot, {
             let mut shape =
-                egui::epaint::RectShape::filled(rect, Rounding::same(12.0), theme::card());
+                egui::epaint::RectShape::filled(rect, Rounding::same(9.0), theme::card());
             shape.stroke = Stroke::new(1.0, theme::divider());
             shape
         });
@@ -884,10 +1121,13 @@ impl SettingsApp {
         let gap = CARD.with(|c| match c.borrow_mut().as_mut() {
             Some(card) => {
                 card.depth = card.depth.saturating_sub(1);
-                if card.depth == 0 {
-                    card.row_end = ui.cursor().top() + ROW_PAD_Y;
-                }
-                (card.depth == 0).then_some(ROW_PAD_Y)
+                // egui advances past the widget by item_spacing already.
+                // Count that space once, keeping the divider midway between rows.
+                (card.depth == 0).then(|| {
+                    let remaining = ROW_PAD_Y - ui.spacing().item_spacing.y;
+                    card.row_end = ui.cursor().top() + remaining;
+                    remaining
+                })
             }
             None => Some(loose),
         });
@@ -905,8 +1145,8 @@ impl SettingsApp {
 }
 
 pub struct SettingsApp {
+    view_wave: view_wave::Transition,
     config: Arc<RwLock<AppConfig>>,
-    temp_text: String,
     /// Index into [`PAGES`].
     active: usize,
     /// Whether the notch's pages are showing under its row in the rail.
@@ -940,6 +1180,20 @@ pub struct SettingsApp {
     native_notification_action: Option<NativeNotificationAction>,
     /// The shortcut being recorded, if any.
     recording_hotkey: Option<usize>,
+    /// The last save failed. The edit stays in memory and the last good
+    /// file stays on disk until Retry or the next change saves.
+    save_error: bool,
+    /// Short interaction sounds, off the UI thread.
+    sound: sound::Sound,
+    /// The What’s new panel is open.
+    news_open: bool,
+    /// The New View finder, while open.
+    finder: Option<Finder>,
+    /// Undo and redo for edits made on the pages.
+    history: history::History,
+    /// Bumped on each press and focus change; edits in one gesture join.
+    gesture: u64,
+    last_focus: Option<egui::Id>,
 }
 
 /// A strong ease-out — the same shape as `cubic-bezier(0.23, 1, 0.32, 1)`.
@@ -997,22 +1251,30 @@ impl SettingsApp {
         on_screen: bool,
     ) -> Self {
         crate::startup_log::record_event("settings_gui_created");
+        // The catalogue is compiled in; a bad card is a build mistake.
+        debug_assert_eq!(
+            announcements::validate(announcements::RELEASES, announcements::UNRELEASED),
+            Ok(())
+        );
         *EGUI_CTX.write() = Some(cc.egui_ctx.clone());
-        setup_custom_fonts(&cc.egui_ctx);
+        Self::with_context(&cc.egui_ctx, config, on_screen)
+    }
 
-        let mut style = (*cc.egui_ctx.style()).clone();
+    fn with_context(ctx: &egui::Context, config: Arc<RwLock<AppConfig>>, on_screen: bool) -> Self {
+        setup_custom_fonts(ctx);
+
+        let mut style = (*ctx.style()).clone();
         // Spacing, padding and type are set with the palette, in
         // theme::apply_style.
         style.spacing.slider_width = 240.0;
         // Nothing here is text to copy, and selectable labels would swallow
         // the drags that move the window by its title bar.
         style.interaction.selectable_labels = false;
-        cc.egui_ctx.set_style(style);
+        ctx.set_style(style);
 
-        let current_text = config.read().text.clone();
         Self {
+            view_wave: view_wave::Transition::default(),
             config,
-            temp_text: current_text,
             active: 0,
             notch_open: true,
             jump: None,
@@ -1023,9 +1285,16 @@ impl SettingsApp {
             on_screen,
             query: String::new(),
             blurred: None,
-            logo: load_logo(&cc.egui_ctx),
+            logo: load_logo(ctx),
             native_notification_action: None,
             recording_hotkey: None,
+            save_error: false,
+            sound: sound::Sound::new(),
+            news_open: false,
+            finder: None,
+            history: history::History::default(),
+            gesture: 0,
+            last_focus: None,
         }
     }
 
@@ -1107,14 +1376,14 @@ impl SettingsApp {
         Self::row_begin(ui);
         ui.label(
             RichText::new(label)
-                .font(theme::medium(theme::SIZE_LABEL))
+                .font(theme::setting_label())
                 .color(theme::text_primary()),
         );
         if let Some(h) = help {
             ui.add_space(2.0);
             ui.label(
                 RichText::new(h)
-                    .size(theme::SIZE_HELP)
+                    .font(theme::help_font())
                     .color(theme::text_secondary()),
             );
         }
@@ -1123,8 +1392,24 @@ impl SettingsApp {
             // A slider under a heading runs the full width of the column, so
             // the sliders on a page share both their edges.
             ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
-            ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_VALUE_WIDTH).max(160.0);
-            add_contents(ui);
+            let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(160.0);
+            if NEW_VIEW.with(|v| v.get()) {
+                // The controls sit in a column at the right, so a row reads
+                // label, then value, and the tracks stay short.
+                let column = (SLIDER_LABEL_WIDTH + COMPACT_TRACK + SLIDER_VALUE_WIDTH)
+                    .min(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add_space(ui.available_width() - column);
+                    ui.vertical(|ui| {
+                        ui.set_width(column);
+                        ui.spacing_mut().slider_width = column - SLIDER_VALUE_WIDTH;
+                        add_contents(ui);
+                    });
+                });
+            } else {
+                ui.spacing_mut().slider_width = full;
+                add_contents(ui);
+            }
         });
         Self::row_end(ui, 18.0);
     }
@@ -1183,9 +1468,17 @@ impl SettingsApp {
                     theme::text_secondary(),
                 );
                 ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
-                ui.spacing_mut().slider_width =
-                    (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
-                ui.add(slider).changed()
+                let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
+                if NEW_VIEW.with(|v| v.get()) {
+                    // Pushed to the right edge; a right-to-left row would
+                    // put the value box before the track.
+                    ui.add_space(full - full.min(COMPACT_TRACK));
+                    ui.spacing_mut().slider_width = full.min(COMPACT_TRACK);
+                    ui.add(slider).changed()
+                } else {
+                    ui.spacing_mut().slider_width = full;
+                    ui.add(slider).changed()
+                }
             })
             .inner;
         Self::row_end(ui, 0.0);
@@ -1201,43 +1494,46 @@ impl SettingsApp {
         help: Option<&str>,
         add_contents: impl FnOnce(&mut egui::Ui),
     ) {
+        Self::setting_row(ui, label, help, controls::DROPDOWN_WIDTH, 16., add_contents);
+    }
+
+    /// Measure the entire label block before placing the control so even
+    /// wrapped descriptions share a vertical center with their control.
+    fn setting_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        control_width: f32,
+        loose_gap: f32,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
         Self::row_begin(ui);
         ui.horizontal(|ui| {
-            let text_width = (ui.available_width() - controls::DROPDOWN_WIDTH - 24.0).max(140.0);
-            ui.vertical(|ui| {
-                ui.set_width(text_width);
-                ui.label(
-                    RichText::new(label)
-                        .font(theme::medium(theme::SIZE_LABEL))
-                        .color(theme::text_primary()),
-                );
-                if let Some(h) = help {
-                    ui.add_space(2.0);
+            let title = RichText::new(label)
+                .font(theme::setting_label())
+                .color(theme::text_primary());
+            if let Some(help) = help {
+                let text_width = (ui.available_width() - control_width - 24.).max(140.);
+                ui.vertical(|ui| {
+                    ui.set_width(text_width);
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.label(title);
                     ui.label(
-                        RichText::new(h)
-                            .size(theme::SIZE_HELP)
+                        RichText::new(help)
+                            .font(theme::help_font())
                             .color(theme::text_secondary()),
                     );
-                }
-            });
+                });
+            } else {
+                ui.label(title);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
         });
-        Self::row_end(ui, 16.0);
+        Self::row_end(ui, loose_gap);
     }
 
     fn row_inline(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
-        Self::row_begin(ui);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(label)
-                    .font(theme::medium(theme::SIZE_LABEL))
-                    .color(theme::text_primary()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                add_contents(ui);
-            });
-        });
-        Self::row_end(ui, 12.0);
+        Self::setting_row(ui, label, None, 0., 12., add_contents);
     }
 
     // -- chrome ----------------------------------------------------------
@@ -1249,14 +1545,22 @@ impl SettingsApp {
             Vec2::new(ui.available_width(), 36.0),
             Sense::click_and_drag(),
         );
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("brand_rect"), rect));
         if response.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
-        let mark = Rect::from_min_size(
-            rect.left_center() - Vec2::new(-4.0, 13.0),
-            Vec2::splat(26.0),
-        );
+        let compact = RAIL_COMPACT.with(|c| c.get());
+        let mark = if compact {
+            Rect::from_center_size(rect.center(), Vec2::splat(26.0))
+        } else {
+            Rect::from_min_size(
+                rect.left_center() - Vec2::new(-4.0, 13.0),
+                Vec2::splat(26.0),
+            )
+        };
         if let Some(logo) = logo {
             ui.painter().image(
                 logo.id(),
@@ -1265,26 +1569,21 @@ impl SettingsApp {
                 Color32::WHITE,
             );
         }
-        let text_x = mark.right() + 10.0;
+        if compact {
+            return;
+        }
         ui.painter().text(
-            egui::pos2(text_x, rect.center().y - 7.0),
+            egui::pos2(mark.right() + 12., rect.center().y),
             Align2::LEFT_CENTER,
             "Venu",
-            egui::FontId::proportional(14.5),
+            theme::semibold(21.),
             theme::text_primary(),
-        );
-        ui.painter().text(
-            egui::pos2(text_x, rect.center().y + 9.0),
-            Align2::LEFT_CENTER,
-            "Settings",
-            egui::FontId::proportional(11.0),
-            theme::text_tertiary(),
         );
     }
 
     /// The search box. Typing filters the rail down to the tabs that match.
     fn draw_search(ui: &mut egui::Ui, query: &mut String, id: egui::Id) {
-        let height = 32.0;
+        let height = 36.0;
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let focused = ui.memory(|m| m.has_focus(id));
@@ -1308,9 +1607,18 @@ impl SettingsApp {
             theme::text_tertiary(),
         );
 
+        if query.is_empty() {
+            ui.painter().text(
+                rect.right_center() - Vec2::new(10., 0.),
+                Align2::RIGHT_CENTER,
+                "Ctrl F",
+                theme::medium(11.),
+                theme::text_tertiary(),
+            );
+        }
         let field = Rect::from_min_max(
             rect.left_top() + Vec2::new(28.0, 0.0),
-            rect.right_bottom() - Vec2::new(if query.is_empty() { 8.0 } else { 28.0 }, 0.0),
+            rect.right_bottom() - Vec2::new(if query.is_empty() { 44.0 } else { 28.0 }, 0.0),
         );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1323,7 +1631,7 @@ impl SettingsApp {
                 .hint_text(RichText::new("Search settings").color(theme::text_tertiary()))
                 .frame(false)
                 .desired_width(field.width())
-                .font(egui::FontId::proportional(12.5))
+                .font(theme::medium(13.))
                 .margin(Margin::symmetric(2.0, 0.0)),
         );
 
@@ -1356,7 +1664,50 @@ impl SettingsApp {
         selected: bool,
     ) -> (Rect, bool) {
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(
+                width,
+                if RAIL_COMPACT.with(|c| c.get()) {
+                    34.
+                } else {
+                    40.
+                },
+            ),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+        });
+        if RAIL_COMPACT.with(|c| c.get()) {
+            // Icons only: the name moves to a tooltip and the screen-reader
+            // label above.
+            if response.hovered() && !selected {
+                RAIL_HOVER.with(|h| h.set(Some(rect)));
+            }
+            let tone = if selected {
+                theme::accent()
+            } else {
+                theme::text_secondary()
+            };
+            match icon {
+                Some(icon) => paint_icon(ui.painter(), icon, rect.center(), tone),
+                None => {
+                    // A child row: its initial, smaller, so it reads as
+                    // belonging under the row above.
+                    let initial: String = label.chars().take(1).collect();
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        initial,
+                        egui::FontId::proportional(theme::SIZE_HELP),
+                        tone,
+                    );
+                }
+            }
+            let response = response.on_hover_text(label);
+            ui.add_space(1.0);
+            return (rect, response.clicked());
+        }
 
         // The hover wash is not painted here: one wash glides between
         // rows, painted by the caller with [`Self::paint_rail_hover`].
@@ -1364,27 +1715,37 @@ impl SettingsApp {
             RAIL_HOVER.with(|h| h.set(Some(rect)));
         }
         let tone = if selected {
-            theme::text_primary()
+            theme::accent_text()
         } else {
             theme::text_secondary()
         };
-
         let mut x = rect.left() + 12.0;
         if let Some(icon) = icon {
             let glyph_tone = if selected { theme::accent() } else { tone };
             paint_icon(
                 ui.painter(),
                 icon,
-                egui::pos2(x + 2.0, rect.center().y),
+                egui::pos2(x + 9.0, rect.center().y),
                 glyph_tone,
             );
         }
         // A row without an icon is a child row: its label lines up with its
         // parent's, which is what makes the indent read as belonging.
-        x += 20.0;
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), tone);
+        x += 30.0;
+        let galley = ui.painter().layout_no_wrap(
+            label.to_owned(),
+            // The picked row sits one weight above the rest, as in the
+            // prototype (460 → 560). Light body text is Regular, so it takes
+            // Medium; dark body text is already Medium, so it takes SemiBold.
+            if !selected {
+                theme::body_font()
+            } else if theme::bg().r() >= 128 {
+                theme::medium(14.)
+            } else {
+                theme::semibold(14.)
+            },
+            tone,
+        );
         let label_width = galley.size().x;
         ui.painter().galley(
             egui::pos2(x, rect.center().y - galley.size().y * 0.5),
@@ -1408,23 +1769,18 @@ impl SettingsApp {
     /// Paint the rail's selection pill at `target`, gliding from wherever it
     /// was. Only the vertical position moves: rows are all one size.
     fn paint_rail_pill(ui: &egui::Ui, pill: egui::layers::ShapeIdx, target: Rect, key: &str) {
-        let y = ui
-            .ctx()
-            .animate_value_with_time(egui::Id::new(key), target.top(), 0.2);
+        let y = motion::animate(
+            ui.ctx(),
+            egui::Id::new(key),
+            target.top(),
+            motion::RAIL_SECS,
+            motion::GLIDE,
+            true,
+        );
         let moved = Rect::from_min_size(egui::pos2(target.left(), y), target.size());
         ui.painter().set(
             pill,
-            egui::Shape::Vec(vec![
-                egui::Shape::rect_filled(moved, Rounding::same(8.0), theme::accent_wash()),
-                egui::Shape::rect_filled(
-                    Rect::from_min_size(
-                        moved.left_top() + Vec2::new(0.0, 8.0),
-                        Vec2::new(2.5, moved.height() - 16.0),
-                    ),
-                    Rounding::same(2.0),
-                    theme::accent(),
-                ),
-            ]),
+            egui::Shape::rect_filled(moved, Rounding::same(9.), theme::accent_wash()),
         );
     }
 
@@ -1479,14 +1835,43 @@ impl SettingsApp {
         active: usize,
         cfg: &AppConfig,
         notch_open: &mut bool,
+        view: SettingsView,
     ) -> Option<usize> {
         let hover = ui.painter().add(egui::Shape::Noop);
         let pill = ui.painter().add(egui::Shape::Noop);
         let mut target = None;
         let mut picked = None;
 
-        if cfg.notch.enabled {
-            let in_notch = active < NOTCH_PAGES;
+        if cfg.notch.enabled && view != SettingsView::Old {
+            Self::rail_group_label(ui, "Notch");
+            for (index, icon) in [
+                Icon::Appearance,
+                Icon::Layout,
+                Icon::Behaviour,
+                Icon::Widgets,
+                Icon::Notifications,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (rect, clicked) = Self::rail_row(
+                    ui,
+                    Some(icon),
+                    NEW_PAGES[index].title,
+                    None,
+                    index == active,
+                );
+                if index == active {
+                    target = Some(rect)
+                }
+                if clicked {
+                    picked = Some(index)
+                }
+            }
+        } else if cfg.notch.enabled {
+            let pages = pages_for(view);
+            let notch_count = notch_pages(view);
+            let in_notch = active < notch_count;
             let t = ui.ctx().animate_bool_with_time(
                 egui::Id::new("notch_tree"),
                 *notch_open,
@@ -1503,11 +1888,13 @@ impl SettingsApp {
                 None,
                 in_notch && !*notch_open,
             );
-            Self::paint_chevron(
-                ui.painter(),
-                row.right_center() - Vec2::new(16.0, 0.0),
-                open,
-            );
+            if !RAIL_COMPACT.with(|c| c.get()) {
+                Self::paint_chevron(
+                    ui.painter(),
+                    row.right_center() - Vec2::new(16.0, 0.0),
+                    open,
+                );
+            }
             if clicked {
                 *notch_open = !*notch_open;
             }
@@ -1521,7 +1908,7 @@ impl SettingsApp {
             let full = ui
                 .ctx()
                 .data(|d| d.get_temp::<f32>(full_id))
-                .unwrap_or(41.0 * NOTCH_PAGES as f32);
+                .unwrap_or(41.0 * notch_count as f32);
             let shown = full * open;
             if shown > 0.5 {
                 let width = ui.available_width();
@@ -1533,7 +1920,7 @@ impl SettingsApp {
                 );
                 child.set_clip_rect(area.intersect(ui.clip_rect()));
                 child.multiply_opacity(open);
-                for (index, page) in PAGES.iter().enumerate().take(NOTCH_PAGES) {
+                for (index, page) in pages.iter().enumerate().take(notch_count) {
                     let selected = active == index;
                     let (rect, clicked) =
                         Self::rail_row(&mut child, None, page.title, None, selected);
@@ -1549,8 +1936,11 @@ impl SettingsApp {
             }
         }
 
-        for (index, page) in PAGES.iter().enumerate().skip(NOTCH_PAGES) {
-            if index == SETTINGS_PAGE || !page.feature.enabled(cfg) {
+        if view != SettingsView::Old && (cfg.overlay_enabled || cfg.flash.enabled) {
+            Self::rail_group_label(ui, "On screen");
+        }
+        for (index, page) in pages_for(view).iter().enumerate().skip(notch_pages(view)) {
+            if index == prefs_page(view) || !page.feature.enabled(cfg) {
                 continue;
             }
             let icon = match page.feature {
@@ -1574,16 +1964,122 @@ impl SettingsApp {
         picked
     }
 
-    /// The Settings row, drawn under the features. Returns whether it was
-    /// clicked.
-    fn draw_settings_row(ui: &mut egui::Ui, active: usize) -> bool {
+    /// A quiet group heading in New View's rail.
+    fn rail_group_label(ui: &mut egui::Ui, label: &str) {
+        if !RAIL_COMPACT.with(|c| c.get()) {
+            ui.add_space(12.);
+            let (r, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.), Sense::hover());
+            ui.painter().text(
+                r.left_center() + Vec2::new(12., 0.),
+                Align2::LEFT_CENTER,
+                label,
+                theme::medium(12.),
+                theme::text_tertiary(),
+            );
+        }
+    }
+
+    fn github_card(ui: &mut egui::Ui, compact: bool) {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.), Sense::click());
+        let label = "Star on GitHub";
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Star on GitHub · Open Venu in your browser");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
+        let p = ui.painter();
+        let fill = if response.is_pointer_button_down_on() {
+            theme::surface_active()
+        } else if response.hovered() {
+            theme::surface_hover()
+        } else {
+            theme::card()
+        };
+        let stroke = if response.has_focus() {
+            Stroke::new(1.5, theme::accent())
+        } else {
+            Stroke::new(1., theme::outline())
+        };
+        p.rect(rect, Rounding::same(9.), fill, stroke);
+        let center = if compact {
+            rect.center()
+        } else {
+            rect.left_center() + Vec2::new(22., 0.)
+        };
+        Self::gold_star(p, center, 9.);
+        if !compact {
+            p.text(
+                rect.left_center() + Vec2::new(40., 0.),
+                Align2::LEFT_CENTER,
+                label,
+                theme::medium(14.),
+                theme::text_primary(),
+            );
+            let tip = rect.right_center() + Vec2::new(-15., -4.);
+            let ink = Stroke::new(1.4, theme::text_secondary());
+            for delta in [Vec2::new(-8., 8.), Vec2::new(-7., 0.), Vec2::new(0., 7.)] {
+                p.line_segment([tip, tip + delta], ink);
+            }
+        }
+        if response.clicked() {
+            sound::offer(ui.ctx(), sound::Cue::Click);
+            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                "https://github.com/imnakul/venu---Dynamic-Notch-for-Windows",
+            ));
+        }
+    }
+
+    fn sidebar_footer(ui: &mut egui::Ui, compact: bool) {
+        let (area, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.), Sense::hover());
+        let greeting = "Jai Shree Krishna";
+        let footer_font = egui::FontId::proportional(12.);
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        response.on_hover_text(format!("{greeting} ♥\nVenu {version}"));
+        let heart = if compact {
+            area.center()
+        } else {
+            area.right_center() - Vec2::new(9., 0.)
+        };
+        if !compact {
+            ui.painter().text(
+                area.left_center() + Vec2::new(6., 0.),
+                Align2::LEFT_CENTER,
+                version,
+                egui::FontId::proportional(12.),
+                theme::text_secondary(),
+            );
+            ui.painter().text(
+                heart - Vec2::new(10., 0.),
+                Align2::RIGHT_CENTER,
+                greeting,
+                footer_font.clone(),
+                theme::text_secondary(),
+            );
+        }
+        ui.painter().text(
+            heart,
+            Align2::CENTER_CENTER,
+            "♥",
+            footer_font,
+            if theme::bg().r() >= 128 {
+                Color32::from_rgb(189, 46, 86)
+            } else {
+                Color32::from_rgb(255, 118, 147)
+            },
+        );
+    }
+
+    /// Settings stays above the footer when navigation scrolls.
+    fn draw_settings_row(ui: &mut egui::Ui, active: usize, view: SettingsView) -> bool {
         let hover = ui.painter().add(egui::Shape::Noop);
         let pill = ui.painter().add(egui::Shape::Noop);
-        let selected = active == SETTINGS_PAGE;
+        let selected = active == prefs_page(view);
         let (rect, clicked) = Self::rail_row(
             ui,
             Some(Icon::Gear),
-            PAGES[SETTINGS_PAGE].title,
+            pages_for(view)[prefs_page(view)].title,
             None,
             selected,
         );
@@ -1606,8 +2102,13 @@ impl SettingsApp {
     }
 
     /// The rail while searching: one row per matching section.
-    fn draw_results(ui: &mut egui::Ui, query: &str, cfg: &AppConfig) -> Option<(usize, usize)> {
-        let hits = search(query, cfg);
+    fn draw_results(
+        ui: &mut egui::Ui,
+        query: &str,
+        cfg: &AppConfig,
+        view: SettingsView,
+    ) -> Option<(usize, usize)> {
+        let hits = search_in(view, query, cfg);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             ui.label(
@@ -1616,7 +2117,7 @@ impl SettingsApp {
                     1 => "1 result".to_owned(),
                     n => format!("{n} results"),
                 })
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_tertiary()),
             );
         });
@@ -1627,7 +2128,7 @@ impl SettingsApp {
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new("Try a setting's name, like \"blur\", \"font\" or \"monitor\".")
-                        .size(theme::SIZE_HELP)
+                        .font(theme::help_font())
                         .color(theme::text_secondary()),
                 );
             });
@@ -1637,7 +2138,7 @@ impl SettingsApp {
         let hover = ui.painter().add(egui::Shape::Noop);
         let mut picked = None;
         for (p, s) in hits {
-            let page = &PAGES[p];
+            let page = &pages_for(view)[p];
             let icon = match page.feature {
                 Feature::Notch => Icon::Notch,
                 Feature::Banner => Icon::Monitor,
@@ -1662,6 +2163,17 @@ impl SettingsApp {
     /// Draws one section, with the heading readers of `HEADING` expect.
     fn draw_section(ui: &mut egui::Ui, section: &Section, cx: &mut PageCtx<'_>) {
         HEADING.with(|h| h.set(section.title));
+        NEW_VIEW.with(|v| v.set(cx.cfg.settings_window.view != SettingsView::Old));
+        if cx.cfg.settings_window.view != SettingsView::Old
+            && matches!(
+                section.title,
+                "Shape" | "Surface" | "Typography" | "Effects"
+            )
+        {
+            (section.draw)(ui, cx);
+            HEADING.with(|h| h.set(""));
+            return;
+        }
         // The section's settings sit on a card, inset from its edges.
         let left = ui.cursor().left();
         let right = left + ui.available_width();
@@ -1734,43 +2246,92 @@ impl SettingsApp {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
+    fn gold_star(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
+        let mut mesh = egui::Mesh::default();
+        let mut rim = Vec::with_capacity(10);
+        let mut vertex = |offset: Vec2| {
+            let p = offset / radius;
+            let gold = lerp_color(
+                Color32::from_rgb(255, 230, 100),
+                Color32::from_rgb(255, 157, 12),
+                (p.y + 1.) * 0.5,
+            );
+            mesh.colored_vertex(center + offset, gold);
+        };
+        vertex(Vec2::ZERO);
+        for i in 0..10 {
+            let angle = (i as f32 * 0.2 - 0.5) * std::f32::consts::PI;
+            let offset = Vec2::angled(angle) * radius * if i % 2 == 0 { 1. } else { 0.51 };
+            vertex(offset);
+            rim.push(center + offset);
+        }
+        for i in 0..10 {
+            mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+        }
+        painter.add(egui::Shape::closed_line(
+            rim,
+            Stroke::new(2., Color32::from_rgb(160, 93, 6)),
+        ));
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
     /// The page heading, which doubles as the window's title bar: it moves
-    /// the window and carries the pin, minimise and close buttons.
+    /// the window and carries the view selector, bell and window controls.
     fn draw_title_bar(
         ui: &mut egui::Ui,
         page: &Page,
-        pinned: &mut bool,
-        click_through: bool,
+        view: SettingsView,
+        unread: usize,
     ) -> TitleAction {
-        let (bar, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
+        let (bar, _) = ui.allocate_exact_size(
+            Vec2::new(
+                ui.available_width(),
+                if ui.ctx().screen_rect().height() < 560. {
+                    44.
+                } else {
+                    56.
+                },
+            ),
+            Sense::hover(),
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("header_bottom"), bar.bottom()));
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         let drag = ui.interact(bar, egui::Id::new("title_drag"), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
         ui.painter().text(
-            bar.left_center() + Vec2::new(0.0, 4.0),
+            bar.left_center(),
             Align2::LEFT_CENTER,
             page.title,
             theme::semibold(theme::SIZE_TITLE),
             theme::text_primary(),
         );
 
-        let mut action = TitleAction::None;
+        let mut action = if drag.double_clicked() {
+            TitleAction::Maximize(!maximized)
+        } else {
+            TitleAction::None
+        };
         let controls = [
             (Glyph::Close, "Hide to tray"),
-            (Glyph::Minimize, "Minimise"),
             (
-                Glyph::Pin,
-                if *pinned {
-                    "Floating above other windows — click to unpin"
+                if maximized {
+                    Glyph::Restore
                 } else {
-                    "Keep this window above others"
+                    Glyph::Maximize
+                },
+                if maximized {
+                    "Restore window"
+                } else {
+                    "Maximize window"
                 },
             ),
+            (Glyph::Minimize, "Minimise"),
         ];
-        let mut right = bar.right() + 6.0;
+        let mut right = bar.right();
         for (glyph, tip) in controls {
             let rect = Rect::from_min_size(
                 egui::pos2(right - 34.0, bar.center().y - 14.0),
@@ -1792,10 +2353,8 @@ impl SettingsApp {
                 ui.painter()
                     .rect_filled(rect, Rounding::same(7.0), wash.gamma_multiply(hover));
             }
-            let lit = glyph == Glyph::Pin && *pinned;
-            let tone = if lit {
-                theme::accent()
-            } else if hover > 0.5 {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+            let tone = if response.has_focus() || hover > 0.5 {
                 theme::text_primary()
             } else {
                 theme::text_secondary()
@@ -1806,71 +2365,144 @@ impl SettingsApp {
                 action = match glyph {
                     Glyph::Close => TitleAction::Hide,
                     Glyph::Minimize => TitleAction::Minimize,
-                    _ => {
-                        *pinned = !*pinned;
-                        TitleAction::Pin
-                    }
+                    Glyph::Maximize | Glyph::Restore => TitleAction::Maximize(!maximized),
+                    Glyph::Search => unreachable!(),
                 };
             }
         }
 
-        // Ways out, always within reach: switch click-through off, or put
-        // every notch control back to its default.
-        let mut x = right - 6.0;
-        let mut pill = |label: &str, tip: &str, lit: bool, id: &str| -> bool {
-            let galley = ui.painter().layout_no_wrap(
-                label.to_owned(),
-                egui::FontId::proportional(12.0),
-                theme::text_primary(),
-            );
-            let w = galley.size().x + 24.0;
-            let rect =
-                Rect::from_min_size(egui::pos2(x - w, bar.center().y - 13.0), Vec2::new(w, 26.0));
-            x -= w + 8.0;
-            let response = ui
-                .interact(rect, egui::Id::new(("title_pill", id)), Sense::click())
-                .on_hover_text(tip)
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let hover =
-                ui.ctx()
-                    .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
-            let fill = if lit {
-                theme::accent().gamma_multiply(0.75 + 0.25 * hover)
+        // The bell: What's new, with a dot while any card is unread.
+        let bell = Rect::from_min_size(
+            egui::pos2(right - 34.0, bar.center().y - 14.0),
+            Vec2::new(34.0, 28.0),
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("title_bell_rect"), bell));
+        let bell_response = ui
+            .interact(bell, egui::Id::new("title_bell"), Sense::click())
+            .on_hover_text(if unread > 0 {
+                "What’s new — unread updates"
             } else {
-                theme::surface().gamma_multiply(1.0 + hover)
-            };
-            ui.painter().rect_filled(rect, Rounding::same(13.0), fill);
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(12.0),
-                if lit {
-                    theme::on_accent()
-                } else {
-                    theme::text_primary()
-                },
+                "What’s new"
+            });
+        let bell_hover = ui.ctx().animate_bool_with_time(
+            bell_response.id.with("hover"),
+            bell_response.hovered(),
+            0.1,
+        );
+        if bell_hover > 0.001 {
+            ui.painter().rect_filled(
+                bell,
+                Rounding::same(7.0),
+                theme::surface_active().gamma_multiply(bell_hover),
             );
-            response.clicked()
-        };
-        if pill(
-            "Reset controls",
-            "Put opening, closing, click-through, the menu and the wheel back to their defaults",
-            false,
-            "reset",
-        ) {
-            action = TitleAction::ResetControls;
         }
-        if click_through
-            && pill(
-                "Clicks pass through · Turn off",
-                "The notch lets clicks through to the window underneath. Turn that off.",
-                true,
-                "through",
-            )
-        {
-            action = TitleAction::ClickThroughOff;
+        paint_bell(
+            ui.painter(),
+            bell.center(),
+            if bell_hover > 0.5 {
+                theme::text_primary()
+            } else {
+                theme::text_secondary()
+            },
+        );
+        if unread > 0 {
+            ui.painter()
+                .circle_filled(bell.center() + Vec2::new(6.0, -6.0), 3.5, theme::accent());
         }
+        if bell_response.clicked() {
+            action = TitleAction::News;
+        }
+
+        // Each icon describes the arrangement of the preview and controls.
+        const CELL: f32 = 42.;
+        let width = VIEW_OPTIONS.len() as f32 * CELL;
+        // Match the content column, which excludes the navigation rail.
+        let switch = Rect::from_center_size(bar.center(), Vec2::new(width, 36.));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("title_bar_rect"), bar));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("title_view_switch_rect"), switch));
+        ui.painter().rect(
+            switch,
+            Rounding::same(9.),
+            theme::field(),
+            Stroke::new(1., theme::divider()),
+        );
+        let at = VIEW_OPTIONS
+            .iter()
+            .position(|(v, _)| *v == view)
+            .unwrap_or(1);
+        let glide = motion::animate(
+            ui.ctx(),
+            egui::Id::new("view_switch"),
+            at as f32,
+            motion::SWITCH_SECS,
+            motion::GLIDE,
+            true,
+        );
+        let thumb = Rect::from_min_size(
+            switch.min + Vec2::new(4. + glide * CELL, 4.),
+            Vec2::new(CELL - 8., 28.),
+        );
+        ui.painter()
+            .rect_filled(thumb, Rounding::same(7.), theme::surface_active());
+        for (i, (option, label)) in VIEW_OPTIONS.into_iter().enumerate() {
+            let cell = Rect::from_min_size(
+                switch.min + Vec2::new(i as f32 * CELL, 0.),
+                Vec2::new(CELL, 36.),
+            );
+            let response = ui
+                .interact(cell, egui::Id::new(("view_switch", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label);
+            let selected = view == option;
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+            });
+            let ink = if selected || response.hovered() {
+                theme::text_primary()
+            } else {
+                theme::text_secondary()
+            };
+            let rect = Rect::from_center_size(cell.center(), Vec2::new(17., 14.));
+            let stroke = Stroke::new(1.4, ink);
+            let p = ui.painter();
+            p.rect_stroke(rect, Rounding::same(2.5), stroke);
+            match option {
+                SettingsView::Old => {
+                    for y in [-2.3, 2.3] {
+                        p.hline(
+                            rect.left() + 3.5..=rect.right() - 3.5,
+                            rect.center().y + y,
+                            stroke,
+                        );
+                    }
+                }
+                SettingsView::New => {
+                    p.hline(rect.x_range(), rect.center().y, stroke);
+                }
+                SettingsView::Experimental => {
+                    p.vline(rect.center().x + 1., rect.y_range(), stroke);
+                }
+            }
+            if response.has_focus() {
+                p.rect_stroke(
+                    cell.shrink(3.),
+                    Rounding::same(6.),
+                    Stroke::new(1.5, theme::accent()),
+                );
+            }
+            if response.clicked() && !selected {
+                action = TitleAction::SwitchView(option);
+            }
+        }
+        Self::gold_star(
+            ui.painter(),
+            egui::pos2(switch.right(), switch.top().max(12.)),
+            10.5,
+        );
         action
     }
 
@@ -1894,6 +2526,18 @@ impl SettingsApp {
 
     fn tab_notch_style(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         Self::sec_notch_look(ui, cx.cfg, cx.changed);
+    }
+
+    fn tab_notch_surface(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        Self::sec_notch_surface(ui, cx.cfg, cx.changed);
+    }
+
+    fn tab_notch_type(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        Self::sec_notch_type(ui, cx.cfg, cx.changed);
+    }
+
+    fn tab_notch_timing(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        Self::sec_notch_delay(ui, cx.cfg, cx.changed);
     }
 
     fn tab_notch_layout(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
@@ -2007,7 +2651,7 @@ impl SettingsApp {
                 "The notch says when each round ends. Start, pause and skip from the Timer \
                  slide itself, or from here.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
     }
@@ -2055,7 +2699,7 @@ impl SettingsApp {
             };
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, tone);
-            ui.label(RichText::new(text).size(theme::SIZE_HELP).color(tone));
+            ui.label(RichText::new(text).font(theme::help_font()).color(tone));
             if !cal.source.trim().is_empty() && controls::small_button(ui, "Refresh now").clicked()
             {
                 calendar::refresh_now();
@@ -2132,7 +2776,7 @@ impl SettingsApp {
     }
 
     fn tab_edge_message(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::sec_marquee_message(ui, cx.temp_text, cx.cfg, cx.changed);
+        Self::sec_marquee_message(ui, cx.cfg, cx.changed);
     }
 
     fn tab_edge_style(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
@@ -2237,7 +2881,7 @@ impl SettingsApp {
                         column.add_space(2.0);
                         column.label(
                             RichText::new(hint)
-                                .size(theme::SIZE_HELP)
+                                .font(theme::help_font())
                                 .color(theme::text_secondary()),
                         );
                         if let Some(pct) = sample {
@@ -2250,7 +2894,7 @@ impl SettingsApp {
                             column.add_space(11.0);
                             column.label(
                                 RichText::new("Waiting for sample")
-                                    .size(theme::SIZE_HELP)
+                                    .font(theme::help_font())
                                     .color(theme::text_tertiary()),
                             );
                         }
@@ -2293,7 +2937,7 @@ impl SettingsApp {
                     );
                     ui.label(
                         RichText::new(format!("· {}", stats.power_hint()))
-                            .size(theme::SIZE_HELP)
+                            .font(theme::help_font())
                             .color(theme::text_secondary()),
                     );
                 });
@@ -2314,7 +2958,7 @@ impl SettingsApp {
             RichText::new(
                 "CPU and memory cover the entire PC. GPU is the busiest physical engine after combining its process readings.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
     }
@@ -2323,29 +2967,9 @@ impl SettingsApp {
     /// and a switch on the right. Returns whether the switch moved.
     fn feature_switch(ui: &mut egui::Ui, name: &str, about: Option<&str>, on: &mut bool) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
-            let text_width = (ui.available_width() - 64.0).max(160.0);
-            ui.vertical(|ui| {
-                ui.set_width(text_width);
-                ui.label(
-                    RichText::new(name)
-                        .font(theme::medium(theme::SIZE_LABEL))
-                        .color(theme::text_primary()),
-                );
-                if let Some(about) = about {
-                    ui.add_space(1.0);
-                    ui.label(
-                        RichText::new(about)
-                            .size(theme::SIZE_HELP)
-                            .color(theme::text_secondary()),
-                    );
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                changed = ui.toggle(on, "").changed();
-            });
+        Self::setting_row(ui, name, about, 40., 12., |ui| {
+            changed = ui.toggle(on, "").changed();
         });
-        ui.add_space(14.0);
         changed
     }
 
@@ -2362,24 +2986,42 @@ impl SettingsApp {
     fn tab_settings_appearance(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let win = &mut cx.cfg.settings_window;
 
-        Self::row_stacked(ui, "Accent colour", None, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for preset in ACCENT_PRESETS {
-                    if Self::accent_dot(ui, preset, win.accent == preset).clicked() {
-                        win.accent = preset;
-                        *cx.changed = true;
-                    }
-                }
-                ui.add_space(6.0);
-                if color_picker::color_picker_button(ui, "Custom accent", &mut win.accent).changed()
-                {
-                    win.accent[3] = 1.0;
+        Self::row_select(
+            ui,
+            "Settings theme",
+            Some("Changes this window only. The notch keeps its own colours."),
+            |ui| {
+                let options: Vec<(SettingsTheme, &str)> =
+                    SettingsTheme::ALL.iter().map(|t| (*t, t.label())).collect();
+                if let Some(picked) = controls::choice(ui, "settings_theme", win.theme, &options) {
+                    win.theme = picked;
                     *cx.changed = true;
                 }
-            });
+            },
+        );
+
+        // One line, swatches beside the label. The row lays out right to
+        // left, so the picker comes first and the swatches run in reverse.
+        Self::row_inline(ui, "Settings accent colour", |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if color_picker::color_picker_button(ui, "Custom accent", &mut win.accent).changed() {
+                win.accent[3] = 1.0;
+                *cx.changed = true;
+            }
+            ui.add_space(4.0);
+            for preset in ACCENT_PRESETS.iter().rev() {
+                if Self::accent_dot(ui, *preset, win.accent == *preset).clicked() {
+                    win.accent = *preset;
+                    *cx.changed = true;
+                }
+            }
         });
 
+        // Opaque themes have no glass, so the strength would do nothing.
+        // The saved value stays put for when glass comes back.
+        if win.theme != SettingsTheme::GlassTint {
+            return;
+        }
         Self::row_stacked(
             ui,
             "Glass strength",
@@ -2404,10 +3046,10 @@ impl SettingsApp {
 
     fn tab_settings_general(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let win = &mut cx.cfg.settings_window;
-        Self::row_inline(ui, "Float above other windows", |ui| {
+        Self::row_inline(ui, "Pin Settings above other windows", |ui| {
             if ui
                 .toggle(&mut win.pinned, "")
-                .on_hover_text("Also on the pin button at the top of every page")
+                .on_hover_text("Keep Settings above other windows")
                 .changed()
             {
                 ui.ctx()
@@ -2420,27 +3062,59 @@ impl SettingsApp {
             }
         });
 
+        Self::row_inline(ui, "Settings view", |ui| {
+            if let Some(to) = controls::choice(ui, "settings_view", win.view, &VIEW_OPTIONS) {
+                switch_view_request(ui.ctx(), to);
+            }
+        });
+        Self::row_inline(ui, "Interaction sounds", |ui| {
+            if ui.toggle(&mut win.interaction_sounds, "").changed() {
+                *cx.changed = true;
+            }
+        });
+        Self::row_inline(ui, "Reduce motion", |ui| {
+            if ui
+                .toggle(&mut win.reduce_motion, "")
+                .on_hover_text("Fades instead of moving. Windows' own setting also applies.")
+                .changed()
+            {
+                *cx.changed = true;
+            }
+        });
+        Self::row_inline(ui, "What’s new", |ui| {
+            if controls::small_button(ui, "Open").clicked() {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::new(NEWS_OPEN), true));
+            }
+        });
+
         let store = crate::autostart::managed_by_windows();
         // Why the last request did not stick, kept until the next one.
         let note_id = egui::Id::new("startup_note");
-        Self::row_inline(ui, "Start with Windows", |ui| {
-            let mut enabled = cx.cfg.launch_on_startup;
-            let check = ui.toggle(&mut enabled, "").on_hover_text(if store {
-                "Uses the Store app's Windows startup task"
-            } else {
-                "Registers venu.exe under your user's Run key, no admin rights needed"
-            });
-            if check.changed() {
-                let result = if enabled {
-                    crate::autostart::enable()
+        Self::setting_row(
+            ui,
+            "Start with Windows",
+            Some("Venu starts quietly in the tray when you sign in."),
+            40.,
+            12.,
+            |ui| {
+                let mut enabled = cx.cfg.launch_on_startup;
+                let check = ui.toggle(&mut enabled, "").on_hover_text(if store {
+                    "Uses the Store app's Windows startup task"
                 } else {
-                    crate::autostart::disable().map(|()| crate::autostart::StartupState::Off)
-                };
-                let note = match result {
-                    Ok(state) => {
-                        cx.cfg.launch_on_startup = state.is_on();
-                        *cx.changed = true;
-                        match state {
+                    "Registers venu.exe under your user's Run key, no admin rights needed"
+                });
+                if check.changed() {
+                    let result = if enabled {
+                        crate::autostart::enable()
+                    } else {
+                        crate::autostart::disable().map(|()| crate::autostart::StartupState::Off)
+                    };
+                    let note = match result {
+                        Ok(state) => {
+                            cx.cfg.launch_on_startup = state.is_on();
+                            *cx.changed = true;
+                            match state {
                             crate::autostart::StartupState::BlockedByUser => Some(
                                 "Venu is switched off in Windows Settings \u{203A} Apps \u{203A} \
                                  Startup. Switch it on there; Venu will not override your choice.",
@@ -2450,28 +3124,23 @@ impl SettingsApp {
                             }
                             _ => None,
                         }
-                    }
-                    Err(e) => {
-                        eprintln!("[settings] autostart toggle failed: {e}");
-                        Some("Windows did not accept the change. Try again, or use Settings \u{203A} Apps \u{203A} Startup.")
-                    }
-                };
-                ui.ctx().data_mut(|d| match note {
-                    Some(text) => d.insert_temp(note_id, text.to_owned()),
-                    None => d.remove::<String>(note_id),
-                });
-            }
-        });
-        ui.add_space(-8.0);
-        ui.label(
-            RichText::new("Venu starts quietly in the tray when you sign in.")
-                .size(theme::SIZE_HELP)
-                .color(theme::text_secondary()),
+                        }
+                        Err(e) => {
+                            eprintln!("[settings] autostart toggle failed: {e}");
+                            Some("Windows did not accept the change. Try again, or use Settings \u{203A} Apps \u{203A} Startup.")
+                        }
+                    };
+                    ui.ctx().data_mut(|d| match note {
+                        Some(text) => d.insert_temp(note_id, text.to_owned()),
+                        None => d.remove::<String>(note_id),
+                    });
+                }
+            },
         );
         if let Some(text) = ui.ctx().data(|d| d.get_temp::<String>(note_id)) {
             ui.label(
                 RichText::new(text)
-                    .size(theme::SIZE_HELP)
+                    .font(theme::help_font())
                     .color(Color32::from_rgb(244, 160, 92)),
             );
         }
@@ -2479,7 +3148,7 @@ impl SettingsApp {
             if let Some(cmd) = crate::autostart::registered_command() {
                 ui.label(
                     RichText::new(cmd)
-                        .size(theme::SIZE_HELP)
+                        .font(theme::help_font())
                         .color(theme::text_tertiary()),
                 );
             }
@@ -2489,7 +3158,7 @@ impl SettingsApp {
     fn tab_prefs_storage(ui: &mut egui::Ui, _cx: &mut PageCtx<'_>) {
         ui.label(
             RichText::new("Saved here as soon as you change anything.")
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
         ui.add_space(8.0);
@@ -2499,7 +3168,8 @@ impl SettingsApp {
         let mut readonly = shown.as_str();
         // Right to left: the button takes its width first and the path
         // fills what is left, so the row never runs past the card.
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        let row = Vec2::new(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(controls::Btn::new("Copy path"))
                 .on_hover_text("Copy the settings file path to the clipboard")
@@ -2518,6 +3188,87 @@ impl SettingsApp {
         });
     }
 
+    /// The New View stage for `page`: the widget chosen on the Widgets page
+    /// (or by the wheel), a shape tile under the pointer as a copy, and the
+    /// Banner line on the Banner page.
+    fn draw_stage(
+        ui: &mut egui::Ui,
+        cfg: &AppConfig,
+        page: &Page,
+        blocked: bool,
+        beside: bool,
+    ) -> notch_preview::StageAction {
+        let ctx = ui.ctx().clone();
+        let hovered: Option<ShapePreset> = ctx
+            .data(|d| d.get_temp(egui::Id::new("shape_hover_preset")))
+            .flatten()
+            .filter(|p| page.title == "Appearance" && *p != cfg.notch.shape.preset);
+        let copy;
+        let shown = match hovered {
+            Some(preset) => {
+                let mut c = cfg.clone();
+                c.notch.shape.apply_preset(preset);
+                copy = c;
+                &copy
+            }
+            None => cfg,
+        };
+        let order = cfg.notch.deck_order();
+        let on = cfg.notch.effective_slides();
+        let chosen: Option<SlideKind> = ctx
+            .data(|d| d.get_temp(egui::Id::new("deck_preview_kind")))
+            .flatten();
+        let chosen = chosen.or_else(|| {
+            (page.title == "Appearance" && on.contains(&SlideKind::Media))
+                .then_some(SlideKind::Media)
+        });
+        let widget = control_pages::deck_preview(chosen, &order, on);
+        let on_in_order: Vec<SlideKind> =
+            order.iter().copied().filter(|k| on.contains(k)).collect();
+        let banner = (page.feature == Feature::Banner).then(|| {
+            let colour = |c: [f32; 4]| {
+                Color32::from_rgba_unmultiplied(
+                    (c[0] * 255.0) as u8,
+                    (c[1] * 255.0) as u8,
+                    (c[2] * 255.0) as u8,
+                    (c[3] * 255.0) as u8,
+                )
+            };
+            let spacing = " ".repeat(cfg.phrase_spacing as usize);
+            notch_preview::Banner {
+                text: format!("{}{}{}", cfg.text, spacing, cfg.text),
+                bg: colour(cfg.colors.bg_color),
+                fg: colour(cfg.colors.text_color),
+                size: cfg.font.size,
+                italic: cfg.font.italic,
+                reminder: reminder_left(&ctx).is_some(),
+            }
+        });
+        if let Some(left) = reminder_left(&ctx) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        let enlarged = notch_preview::stage_state(&ctx).enlarged;
+        let available = ui.available_height();
+        let height = if beside {
+            (available - 18.).max(120.)
+        } else if enlarged {
+            (available - 6.0).max(120.0)
+        } else {
+            notch_preview::compact_height(available)
+        };
+        notch_preview::stage(
+            ui,
+            notch_preview::StageInput {
+                cfg: shown,
+                widget,
+                on: &on_in_order,
+                banner,
+                blocked,
+            },
+            height,
+        )
+    }
+
     fn draw_preview_bar(ui: &mut egui::Ui, cfg: &AppConfig) {
         ui.horizontal(|ui| {
             let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
@@ -2530,6 +3281,26 @@ impl SettingsApp {
                     .color(theme::text_secondary()),
             );
             ui.add_space(14.0);
+
+            // A three-second sample here in Settings. It never schedules or
+            // plays anything on the desktop; that is "Preview a flash now".
+            let label = if reminder_left(ui.ctx()).is_some() {
+                "Showing reminder"
+            } else {
+                "Preview reminder"
+            };
+            let galley_w = ui
+                .painter()
+                .layout_no_wrap(
+                    label.to_owned(),
+                    egui::FontId::proportional(theme::SIZE_HELP),
+                    Color32::WHITE,
+                )
+                .size()
+                .x;
+            let button_w = galley_w + 40.0;
+            let bar_w = (ui.available_width() - button_w - 10.0).max(40.0);
+            let left = reminder_left(ui.ctx());
 
             let bg_color = Color32::from_rgba_unmultiplied(
                 (cfg.colors.bg_color[0] * 255.0) as u8,
@@ -2547,10 +3318,18 @@ impl SettingsApp {
             // Painted rather than laid out: a label in a strip this short gets
             // wrapped or clipped to a sliver, and the preview is only useful
             // if the line reads as one line.
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 30.0), Sense::hover());
             ui.painter()
                 .rect_filled(rect, Rounding::same(6.0), bg_color);
+            if let Some(left) = left {
+                ui.painter().rect_stroke(
+                    rect,
+                    Rounding::same(6.0),
+                    Stroke::new(1.5, theme::accent()),
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
 
             let spacing_str = " ".repeat(cfg.phrase_spacing as usize);
             let display_text = format!("{}{}{}", cfg.text, spacing_str, cfg.text);
@@ -2570,15 +3349,17 @@ impl SettingsApp {
             ui.painter()
                 .with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
                 .galley(pos, galley, fg_color);
+            ui.add_space(10.0);
+            if controls::small_button(ui, label)
+                .on_hover_text("Shows the banner here for three seconds")
+                .clicked()
+            {
+                trigger_reminder(ui.ctx());
+            }
         });
     }
 
-    fn sec_marquee_message(
-        ui: &mut egui::Ui,
-        temp_text: &mut String,
-        cfg: &mut AppConfig,
-        changed: &mut bool,
-    ) {
+    fn sec_marquee_message(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Marquee text");
 
         Self::row_stacked(
@@ -2588,13 +3369,12 @@ impl SettingsApp {
             |ui| {
                 if ui
                     .add(
-                        controls::area(temp_text)
+                        controls::area(&mut cfg.text)
                             .desired_rows(4)
                             .desired_width(f32::INFINITY),
                     )
                     .changed()
                 {
-                    cfg.text = temp_text.clone();
                     *changed = true;
                 }
             },
@@ -2606,22 +3386,19 @@ impl SettingsApp {
                 .color(theme::text_secondary()),
         );
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if controls::button(ui, "Hydration Reminder").clicked() {
-                *temp_text =
+                cfg.text =
                     "💧 REMINDER: Drink water & stay hydrated! • Take a 5-min break 🌿".to_string();
-                cfg.text = temp_text.clone();
                 *changed = true;
             }
             if controls::button(ui, "Focus Mode").clicked() {
-                *temp_text = "🚀 STAY FOCUSED • Deep Work Active • Finish Tasks 🏆".to_string();
-                cfg.text = temp_text.clone();
+                cfg.text = "🚀 STAY FOCUSED • Deep Work Active • Finish Tasks 🏆".to_string();
                 *changed = true;
             }
             if controls::button(ui, "Hindi / CJK Sample").clicked() {
-                *temp_text = "हरि प\u{941}र\u{941}ष जगद\u{94d}बन\u{94d}ध\u{941} महाउद\u{94d}धरण • 欢迎光临 • 双手合十 🌸"
+                cfg.text = "हरि प\u{941}र\u{941}ष जगद\u{94d}बन\u{94d}ध\u{941} महाउद\u{94d}धरण • 欢迎光临 • 双手合十 🌸"
                     .to_string();
-                cfg.text = temp_text.clone();
                 *changed = true;
             }
         });
@@ -2653,6 +3430,29 @@ impl SettingsApp {
     }
 
     fn sec_notch_marquee(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
+        ui.label(RichText::new("Message").font(theme::setting_label()));
+        let message = ui.add(
+            controls::area(&mut cfg.text)
+                .id(egui::Id::new("moving_text_message"))
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Enter the text to show in the notch"),
+        );
+        if message.changed() {
+            *changed = true;
+            if cfg.notch.effective_slides().contains(&SlideKind::Marquee) {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("deck_preview_kind"), Some(SlideKind::Marquee))
+                });
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.label(
+            RichText::new("Banner uses this same message when enabled.")
+                .font(theme::help_font())
+                .color(theme::text_secondary()),
+        );
+        ui.add_space(8.);
         Self::row_select(
             ui,
             "Motion",
@@ -2774,7 +3574,7 @@ impl SettingsApp {
         Self::section_title(ui, "Clearance margins");
         ui.label(
             RichText::new("Padding to avoid overlapping window controls or the taskbar.")
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -2911,7 +3711,7 @@ impl SettingsApp {
             .on_hover_text("Plays one flash straight away")
             .clicked()
         {
-            crate::flash::request_preview();
+            request_flash_preview();
         }
         ui.add_space(16.0);
     }
@@ -3407,7 +4207,7 @@ impl SettingsApp {
                      screen sharing — that is what stops the blur from sampling itself and \
                      smearing. Switch to any other style to be captured again.",
                 )
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_secondary()),
             );
         }
@@ -3540,7 +4340,7 @@ impl SettingsApp {
             RichText::new(
                 "When you move your cursor away and the notch collapses, it returns to this face.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
     }
@@ -3562,7 +4362,7 @@ impl SettingsApp {
                 "When an app you allow sends a notification, the notch opens into a short alert \
                  with a glowing border, then settles back. Click the alert to read it in full.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
     }
@@ -3583,7 +4383,7 @@ impl SettingsApp {
                  version of Venu: Windows only lets packaged apps read the notification \
                  center. This build still shows alerts from the apps and tools above."
             })
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         if !packaged {
@@ -3618,7 +4418,7 @@ impl SettingsApp {
                 "Venu keeps the latest four in memory for this session only. Clearing them in \
                  the notch does not remove anything from Windows, and nothing is saved to disk.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_tertiary()),
         );
     }
@@ -3642,7 +4442,7 @@ impl SettingsApp {
                 "Only these apps can open the notch. Leave the list empty to let every app \
                  through.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3678,7 +4478,10 @@ impl SettingsApp {
         let id = egui::Id::new("notif_add_app");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
         // Right to left, so the field fills only what the button leaves.
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        // One row tall: a bare `with_layout` would take every pixel left on
+        // the page and centre the field in it.
+        let row = Vec2::new(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(Align::Center), |ui| {
             let add = controls::button(ui, "Add").clicked();
             let margin = controls::FIELD_MARGIN;
             let field = ui.add(
@@ -3716,7 +4519,7 @@ impl SettingsApp {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 ui.label(
                     RichText::new("Suggestions")
-                        .size(theme::SIZE_HELP)
+                        .font(theme::help_font())
                         .color(theme::text_tertiary()),
                 );
                 for app in missing {
@@ -3786,7 +4589,7 @@ impl SettingsApp {
         Self::section_title(ui, "App colours");
         ui.label(
             RichText::new("The badge and glowing border each app's alerts wear.")
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3862,7 +4665,7 @@ impl SettingsApp {
                 "A short alert when the charger goes in or out, and when the battery runs low. \
                  Nothing happens on a PC without a battery.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
@@ -3887,7 +4690,7 @@ impl SettingsApp {
                 "Scripts, build tools and AI agents can raise an alert by posting JSON to Venu's \
                  local address. It only listens on this PC.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -3939,15 +4742,30 @@ impl SettingsApp {
         Self::divider(ui);
         Self::section_title(ui, "Try it");
         ui.horizontal(|ui| {
-            if controls::button(ui, "Send a test notification").clicked() {
-                crate::notch::notify::global_store().write().push(
-                    "Venu",
-                    "This is a test",
-                    "Alerts from your allowed apps will look like this.",
-                    crate::notch::notify::NotificationLevel::Info,
-                    cfg.notch.notifications.toast_duration_secs,
-                    &[],
-                );
+            let alerts_on = cfg.notch.notifications.enabled;
+            if ui
+                .add_enabled(alerts_on, controls::Btn::new("Send a test notification"))
+                .on_disabled_hover_text("Turn on notifications to try one")
+                .clicked()
+            {
+                if cfg.settings_window.view != SettingsView::Old {
+                    // A labelled sample on the stage, for the configured
+                    // duration from this press. Nothing reaches the notch
+                    // or Windows.
+                    notch_preview::trigger_alert(
+                        ui.ctx(),
+                        cfg.notch.notifications.toast_duration_secs,
+                    );
+                } else {
+                    crate::notch::notify::global_store().write().push(
+                        "Venu",
+                        "This is a test",
+                        "Alerts from your allowed apps will look like this.",
+                        crate::notch::notify::NotificationLevel::Info,
+                        cfg.notch.notifications.toast_duration_secs,
+                        &[],
+                    );
+                }
             }
             if ui
                 .add(controls::Btn::new("Clear all notifications").danger())
@@ -4073,32 +4891,137 @@ impl SettingsApp {
         );
     }
 
+    /// Old View's Style section: finish, colours, type and the collapse
+    /// delay, in that order. New View shows the same parts on separate tabs.
     fn sec_notch_look(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::row_select(
-            ui,
-            "Finish",
-            Some("A solid panel, or glass that lets the desktop through."),
-            |ui| {
-                if let Some(theme) = controls::choice(
-                    ui,
-                    "notch_theme",
-                    cfg.notch.theme,
-                    &NotchTheme::ALL.map(|t| (t, t.label())),
-                ) {
-                    cfg.notch.theme = theme;
-                    // The panel colour is the one theme value the user can
-                    // also set by hand, so switching theme resets it to that
-                    // theme's own surface rather than leaving a dark slab
-                    // wearing light type.
-                    cfg.notch.surface = theme.default_surface();
+        Self::sec_notch_surface(ui, cfg, changed);
+        Self::sec_notch_type(ui, cfg, changed);
+        Self::sec_notch_delay(ui, cfg, changed);
+    }
+
+    fn sec_notch_surface(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
+        if cfg.settings_window.view != SettingsView::Old {
+            ui.label(RichText::new("Material").font(theme::semibold(16.)));
+            ui.add_space(5.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.;
+                let width = (ui.available_width() - 50.) / 6.;
+                for finish in NotchTheme::ALL {
+                    let (r, response) =
+                        ui.allocate_exact_size(Vec2::new(width, 87.), Sense::click());
+                    let selected = cfg.notch.theme == finish;
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::RadioButton,
+                            true,
+                            selected,
+                            finish.label(),
+                        )
+                    });
+                    let focus = selected || response.hovered() || response.has_focus();
+                    ui.painter().rect(
+                        r,
+                        9.,
+                        if selected {
+                            theme::accent_wash()
+                        } else {
+                            theme::card()
+                        },
+                        Stroke::new(
+                            1.,
+                            if focus {
+                                theme::accent()
+                            } else {
+                                theme::outline()
+                            },
+                        ),
+                    );
+                    notch_preview::material(
+                        ui.painter(),
+                        Rect::from_min_size(r.min + Vec2::splat(9.), Vec2::new(width - 18., 42.)),
+                        finish,
+                    );
+                    ui.painter().text(
+                        egui::pos2(r.center().x, r.bottom() - 19.),
+                        Align2::CENTER_CENTER,
+                        finish.label(),
+                        theme::medium(13.),
+                        theme::text_primary(),
+                    );
+                    if selected {
+                        // The same check badge the shape tiles wear.
+                        let c = r.right_top() + Vec2::new(-13., 13.);
+                        ui.painter().circle_filled(c, 7., theme::accent());
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                c + Vec2::new(-3.5, 0.),
+                                c + Vec2::new(-1., 2.5),
+                                c + Vec2::new(3.5, -2.5),
+                            ],
+                            Stroke::new(1.6, theme::on_accent()),
+                        ));
+                    }
+                    if response.clicked() && !selected {
+                        cfg.notch.theme = finish;
+                        cfg.notch.surface = finish.default_surface();
+                        *changed = true;
+                        sound::offer(ui.ctx(), sound::Cue::Click);
+                    }
+                }
+            });
+            ui.add_space(14.);
+            ui.label(RichText::new("Fine-tune").font(theme::semibold(16.)));
+        } else {
+            Self::row_select(
+                ui,
+                "Finish",
+                Some("A solid panel, or glass that lets the desktop through."),
+                |ui| {
+                    if let Some(theme) = controls::choice(
+                        ui,
+                        "notch_theme",
+                        cfg.notch.theme,
+                        &NotchTheme::ALL.map(|t| (t, t.label())),
+                    ) {
+                        cfg.notch.theme = theme;
+                        // The panel colour is the one theme value the user can
+                        // also set by hand, so switching theme resets it to that
+                        // theme's own surface rather than leaving a dark slab
+                        // wearing light type.
+                        cfg.notch.surface = theme.default_surface();
+                        *changed = true;
+                    }
+                },
+            );
+        }
+        if cfg.settings_window.view != SettingsView::Old {
+            // Swatches first, as in the prototype; the full picker sits at the
+            // end for any other colour. The row lays out right to left.
+            let accent = &mut cfg.notch.accent;
+            Self::row_inline(ui, "Notch accent colour", |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if color_picker::color_picker_button(ui, "Accent", accent).changed() {
                     *changed = true;
                 }
-            },
-        );
-
-        Self::color_row(ui, "Accent", &mut cfg.notch.accent, changed);
+                ui.add_space(4.0);
+                for preset in ACCENT_PRESETS.iter().rev() {
+                    let picked = preset[..3]
+                        .iter()
+                        .zip(&accent[..3])
+                        .all(|(a, b)| (a - b).abs() < 0.004);
+                    if Self::accent_dot(ui, *preset, picked).clicked() && !picked {
+                        accent[..3].copy_from_slice(&preset[..3]);
+                        *changed = true;
+                    }
+                }
+            });
+        } else {
+            Self::color_row(ui, "Accent", &mut cfg.notch.accent, changed);
+        }
         Self::color_row(ui, "Panel", &mut cfg.notch.surface, changed);
+    }
 
+    fn sec_notch_type(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::row_inline(ui, "Font", |ui| {
             let fonts = [
                 "Geist",
@@ -4122,14 +5045,14 @@ impl SettingsApp {
                 });
         });
 
-        if ui
-            .toggle(&mut cfg.notch.clock_24h, "24-hour clock")
-            .changed()
-        {
-            *changed = true;
-        }
-        ui.add_space(14.0);
+        Self::row_inline(ui, "24-hour clock", |ui| {
+            if ui.toggle(&mut cfg.notch.clock_24h, "").changed() {
+                *changed = true;
+            }
+        });
+    }
 
+    fn sec_notch_delay(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::row_stacked(
             ui,
             "Collapse delay",
@@ -4165,22 +5088,18 @@ impl SettingsApp {
     }
 
     /// A 0–200% strength slider over a 0.0–2.0 multiplier.
-    fn strength_line(ui: &mut egui::Ui, label: &str, value: &mut f32) -> bool {
-        Self::slider_line(
-            ui,
-            label,
-            controls::Slider::new(value, 0.0..=ShapeConfig::MAX_STRENGTH)
-                .step_by(0.05)
-                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-                .custom_parser(|s| {
-                    s.trim()
-                        .trim_end_matches('%')
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                        .map(|v| v / 100.0)
-                }),
-        )
+    fn strength_slider(value: &mut f32) -> controls::Slider<'_, f32> {
+        controls::Slider::new(value, 0.0..=ShapeConfig::MAX_STRENGTH)
+            .step_by(0.05)
+            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+            .custom_parser(|s| {
+                s.trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| v / 100.0)
+            })
     }
 
     /// A "None or a slide" picker for one side of the split pill.
@@ -4195,15 +5114,16 @@ impl SettingsApp {
     }
 
     fn sec_notch_layout(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Live preview");
-        notch_preview::show(
-            ui,
-            cfg,
-            notch_preview::Mode::Pill,
-            notch_preview::Content::Layout,
-        );
-        ui.add_space(18.0);
-
+        if cfg.settings_window.view == SettingsView::Old {
+            Self::section_title(ui, "Live preview");
+            notch_preview::show(
+                ui,
+                cfg,
+                notch_preview::Mode::Pill,
+                notch_preview::Content::Layout,
+            );
+            ui.add_space(18.0);
+        }
         Self::section_title(ui, "Split pill");
         let split = &mut cfg.notch.split;
         *changed |= ui
@@ -4215,7 +5135,7 @@ impl SettingsApp {
                 "The face the notch is resting on stays in the middle; pick a face for either \
                  side. A side that matches the middle hides itself.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
@@ -4248,7 +5168,7 @@ impl SettingsApp {
                             "{} is not in the carousel, so hovering it opens the main face.",
                             kind.label()
                         ))
-                        .size(theme::SIZE_HELP)
+                        .font(theme::help_font())
                         .color(theme::text_secondary()),
                     );
                     if controls::small_button(ui, "Add it").clicked() {
@@ -4272,7 +5192,7 @@ impl SettingsApp {
                 "Small pills bud out of the notch while something is happening and merge back \
                  into it when you open the panel. They redraw at most once a second.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(12.0);
@@ -4343,173 +5263,519 @@ impl SettingsApp {
         }
     }
 
-    fn sec_notch_shape(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Live preview");
-        let mode = Self::preview_mode(ui, "shape_preview_open");
-        notch_preview::show(ui, cfg, mode, notch_preview::Content::Plain);
-        ui.add_space(18.0);
-
-        Self::section_title(ui, "Style");
-        let look = &mut cfg.notch.shape;
-        Self::row_select(
-            ui,
-            "Starting point",
-            Some(if look.preset == ShapePreset::Custom {
-                "Custom — your own numbers. Pick a style to start again from one."
-            } else {
-                "Pick a style, then fine-tune it below."
-            }),
-            |ui| {
-                if let Some(preset) = controls::choice(
-                    ui,
-                    "shape_preset",
-                    look.preset,
-                    &ShapePreset::PICKS.map(|p| (p, p.label())),
-                ) {
-                    look.apply_preset(preset);
-                    *changed = true;
-                }
-            },
-        );
-
-        // Any hand-tuning turns the preset into Custom.
-        let mut tuned = false;
-        Self::row_select(
-            ui,
-            "Corners",
-            Some(match look.corners {
-                CornerStyle::Round => "Smooth rounded corners.",
-                CornerStyle::Squircle => "Longer, more gradual curves that ease into the edges.",
-                CornerStyle::Cut => "Straight cuts across the corners. Attached to the top edge, the shoulders stay curved.",
-                CornerStyle::Slant => "The sides lean in toward the bottom, at the same angle open or closed.",
-            }),
-            |ui| {
-                if let Some(style) = controls::choice(
-                    ui,
-                    "corner_style",
-                    look.corners,
-                    &CornerStyle::ALL.map(|s| (s, s.label())),
-                ) {
-                    look.corners = style;
-                    tuned = true;
-                }
-                if look.corners == CornerStyle::Cut
-                    && ui.toggle(&mut look.ticks, "Tick marks").changed()
+    /// New View's shape tiles: the first six presets, and the rest behind
+    /// "All shapes". The chosen one is always shown, even with the rest
+    /// folded away. Returns the tile clicked and the tile under the pointer.
+    fn shape_tiles(
+        ui: &mut egui::Ui,
+        cfg: &AppConfig,
+    ) -> (Option<ShapePreset>, Option<ShapePreset>) {
+        let all_id = egui::Id::new("shape_tiles_all");
+        let mut all: bool = ui.ctx().data(|d| d.get_temp(all_id)).unwrap_or(false);
+        let current = cfg.notch.shape.preset;
+        let extended = ShapePreset::PICKS.iter().skip(6).any(|p| *p == current);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Notch shape").font(theme::semibold(16.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !extended
+                    && ui
+                        .add(
+                            controls::Btn::new(if all { "Show fewer" } else { "All shapes" })
+                                .small()
+                                .ghost(),
+                        )
+                        .clicked()
                 {
-                    // Tech and Tech clean differ only in the ticks.
-                    match look.preset {
-                        ShapePreset::Tech | ShapePreset::TechClean => {
-                            look.preset = if look.ticks {
-                                ShapePreset::Tech
+                    all = !all;
+                    ui.ctx().data_mut(|d| d.insert_temp(all_id, all));
+                }
+            });
+        });
+        ui.add_space(4.);
+        let tiles = shape_tile_list(all || extended, current);
+        let mut picked = None;
+        let mut hover = None;
+        let gap = 10.0;
+        let columns = if cfg.settings_window.view == SettingsView::Experimental
+            && ui.available_width() < 700.
+        {
+            3.
+        } else {
+            6.
+        };
+        let width = (ui.available_width() - gap * (columns - 1.0)) / columns;
+        for row in tiles.chunks(columns as usize) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &preset in row {
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(width, 87.0), Sense::click());
+                    let response = response.on_hover_text(preset.label());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::RadioButton,
+                            true,
+                            preset == current,
+                            preset.label(),
+                        )
+                    });
+                    let selected = preset == current;
+                    ui.painter().rect_filled(
+                        rect,
+                        9.,
+                        if selected {
+                            theme::accent_wash()
+                        } else {
+                            theme::card()
+                        },
+                    );
+                    let art = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 64.0));
+                    let mut look = cfg.notch.shape;
+                    look.apply_preset(preset);
+                    notch_preview::thumbnail(ui.painter(), art, selected, &look);
+                    let highlighted = selected || response.hovered() || response.has_focus();
+                    ui.painter().rect_stroke(
+                        rect,
+                        9.,
+                        Stroke::new(
+                            1.,
+                            if highlighted {
+                                theme::accent()
                             } else {
-                                ShapePreset::TechClean
-                            };
-                            *changed = true;
-                        }
-                        _ => tuned = true,
+                                theme::outline()
+                            },
+                        ),
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.bottom() - 20.),
+                        Align2::CENTER_CENTER,
+                        preset.label(),
+                        theme::medium(13.),
+                        theme::text_primary(),
+                    );
+                    if selected {
+                        let c = rect.right_top() + Vec2::new(-13., 13.);
+                        ui.painter().circle_filled(c, 7., theme::accent());
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                c + Vec2::new(-3.5, 0.),
+                                c + Vec2::new(-1., 2.5),
+                                c + Vec2::new(3.5, -2.5),
+                            ],
+                            Stroke::new(1.6, theme::on_accent()),
+                        ));
+                    }
+                    if response.hovered() {
+                        hover = Some(preset);
+                    }
+                    if response.clicked() && !selected {
+                        picked = Some(preset);
                     }
                 }
-            },
+            });
+        }
+        (picked, hover)
+    }
+
+    fn fine_rule(ui: &egui::Ui) {
+        let span = ui.max_rect().x_range();
+        ui.painter().hline(
+            span,
+            ui.cursor().top() - ui.spacing().item_spacing.y * 0.5,
+            Stroke::new(1., theme::divider()),
         );
-        Self::row_stacked(
-            ui,
-            "Details",
-            Some("Brackets draw the outline only round the corners. Bevel adds a second line just inside it. Tab hangs a small handle under the middle of the resting pill."),
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    tuned |= controls::check(ui, &mut look.brackets, "Brackets").changed();
-                    tuned |= controls::check(ui, &mut look.bevel, "Bevel").changed();
-                    tuned |= controls::check(ui, &mut look.tab, "Tab").changed();
-                });
-            },
-        );
-        Self::row_stacked(
-            ui,
-            "Corner size",
-            Some("Bottom corners (all four when floating). The pill never rounds past half its height, so the top of the scale is fully round."),
-            |ui| {
-                tuned |= Self::slider_line(
-                    ui,
-                    "Pill",
-                    controls::Slider::new(&mut look.corner_radius, 0.0..=ShapeConfig::MAX_RADIUS)
-                        .step_by(1.0)
-                        .suffix(" px"),
-                );
-                tuned |= Self::slider_line(
-                    ui,
-                    "Panel",
-                    controls::Slider::new(&mut look.corner_radius_open, 0.0..=ShapeConfig::MAX_RADIUS)
-                        .step_by(1.0)
-                        .suffix(" px"),
-                );
-            },
-        );
-        Self::row_stacked(
-            ui,
-            "Shoulders",
-            Some(if cfg.notch.offset_y > 0 {
-                "The curves that melt the notch into the top edge. Yours floats (General > Position), so it has none right now."
+    }
+    fn fine_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: &str,
+        control: impl FnOnce(&mut egui::Ui) -> bool,
+    ) -> bool {
+        let result = ui
+            .horizontal(|ui| {
+                ui.set_height(42.);
+                let text = ui.label(RichText::new(label).font(theme::medium(14.)));
+                if !help.is_empty() {
+                    text.on_hover_text(help);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), control)
+                    .inner
+            })
+            .inner;
+        Self::fine_rule(ui);
+        result
+    }
+
+    fn shape_slider(
+        ui: &mut egui::Ui,
+        label: &str,
+        value: &mut f32,
+        max_px: Option<f32>,
+        reset: f32,
+    ) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.set_height(42.);
+            let w = ui.available_width();
+            let (label_rect, _) = ui.allocate_exact_size(
+                Vec2::new((w - COMPACT_TRACK - 116.).max(w * 0.43), 32.),
+                Sense::hover(),
+            );
+            ui.painter().text(
+                label_rect.left_center(),
+                Align2::LEFT_CENTER,
+                label,
+                theme::medium(14.),
+                theme::text_primary(),
+            );
+            ui.spacing_mut().interact_size.x = 70.;
+            ui.spacing_mut().slider_width = ui.available_width() - 116.;
+            let slider = match max_px {
+                Some(max) => controls::Slider::new(value, 0.0..=max)
+                    .step_by(1.)
+                    .fixed_decimals(0)
+                    .suffix(" px"),
+                None => Self::strength_slider(value),
+            };
+            changed = ui.add(slider).changed();
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.), Sense::click());
+            let tip = format!("Reset {}", label.to_lowercase());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tip));
+            paint_icon(
+                ui.painter(),
+                Icon::Reset,
+                r.center(),
+                if resp.hovered() {
+                    theme::text_primary()
+                } else {
+                    theme::text_secondary()
+                },
+            );
+            if resp.on_hover_text(tip).clicked() && *value != reset {
+                *value = reset;
+                changed = true;
+                sound::offer(ui.ctx(), sound::Cue::Click);
+            }
+        });
+        Self::fine_rule(ui);
+        changed
+    }
+    fn sec_notch_shape(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
+        // A tile under the pointer previews on a copy; nothing is written
+        // until it is clicked, and leaving puts the saved shape back. New
+        // View shows it on the stage above the page.
+        let hover_id = egui::Id::new("shape_hover_preset");
+        if cfg.settings_window.view == SettingsView::Old {
+            Self::section_title(ui, "Live preview");
+            let mode = Self::preview_mode(ui, "shape_preview_open");
+            notch_preview::show(ui, cfg, mode, notch_preview::Content::Plain);
+            ui.add_space(18.0);
+        }
+
+        if cfg.settings_window.view != SettingsView::Old {
+            let (picked, hover) = Self::shape_tiles(ui, cfg);
+            ui.ctx().data_mut(|d| d.insert_temp(hover_id, hover));
+            if let Some(preset) = picked {
+                cfg.notch.shape.apply_preset(preset);
+                *changed = true;
+                sound::offer(ui.ctx(), sound::Cue::Shape);
+            }
+            ui.add_space(12.0);
+        } else {
+            Self::section_title(ui, "Style");
+        }
+        let new_view = cfg.settings_window.view != SettingsView::Old;
+        let look = &mut cfg.notch.shape;
+        if !new_view {
+            Self::row_select(
+                ui,
+                "Starting point",
+                Some(if look.preset == ShapePreset::Custom {
+                    "Custom — your own numbers. Pick a style to start again from one."
+                } else {
+                    "Pick a style, then fine-tune it below."
+                }),
+                |ui| {
+                    if let Some(preset) = controls::choice(
+                        ui,
+                        "shape_preset",
+                        look.preset,
+                        &ShapePreset::PICKS.map(|p| (p, p.label())),
+                    ) {
+                        look.apply_preset(preset);
+                        *changed = true;
+                        sound::offer(ui.ctx(), sound::Cue::Shape);
+                    }
+                },
+            );
+        }
+
+        let mut tuned = false;
+        if new_view {
+            // Only an explicit selection changes the editing target. Hovering
+            // the preview or receiving an alert must never redirect an edit.
+            let expanded = notch_preview::stage_state(ui.ctx()).expanded;
+            let heading = if expanded {
+                "Fine-tune expanded panel"
             } else {
-                "The curves that melt the notch into the top edge. 0 gives square shoulders."
-            }),
-            |ui| {
-                tuned |= Self::slider_line(
+                "Fine-tune resting notch"
+            };
+            ui.label(RichText::new(heading).font(theme::semibold(16.)));
+            let mut defaults = ShapeConfig::default();
+            defaults.apply_preset(look.preset);
+            let (radius, shoulder, default_radius, default_shoulder) = if expanded {
+                (
+                    &mut look.corner_radius_open,
+                    &mut look.shoulder_open,
+                    defaults.corner_radius_open,
+                    defaults.shoulder_open,
+                )
+            } else {
+                (
+                    &mut look.corner_radius,
+                    &mut look.shoulder,
+                    defaults.corner_radius,
+                    defaults.shoulder,
+                )
+            };
+            ui.push_id(("shape_dimensions", expanded), |ui| {
+                tuned |= Self::shape_slider(
                     ui,
-                    "Pill",
-                    controls::Slider::new(&mut look.shoulder, 0.0..=ShapeConfig::MAX_SHOULDER)
+                    "Corner radius",
+                    radius,
+                    Some(ShapeConfig::MAX_RADIUS),
+                    default_radius,
+                );
+                ui.add_enabled_ui(cfg.notch.offset_y == 0, |ui| {
+                    tuned |= Self::shape_slider(
+                        ui,
+                        "Shoulder curve",
+                        shoulder,
+                        Some(ShapeConfig::MAX_SHOULDER),
+                        default_shoulder,
+                    );
+                });
+            });
+            let mut floating = cfg.notch.offset_y > 0;
+            let mut outline = look.outline > 0.;
+            for (label, value) in [
+                ("Float below the screen edge", &mut floating),
+                ("Show outline", &mut outline),
+            ] {
+                *changed |= Self::fine_row(ui, label, "", |ui| ui.toggle(value, "").changed());
+            }
+            if floating != (cfg.notch.offset_y > 0) {
+                let id = egui::Id::new("last_floating_offset");
+                cfg.notch.offset_y = if floating {
+                    ui.data(|d| d.get_temp(id)).unwrap_or(10)
+                } else {
+                    ui.data_mut(|d| d.insert_temp(id, cfg.notch.offset_y));
+                    0
+                };
+            }
+            if outline != (look.outline > 0.) {
+                let id = egui::Id::new("last_outline");
+                look.outline = if outline {
+                    ui.data(|d| d.get_temp(id)).unwrap_or(1.)
+                } else {
+                    ui.data_mut(|d| d.insert_temp(id, look.outline));
+                    0.
+                };
+            }
+        }
+        let corner_help = match look.corners {
+            CornerStyle::Round => "Smooth rounded corners.",
+            CornerStyle::Squircle => "Longer, more gradual curves that ease into the edges.",
+            CornerStyle::Cut => "Straight cuts across the corners. Attached to the top edge, the shoulders stay curved.",
+            CornerStyle::Slant => "The sides lean in toward the bottom, at the same angle open or closed.",
+        };
+        let mut choose_style = |ui: &mut egui::Ui| {
+            if let Some(style) = controls::choice(
+                ui,
+                "corner_style",
+                look.corners,
+                &CornerStyle::ALL.map(|s| (s, s.label())),
+            ) {
+                look.corners = style;
+                return true;
+            }
+            false
+        };
+        let mut tick_changed = false;
+        if new_view {
+            tuned |= Self::fine_row(ui, "Corner style", corner_help, &mut choose_style);
+            if look.corners == CornerStyle::Cut {
+                tick_changed = Self::fine_row(ui, "Tick marks", "", |ui| {
+                    ui.toggle(&mut look.ticks, "").changed()
+                });
+            }
+        } else {
+            Self::row_select(ui, "Corners", Some(corner_help), |ui| {
+                tuned |= choose_style(ui);
+            });
+            if look.corners == CornerStyle::Cut {
+                tick_changed = ui.toggle(&mut look.ticks, "Tick marks").changed();
+            }
+        }
+        if tick_changed {
+            if matches!(look.preset, ShapePreset::Tech | ShapePreset::TechClean) {
+                look.preset = if look.ticks {
+                    ShapePreset::Tech
+                } else {
+                    ShapePreset::TechClean
+                };
+                *changed = true;
+            } else {
+                tuned = true;
+            }
+        }
+        if new_view {
+            for (label, help, value) in [
+                (
+                    "Brackets",
+                    "Draw the outline only around the corners.",
+                    &mut look.brackets,
+                ),
+                (
+                    "Bevel",
+                    "Add a second line inside the outline.",
+                    &mut look.bevel,
+                ),
+                (
+                    "Tab",
+                    "Add a small handle below the resting notch.",
+                    &mut look.tab,
+                ),
+            ] {
+                tuned |= Self::fine_row(ui, label, help, |ui| ui.toggle(value, "").changed());
+            }
+        } else {
+            Self::row_stacked(
+                ui,
+                "Details",
+                Some("Brackets draw the outline only round the corners. Bevel adds a second line just inside it. Tab hangs a small handle under the middle of the resting pill."),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        tuned |= controls::check(ui, &mut look.brackets, "Brackets").changed();
+                        tuned |= controls::check(ui, &mut look.bevel, "Bevel").changed();
+                        tuned |= controls::check(ui, &mut look.tab, "Tab").changed();
+                    });
+                },
+            );
+            let floating_now = cfg.notch.offset_y > 0;
+            Self::row_stacked(
+                    ui,
+                    "Corner size",
+                    Some("Bottom corners (all four when floating). The pill never rounds past half its height, so the top of the scale is fully round."),
+                    |ui| {
+                        tuned |= Self::slider_line(
+                            ui,
+                            "Pill",
+                            controls::Slider::new(&mut look.corner_radius, 0.0..=ShapeConfig::MAX_RADIUS)
+                                .step_by(1.0)
+                                .suffix(" px"),
+                        );
+                        tuned |= Self::slider_line(
+                            ui,
+                            "Panel",
+                            controls::Slider::new(&mut look.corner_radius_open, 0.0..=ShapeConfig::MAX_RADIUS)
+                                .step_by(1.0)
+                                .suffix(" px"),
+                        );
+                    },
+                );
+            Self::row_stacked(
+                ui,
+                "Shoulders",
+                Some(if floating_now {
+                    "The curves that melt the notch into the top edge. Yours floats (General > Position), so it has none right now."
+                } else {
+                    "The curves that melt the notch into the top edge. 0 gives square shoulders."
+                }),
+                |ui| {
+                    tuned |= Self::slider_line(
+                        ui,
+                        "Pill",
+                        controls::Slider::new(&mut look.shoulder, 0.0..=ShapeConfig::MAX_SHOULDER)
+                            .step_by(1.0)
+                            .suffix(" px"),
+                    );
+                    tuned |= Self::slider_line(
+                        ui,
+                        "Panel",
+                        controls::Slider::new(
+                            &mut look.shoulder_open,
+                            0.0..=ShapeConfig::MAX_SHOULDER,
+                        )
                         .step_by(1.0)
                         .suffix(" px"),
-                );
-                tuned |= Self::slider_line(
-                    ui,
-                    "Panel",
-                    controls::Slider::new(&mut look.shoulder_open, 0.0..=ShapeConfig::MAX_SHOULDER)
-                        .step_by(1.0)
-                        .suffix(" px"),
-                );
-            },
-        );
+                    );
+                },
+            );
+        }
         if tuned {
             look.preset = ShapePreset::Custom;
             *changed = true;
         }
 
-        Self::section_title(ui, "Finish");
-        Self::row_stacked(
-            ui,
-            "Glass details",
-            Some("Relative to the theme: 100% is the theme exactly as designed."),
-            |ui| {
-                *changed |= Self::strength_line(ui, "Outline", &mut look.outline);
-                *changed |= Self::strength_line(ui, "Sheen", &mut look.sheen);
-                *changed |= Self::strength_line(ui, "Shadow", &mut look.shadow);
-            },
-        );
-
-        if *look != ShapeConfig::default() && controls::button(ui, "Reset to Classic").clicked() {
-            *look = ShapeConfig::default();
-            *changed = true;
+        if new_view {
+            ui.add_space(14.);
+            ui.label(RichText::new("Finish").font(theme::semibold(16.)));
+            let defaults = ShapeConfig::default();
+            for (label, value, default) in [
+                ("Outline strength", &mut look.outline, defaults.outline),
+                ("Sheen", &mut look.sheen, defaults.sheen),
+                ("Shadow", &mut look.shadow, defaults.shadow),
+            ] {
+                *changed |= Self::shape_slider(ui, label, value, None, default);
+            }
+        } else {
+            Self::section_title(ui, "Finish");
+            Self::row_stacked(
+                ui,
+                "Glass details",
+                Some("Relative to the theme: 100% is the theme exactly as designed."),
+                |ui| {
+                    *changed |=
+                        Self::slider_line(ui, "Outline", Self::strength_slider(&mut look.outline));
+                    *changed |=
+                        Self::slider_line(ui, "Sheen", Self::strength_slider(&mut look.sheen));
+                    *changed |=
+                        Self::slider_line(ui, "Shadow", Self::strength_slider(&mut look.shadow));
+                },
+            );
+        }
+        if *look != ShapeConfig::default() {
+            if new_view {
+                ui.add_space(ROW_PAD_Y - ui.spacing().item_spacing.y * 0.5);
+            }
+            if controls::button(ui, "Reset to Classic").clicked() {
+                *look = ShapeConfig::default();
+                *changed = true;
+            }
         }
     }
 
     fn sec_notch_effects(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Live preview");
-        let open_id = egui::Id::new("effect_preview_open");
-        let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-        if let Some(index) = controls::tabs(ui, open_id, &["Pill", "Open panel"], open as usize) {
-            open = index == 1;
+        if cfg.settings_window.view == SettingsView::Old {
+            Self::section_title(ui, "Live preview");
+            let open_id = egui::Id::new("effect_preview_open");
+            let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+            if let Some(index) = controls::tabs(ui, open_id, &["Pill", "Open panel"], open as usize)
+            {
+                open = index == 1;
+            }
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+            ui.add_space(8.0);
+            effect_preview::show(
+                ui,
+                &cfg.notch.border_effect,
+                open,
+                cfg.notch.accent,
+                &cfg.notch.shape,
+            );
+            ui.add_space(18.0);
         }
-        ui.data_mut(|d| d.insert_temp(open_id, open));
-        ui.add_space(8.0);
-        effect_preview::show(
-            ui,
-            &cfg.notch.border_effect,
-            open,
-            cfg.notch.accent,
-            &cfg.notch.shape,
-        );
-        ui.add_space(18.0);
-
         Self::section_title(ui, "Border effects");
 
         let fx = &mut cfg.notch.border_effect;
@@ -4626,7 +5892,7 @@ impl SettingsApp {
                 "One line for what you are actually doing. Not a notes app, not a backlog — \
                  click the line inside the open notch to change it without coming here.",
             )
-            .size(theme::SIZE_HELP)
+            .font(theme::help_font())
             .color(theme::text_secondary()),
         );
         ui.add_space(14.0);
@@ -4665,7 +5931,7 @@ impl SettingsApp {
         Self::section_title(ui, "On deck");
         ui.label(
             RichText::new("The short list beside it. Keep it to today.")
-                .size(theme::SIZE_HELP)
+                .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
         ui.add_space(10.0);
@@ -4755,15 +6021,33 @@ impl SettingsApp {
                         "Browse for an image..."
                     };
                     let browse = controls::Btn::new(label).primary();
+                    let failed_id = egui::Id::new("wallpaper_pick_failed");
                     if ui.add(browse).clicked() {
-                        if let Some(picked) = filedlg::pick_image(&wp.path, "Choose a wallpaper") {
-                            wp.path = picked;
-                            // A new picture invalidates the old framing.
-                            wp.focus_x = 0.5;
-                            wp.focus_y = 0.5;
-                            wp.zoom = 1.0;
-                            *changed = true;
+                        let picked = filedlg::pick_image(&wp.path, "Choose a wallpaper");
+                        match wallpaper::replacement(picked, wallpaper::opens) {
+                            wallpaper::Pick::Kept => {}
+                            wallpaper::Pick::Replaced(path) => {
+                                wp.path = path;
+                                // A new picture invalidates the old framing.
+                                wp.focus_x = 0.5;
+                                wp.focus_y = 0.5;
+                                wp.zoom = 1.0;
+                                *changed = true;
+                                ui.ctx().data_mut(|d| d.remove::<bool>(failed_id));
+                            }
+                            wallpaper::Pick::Failed => {
+                                ui.ctx().data_mut(|d| d.insert_temp(failed_id, true));
+                            }
                         }
+                    }
+                    if ui.ctx().data(|d| d.get_temp::<bool>(failed_id)).is_some() {
+                        ui.label(
+                            RichText::new(
+                                "Couldn’t open that image. Your current picture is kept.",
+                            )
+                            .font(theme::help_font())
+                            .color(Color32::from_rgb(244, 160, 92)),
+                        );
                     }
                     if has_image {
                         if ui
@@ -4912,12 +6196,789 @@ impl SettingsApp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TitleAction {
     None,
-    ResetControls,
-    ClickThroughOff,
     Hide,
     Minimize,
-    /// The pin was toggled; the new state is already in the config.
-    Pin,
+    Maximize(bool),
+    /// A different layout was selected.
+    SwitchView(SettingsView),
+    /// The bell: open or close What's new.
+    News,
+}
+
+/// The (page, section) in layout `to` that shows the same setting as
+/// section `section` of page `page` in layout `from`.
+fn map_place(
+    from: SettingsView,
+    to: SettingsView,
+    page: usize,
+    section: usize,
+    cfg: &AppConfig,
+) -> Option<(usize, usize)> {
+    navigation::control_at(from, page, section)
+        .and_then(|id| navigation::resolve(to, id, cfg))
+        .and_then(|dest| navigation::locate(to, &dest))
+}
+
+/// Undo and redo for settings edits: up to 50 field-level changes kept in
+/// memory, one per gesture (a drag, a run of typing in one field, a click),
+/// each holding every field that gesture changed. Undo refuses a change
+/// when any of its fields no longer holds the value the change left there,
+/// so an edit made elsewhere since is never overwritten.
+///
+/// Files, consent, startup registration, read state and the chosen layout
+/// are not settings edits and are left out.
+mod history {
+    use serde_json::Value;
+
+    /// The most changes kept; the oldest goes first.
+    pub const LIMIT: usize = 50;
+
+    /// JSON paths that undo never touches.
+    const EXCLUDED: &[&[&str]] = &[
+        &["settings_window", "view"],
+        &["settings_window", "read_announcement_ids"],
+        &["launch_on_startup"],
+        &["notch", "notifications", "windows_listener_enabled"],
+        &["wallpaper", "path"],
+        &["notch", "shelf", "items"],
+        &["notch", "shelf", "folder"],
+        &["flash", "images"],
+    ];
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Change {
+        pub path: Vec<String>,
+        pub before: Value,
+        pub after: Value,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Transaction {
+        changes: Vec<Change>,
+        gesture: Option<u64>,
+    }
+
+    /// Undo was refused: a field changed somewhere else since.
+    #[derive(Debug, PartialEq)]
+    pub struct Stale;
+
+    #[derive(Default)]
+    pub struct History {
+        undo: Vec<Transaction>,
+        redo: Vec<Transaction>,
+    }
+
+    fn excluded(path: &[String]) -> bool {
+        EXCLUDED
+            .iter()
+            .any(|ex| ex.len() <= path.len() && ex.iter().zip(path).all(|(a, b)| *a == b))
+    }
+
+    /// Every leaf (or whole list) that differs between `before` and `after`.
+    pub fn diff(before: &Value, after: &Value) -> Vec<Change> {
+        let mut out = Vec::new();
+        walk(before, after, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn walk(before: &Value, after: &Value, path: &mut Vec<String>, out: &mut Vec<Change>) {
+        if before == after {
+            return;
+        }
+        match (before, after) {
+            (Value::Object(a), Value::Object(b)) => {
+                let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+                keys.sort();
+                keys.dedup();
+                for key in keys {
+                    path.push(key.clone());
+                    walk(
+                        a.get(key).unwrap_or(&Value::Null),
+                        b.get(key).unwrap_or(&Value::Null),
+                        path,
+                        out,
+                    );
+                    path.pop();
+                }
+            }
+            _ => out.push(Change {
+                path: path.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            }),
+        }
+    }
+
+    fn get<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+        path.iter().try_fold(value, |v, key| v.get(key))
+    }
+
+    fn set(value: &mut Value, path: &[String], to: Value) {
+        let mut v = value;
+        for key in path {
+            if !v.is_object() {
+                return;
+            }
+            v = v
+                .as_object_mut()
+                .expect("checked above")
+                .entry(key.clone())
+                .or_insert(Value::Null);
+        }
+        *v = to;
+    }
+
+    impl History {
+        /// Record what changed from `before` to `after`. Changes from the
+        /// same `gesture` join the last entry. Returns whether anything was
+        /// recorded.
+        pub fn record(&mut self, before: &Value, after: &Value, gesture: Option<u64>) -> bool {
+            let changes: Vec<Change> = diff(before, after)
+                .into_iter()
+                .filter(|c| !excluded(&c.path))
+                .collect();
+            if changes.is_empty() {
+                return false;
+            }
+            self.redo.clear();
+            if let Some(last) = self
+                .undo
+                .last_mut()
+                .filter(|t| gesture.is_some() && t.gesture == gesture)
+            {
+                for change in changes {
+                    match last.changes.iter_mut().find(|c| c.path == change.path) {
+                        Some(existing) => existing.after = change.after,
+                        None => last.changes.push(change),
+                    }
+                }
+                last.changes.retain(|c| c.before != c.after);
+                if last.changes.is_empty() {
+                    self.undo.pop();
+                }
+                return true;
+            }
+            self.undo.push(Transaction { changes, gesture });
+            if self.undo.len() > LIMIT {
+                self.undo.remove(0);
+            }
+            true
+        }
+
+        /// Put the last change back on `current`. `Ok(false)` when there is
+        /// nothing to undo.
+        pub fn undo(&mut self, current: &mut Value) -> Result<bool, Stale> {
+            Self::step(&mut self.undo, &mut self.redo, current, true)
+        }
+
+        /// Apply the last undone change again.
+        pub fn redo(&mut self, current: &mut Value) -> Result<bool, Stale> {
+            Self::step(&mut self.redo, &mut self.undo, current, false)
+        }
+
+        fn step(
+            from: &mut Vec<Transaction>,
+            to: &mut Vec<Transaction>,
+            current: &mut Value,
+            backwards: bool,
+        ) -> Result<bool, Stale> {
+            let Some(mut t) = from.pop() else {
+                return Ok(false);
+            };
+            fn expect(c: &Change, backwards: bool) -> &Value {
+                if backwards {
+                    &c.after
+                } else {
+                    &c.before
+                }
+            }
+            if t.changes
+                .iter()
+                .any(|c| get(current, &c.path).unwrap_or(&Value::Null) != expect(c, backwards))
+            {
+                return Err(Stale);
+            }
+            for c in &t.changes {
+                let value = if backwards { &c.before } else { &c.after };
+                set(current, &c.path, value.clone());
+            }
+            // Never joins a later gesture once it has moved stacks.
+            t.gesture = None;
+            to.push(t);
+            Ok(true)
+        }
+
+        #[cfg(test)]
+        pub fn len(&self) -> (usize, usize) {
+            (self.undo.len(), self.redo.len())
+        }
+    }
+}
+
+/// The shape tiles to show: the first six presets, all eleven with `all`,
+/// and the current one always, so folding never hides the selection.
+fn shape_tile_list(all: bool, current: ShapePreset) -> Vec<ShapePreset> {
+    let mut tiles: Vec<ShapePreset> = ShapePreset::PICKS
+        .iter()
+        .copied()
+        .take(if all { ShapePreset::PICKS.len() } else { 6 })
+        .collect();
+    if ShapePreset::PICKS.contains(&current) && !tiles.contains(&current) {
+        tiles.push(current);
+    }
+    tiles
+}
+
+/// The one way Settings asks for a desktop flash ("Preview a flash now").
+/// Under test it is counted instead, so nothing reaches the desktop.
+fn request_flash_preview() {
+    #[cfg(test)]
+    {
+        let _real: fn() = crate::flash::request_preview;
+        FLASH_REQUESTS.with(|c| c.set(c.get() + 1));
+    }
+    #[cfg(not(test))]
+    crate::flash::request_preview();
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLASH_REQUESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How long the Banner reminder sample stays up in Settings.
+const REMINDER_SECS: f64 = 3.0;
+
+fn reminder_id() -> egui::Id {
+    egui::Id::new("banner_reminder_until")
+}
+
+/// Start (or restart) the Banner reminder sample. A repeat press counts
+/// from itself, not from the first press.
+fn trigger_reminder(ctx: &egui::Context) {
+    let until = ctx.input(|i| i.time) + REMINDER_SECS;
+    ctx.data_mut(|d| d.insert_temp(reminder_id(), until));
+    ctx.request_repaint();
+}
+
+/// Seconds the reminder sample has left, or `None` when it is not showing.
+fn reminder_left(ctx: &egui::Context) -> Option<f64> {
+    let until: f64 = ctx.data(|d| d.get_temp(reminder_id()))?;
+    let left = until - ctx.input(|i| i.time);
+    (left > 0.0).then_some(left)
+}
+
+/// Shown when the finder has nothing for the query.
+const FINDER_EMPTY: &str = "No settings found. Try “shape” or “hover”.";
+/// The finder's width when the window has room for it.
+const FINDER_WIDTH: f32 = 480.0;
+
+/// The New View finder: a centred box over the page, opened from the rail's
+/// search box or Ctrl+F. Holds what has been typed and the highlighted row.
+#[derive(Default)]
+struct Finder {
+    query: String,
+    highlight: usize,
+    /// Focus the text box on the first frame only.
+    focused: bool,
+}
+
+/// What the finder asked for this frame.
+#[derive(Debug, PartialEq)]
+enum FinderAction {
+    None,
+    Close,
+    /// Jump to this (page, section).
+    Go(usize, usize),
+}
+
+/// Where the finder sits: centred, 480 wide or the room there is, kept
+/// inside the window's inset.
+fn finder_rect(screen: Rect) -> Rect {
+    let inner = screen.shrink(controls::MENU_INSET);
+    let width = FINDER_WIDTH.min(inner.width());
+    let top = (inner.top() + inner.height() * 0.12).min(inner.top() + 72.0);
+    Rect::from_min_max(
+        egui::pos2(inner.center().x - width / 2.0, top),
+        egui::pos2(inner.center().x + width / 2.0, inner.bottom()),
+    )
+}
+
+/// Draw the finder over the page. Arrows move the highlight, Enter jumps to
+/// it, Escape or a press outside closes. The text box and Escape stay put;
+/// only the results scroll.
+fn draw_finder(
+    ctx: &egui::Context,
+    finder: &mut Finder,
+    cfg: &AppConfig,
+    view: SettingsView,
+) -> FinderAction {
+    let hits = if finder.query.trim().is_empty() {
+        Vec::new()
+    } else {
+        search_in(view, &finder.query, cfg)
+    };
+    if finder.highlight >= hits.len() {
+        finder.highlight = hits.len().saturating_sub(1);
+    }
+    // Keys first, so the text box never sees them.
+    let (up, down, enter, escape) = ctx.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+        )
+    });
+    if escape {
+        return FinderAction::Close;
+    }
+    let mut reveal = false;
+    if down && finder.highlight + 1 < hits.len() {
+        finder.highlight += 1;
+        reveal = true;
+    }
+    if up && finder.highlight > 0 {
+        finder.highlight -= 1;
+        reveal = true;
+    }
+    if enter {
+        if let Some(&(p, s)) = hits.get(finder.highlight) {
+            return FinderAction::Go(p, s);
+        }
+    }
+
+    let screen = ctx.screen_rect();
+    let mut action = FinderAction::None;
+    // Dims the page and swallows presses outside the box.
+    let shade = egui::Area::new(egui::Id::new("finder_shade"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let response = ui.allocate_response(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(70));
+            response
+        });
+    if shade.inner.clicked() {
+        action = FinderAction::Close;
+    }
+
+    let rect = finder_rect(screen);
+    let input_id = egui::Id::new("finder_input");
+    egui::Area::new(egui::Id::new("finder"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            Frame::none()
+                .fill(theme::popup())
+                .stroke(Stroke::new(1.0, theme::outline()))
+                .rounding(Rounding::same(12.0))
+                .inner_margin(Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.set_width(rect.width() - 20.0);
+                    ui.horizontal(|ui| {
+                        paint_glyph(
+                            ui.painter(),
+                            Glyph::Search,
+                            ui.cursor().min + Vec2::new(8.0, 15.0),
+                            theme::text_tertiary(),
+                        );
+                        ui.add_space(22.0);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut finder.query)
+                                .id(input_id)
+                                .hint_text(
+                                    RichText::new("Search settings").color(theme::text_tertiary()),
+                                )
+                                .frame(false)
+                                .desired_width(ui.available_width() - 70.0)
+                                .font(theme::setting_label())
+                                .margin(Margin::symmetric(2.0, 7.0)),
+                        );
+                        if !finder.focused {
+                            edit.request_focus();
+                            finder.focused = true;
+                        }
+                        if edit.changed() {
+                            finder.highlight = 0;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if controls::small_button(ui, "Esc").clicked() {
+                                action = FinderAction::Close;
+                            }
+                        });
+                    });
+                    if finder.query.trim().is_empty() {
+                        return;
+                    }
+                    ui.add_space(6.0);
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0, theme::divider()),
+                    );
+                    ui.add_space(6.0);
+                    if hits.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(FINDER_EMPTY)
+                                .font(theme::help_font())
+                                .color(theme::text_secondary()),
+                        );
+                        ui.add_space(6.0);
+                        return;
+                    }
+                    let max = (rect.height() - 80.0).max(controls::MENU_ROW * 2.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(max)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let pages = pages_for(view);
+                            for (i, &(p, s)) in hits.iter().enumerate() {
+                                let (row, response) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 40.0),
+                                    Sense::click(),
+                                );
+                                if response.hovered()
+                                    && ctx.input(|inp| inp.pointer.delta() != Vec2::ZERO)
+                                {
+                                    finder.highlight = i;
+                                }
+                                if i == finder.highlight {
+                                    ui.painter().rect_filled(
+                                        row,
+                                        Rounding::same(6.0),
+                                        theme::accent_wash(),
+                                    );
+                                    if reveal {
+                                        response.scroll_to_me(None);
+                                    }
+                                }
+                                // Name over its page, the current value on
+                                // the right.
+                                let section = &pages[p].sections[s];
+                                ui.painter().text(
+                                    row.left_center() + Vec2::new(10.0, -7.0),
+                                    Align2::LEFT_CENTER,
+                                    section.title,
+                                    theme::medium(theme::SIZE_LABEL),
+                                    theme::text_primary(),
+                                );
+                                ui.painter().text(
+                                    row.left_center() + Vec2::new(10.0, 9.0),
+                                    Align2::LEFT_CENTER,
+                                    pages[p].title,
+                                    egui::FontId::proportional(theme::SIZE_HELP),
+                                    theme::text_secondary(),
+                                );
+                                let value = finder_value(&pages[p], section, cfg);
+                                if let Some(value) = &value {
+                                    ui.painter().text(
+                                        row.right_center() - Vec2::new(10.0, 0.0),
+                                        Align2::RIGHT_CENTER,
+                                        value,
+                                        egui::FontId::proportional(theme::SIZE_HELP),
+                                        theme::text_secondary(),
+                                    );
+                                }
+                                let name = match &value {
+                                    Some(v) => {
+                                        format!("{}, {}, {}", section.title, pages[p].title, v)
+                                    }
+                                    None => format!("{}, {}", section.title, pages[p].title),
+                                };
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        i == finder.highlight,
+                                        &name,
+                                    )
+                                });
+                                if response.clicked() {
+                                    action = FinderAction::Go(p, s);
+                                }
+                            }
+                        });
+                });
+        });
+    action
+}
+
+/// Undo (or with `redo`, redo) the last settings edit on `cfg`. Returns
+/// whether anything changed; a stale change is dropped and leaves `cfg` alone.
+fn apply_history(cfg: &mut AppConfig, history: &mut history::History, redo: bool) -> bool {
+    let Ok(mut value) = serde_json::to_value(&*cfg) else {
+        return false;
+    };
+    let stepped = if redo {
+        history.redo(&mut value)
+    } else {
+        history.undo(&mut value)
+    };
+    if stepped != Ok(true) {
+        return false;
+    }
+    match serde_json::from_value::<AppConfig>(value) {
+        Ok(mut next) => {
+            // Never saved, so not in the JSON: carry it over.
+            next.notch.border_effect.preview = cfg.notch.border_effect.preview;
+            *cfg = next;
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// What the What's new panel asked for this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewsAction {
+    None,
+    Close,
+    /// Read state changed; save it.
+    Changed,
+    /// A card's action: go to its setting.
+    Go(navigation::ControlId),
+}
+
+impl SettingsApp {
+    /// Switch layout, keeping the place: the control at the top of the
+    /// current section is found again in the other layout. Returns whether
+    /// the config changed.
+    fn switch_view(&mut self, ctx: &egui::Context, cfg: &mut AppConfig, to: SettingsView) -> bool {
+        let from = cfg.settings_window.view;
+        if from == to {
+            return false;
+        }
+        // A shortcut being recorded is cancelled; the old one is kept.
+        self.recording_hotkey = None;
+        let page = &pages_for(from)[self.active.min(pages_for(from).len() - 1)];
+        let tab = ctx
+            .data(|d| d.get_temp::<usize>(tab_memory(from, self.active)))
+            .unwrap_or(0);
+        let section = page.tabs.get(tab).map_or(0, |(_, first)| *first);
+        let place = map_place(from, to, self.active, section, cfg);
+        cfg.settings_window.view = to;
+        match place {
+            Some((p, s)) => {
+                self.active = p;
+                self.scroll_to = Some(s);
+                if p < notch_pages(to) {
+                    self.notch_open = true;
+                }
+            }
+            None => {
+                self.active = pages_for(to)
+                    .iter()
+                    .position(|p| p.title == page.title)
+                    .unwrap_or(prefs_page(to));
+            }
+        }
+        self.jump = None;
+        self.slide = 1.0;
+        true
+    }
+
+    /// Go to the section that owns `target` in the current layout, or to
+    /// its feature's switch if the feature is off. Never turns a feature on.
+    fn go_to(&mut self, ctx: &egui::Context, cfg: &AppConfig, target: navigation::ControlId) {
+        let view = cfg.settings_window.view;
+        let Some((p, s)) =
+            navigation::resolve(view, target, cfg).and_then(|dest| navigation::locate(view, &dest))
+        else {
+            return;
+        };
+        self.active = p;
+        if p < notch_pages(view) {
+            self.notch_open = true;
+        }
+        self.scroll_to = Some(s);
+        self.jump = Some((s, ctx.input(|i| i.time)));
+        self.query.clear();
+    }
+
+    /// The What's new panel: published cards only, newest first, drawn from
+    /// compiled-in text. Nothing is fetched.
+    /// Open the finder, closing any other panel first.
+    fn open_finder(&mut self, ctx: &egui::Context) {
+        controls::close_menu(ctx);
+        self.news_open = false;
+        if self.finder.is_none() {
+            self.finder = Some(Finder::default());
+        }
+    }
+
+    fn draw_news(&mut self, ctx: &egui::Context, cfg: &mut AppConfig) -> NewsAction {
+        let mut action = NewsAction::None;
+        let cards = announcements::RELEASES;
+        let read = &mut cfg.settings_window.read_announcement_ids;
+        let unread = announcements::unread_count(cards, read);
+        let screen = ctx.screen_rect();
+        let width = (screen.width() - 56.).min(344.);
+        let max_height = (screen.height() - 76.0).max(120.0);
+        let open = motion::animate(
+            ctx,
+            egui::Id::new("news_open"),
+            1.0,
+            motion::OPEN_SECS,
+            motion::FEEDBACK,
+            false,
+        );
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return NewsAction::Close;
+        }
+        let area = egui::Area::new(egui::Id::new("whats_new"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-18.0, 62.0))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(open);
+                Frame::none()
+                    .fill(theme::popup())
+                    .stroke(Stroke::new(1.0, theme::outline()))
+                    .rounding(9.)
+                    .inner_margin(Margin::same(16.))
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("What’s new").font(theme::semibold(20.)));
+                            if unread > 0 {
+                                let (badge, _) =
+                                    ui.allocate_exact_size(Vec2::new(34., 19.), Sense::hover());
+                                ui.painter().rect_filled(badge, 9., theme::accent());
+                                ui.painter().text(
+                                    badge.center(),
+                                    Align2::CENTER_CENTER,
+                                    "New",
+                                    theme::semibold(11.),
+                                    theme::on_accent(),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(controls::Btn::new("Close").small().ghost())
+                                    .clicked()
+                                {
+                                    action = NewsAction::Close;
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            let count = if unread == 0 {
+                                "You’re all caught up".to_owned()
+                            } else {
+                                format!("{unread} unread")
+                            };
+                            ui.label(
+                                RichText::new(count)
+                                    .size(13.)
+                                    .color(theme::text_secondary()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        unread > 0,
+                                        controls::Btn::new("Mark all as read").small().ghost(),
+                                    )
+                                    .clicked()
+                                    && announcements::mark_all_read(read, cards)
+                                {
+                                    action = NewsAction::Changed;
+                                }
+                            });
+                        });
+                        ui.add_space(4.);
+                        egui::ScrollArea::vertical()
+                            .max_height(max_height - 126.)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for card in cards {
+                                    let is_new = !announcements::is_read(card, read);
+                                    Frame::none()
+                                        .fill(theme::card())
+                                        .inner_margin(Margin::same(14.))
+                                        .rounding(9.)
+                                        .stroke(Stroke::new(1., theme::outline()))
+                                        .show(ui, |ui| {
+                                            ui.set_width(width - 32.);
+                                            if card.target
+                                                == navigation::ControlId("notch.shape.preset")
+                                            {
+                                                let (art, _) = ui.allocate_exact_size(
+                                                    Vec2::new(ui.available_width(), 66.),
+                                                    Sense::hover(),
+                                                );
+                                                notch_preview::news_art(ui.painter(), art);
+                                            }
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("Venu {}", card.version))
+                                                        .size(12.)
+                                                        .color(theme::text_secondary()),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(card.date)
+                                                                .size(12.)
+                                                                .color(theme::text_secondary()),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.horizontal(|ui| {
+                                                let (dot, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(8.),
+                                                    Sense::hover(),
+                                                );
+                                                if is_new {
+                                                    ui.painter().circle_filled(
+                                                        dot.center(),
+                                                        4.,
+                                                        theme::accent(),
+                                                    );
+                                                }
+                                                ui.label(
+                                                    RichText::new(card.title)
+                                                        .font(theme::semibold(15.)),
+                                                );
+                                            });
+                                            ui.label(
+                                                RichText::new(card.body)
+                                                    .size(13.)
+                                                    .color(theme::text_secondary()),
+                                            );
+                                            if controls::button(ui, card.action).clicked() {
+                                                announcements::mark_read(read, card.id);
+                                                action = NewsAction::Go(card.target);
+                                            }
+                                        });
+                                    ui.add_space(4.);
+                                }
+                            });
+                    });
+            });
+        // A press outside the panel closes it. The bell toggles it itself.
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p))
+        });
+        if outside && action == NewsAction::None {
+            let bell = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("title_bell_rect")));
+            let on_bell = ctx.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| bell.is_some_and(|b| b.contains(p)))
+            });
+            if !on_bell {
+                action = NewsAction::Close;
+            }
+        }
+        action
+    }
 }
 
 impl eframe::App for SettingsApp {
@@ -4925,6 +6986,14 @@ impl eframe::App for SettingsApp {
     /// colour comes from the panels' translucent fills.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    /// Releases the sound worker before the process goes.
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.view_wave.destroy(gl);
+        }
+        self.sound.shutdown();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -4943,6 +7012,10 @@ impl eframe::App for SettingsApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             // Closing puts Venu back in the tray rather than ending it.
             crate::startup_log::record_event("settings_gui_close_request_processed");
+            self.finder = None;
+            self.recording_hotkey = None;
+            controls::close_menu(ctx);
+            self.sound.cancel();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.on_screen = false;
@@ -4957,15 +7030,35 @@ impl eframe::App for SettingsApp {
             ctx.request_repaint();
         }
 
+        self.render_settings(ctx, AppConfig::try_save);
+    }
+}
+
+impl SettingsApp {
+    fn render_settings(
+        &mut self,
+        ctx: &egui::Context,
+        save: impl FnOnce(&AppConfig) -> std::io::Result<()>,
+    ) {
         let mut config_changed = false;
-        let mut cfg_guard = self.config.write();
+        // Its own handle, so the page can call methods on `self` while
+        // holding the lock.
+        let config = Arc::clone(&self.config);
+        let mut cfg_guard = config.write();
 
         // -- palette -----------------------------------------------------
-        let palette = theme::Palette::glass(
-            cfg_guard.settings_window.glass,
-            self.blurred.unwrap_or(true),
-            cfg_guard.settings_window.accent,
-        );
+        let win = &cfg_guard.settings_window;
+        let palette = match win.theme {
+            SettingsTheme::GlassTint => {
+                theme::Palette::glass(win.glass, self.blurred.unwrap_or(true), win.accent)
+            }
+            SettingsTheme::Dark => theme::Palette::opaque(false, win.accent),
+            SettingsTheme::Light => theme::Palette::opaque(true, win.accent),
+        };
+        motion::begin_frame(ctx, win.reduce_motion, motion::system_reduced());
+        if self.sound.enabled() != win.interaction_sounds {
+            self.sound.set_enabled(win.interaction_sounds);
+        }
         theme::set(palette);
         if self.palette != Some(palette) {
             theme::apply_style(ctx, palette);
@@ -4975,12 +7068,37 @@ impl eframe::App for SettingsApp {
         // -- keyboard ----------------------------------------------------
         let search_id = egui::Id::new("settings_search");
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-            ctx.memory_mut(|m| m.request_focus(search_id));
+            self.open_finder(ctx);
+        }
+        if ctx.memory(|m| m.has_focus(search_id)) {
+            // In both views the rail's search box opens the finder.
+            ctx.memory_mut(|m| m.surrender_focus(search_id));
+            self.query.clear();
+            self.open_finder(ctx);
         }
         if !self.query.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.query.clear();
             ctx.memory_mut(|m| m.surrender_focus(search_id));
         }
+        // Undo and redo, unless a text box or shortcut recording has the keys.
+        let focus = ctx.memory(|m| m.focused());
+        if ctx.input(|i| i.pointer.any_pressed()) || focus != self.last_focus {
+            self.gesture += 1;
+            self.last_focus = focus;
+        }
+        let gesture = (ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input())
+            .then_some(self.gesture);
+        if !ctx.wants_keyboard_input() && self.recording_hotkey.is_none() {
+            let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+            let redo = ctx.input_mut(|i| i.consume_key(shift, egui::Key::Z));
+            let undo =
+                !redo && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+            if (undo || redo) && apply_history(&mut cfg_guard, &mut self.history, redo) {
+                config_changed = true;
+            }
+        }
+        let mut page_changed = false;
+        let mut page_before: Option<serde_json::Value> = None;
 
         // -- transition --------------------------------------------------
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -4991,48 +7109,64 @@ impl eframe::App for SettingsApp {
         let travel = ease_out(self.slide);
         // A feature switched off while its page is open leaves the rail;
         // Settings, where it can be switched back on, takes its place.
-        if !PAGES[self.active].feature.enabled(&cfg_guard) {
-            self.active = SETTINGS_PAGE;
+        // A layout switch asked for from Preferences this frame or last.
+        let requested = ctx.data_mut(|d| d.remove_temp::<SettingsView>(egui::Id::new(SWITCH_VIEW)));
+        if let Some(to) = requested {
+            if self.switch_view(ctx, &mut cfg_guard, to) {
+                config_changed = true;
+            }
+        }
+        let view = cfg_guard.settings_window.view;
+        let pages = pages_for(view);
+        if self.active >= pages.len() {
+            self.active = prefs_page(view);
+        }
+        if !pages[self.active].feature.enabled(&cfg_guard) {
+            self.active = prefs_page(view);
             self.jump = None;
         }
         let before = self.active;
 
+        let narrow = ctx.screen_rect().width() < COMPACT_BELOW;
+        let compact = view == SettingsView::Experimental || narrow;
+        RAIL_COMPACT.with(|c| c.set(compact));
         egui::SidePanel::left("nav")
-            .exact_width(SIDEBAR_WIDTH)
+            .exact_width(if compact {
+                COMPACT_SIDEBAR_WIDTH
+            } else {
+                SIDEBAR_WIDTH
+            })
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::none().fill(theme::sidebar()).inner_margin(Margin {
-                left: 12.0,
-                right: 12.0,
-                top: 12.0,
+                left: if compact { 10. } else { 16. },
+                right: if compact { 10. } else { 16. },
+                top: if narrow { 8. } else { 20. },
                 bottom: 10.0,
             }))
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
                 Self::draw_brand(ui, self.logo.as_ref());
-                ui.add_space(10.0);
-                Self::draw_search(ui, &mut self.query, search_id);
-                ui.add_space(14.0);
-
+                ui.add_space(if narrow { 5. } else { 19. });
+                if compact {
+                    // The search box folds to a button that opens the finder.
+                    self.query.clear();
+                    if Self::rail_row(ui, Some(Icon::Search), "Search settings", None, false).1 {
+                        self.open_finder(ctx);
+                    }
+                } else {
+                    Self::draw_search(ui, &mut self.query, search_id);
+                }
+                ui.add_space(if compact { 6. } else { 10. });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(concat!("Venu ", env!("CARGO_PKG_VERSION")))
-                                .font(egui::FontId::monospace(10.0))
-                                .color(theme::text_tertiary()),
-                        );
-                    });
-                    // Bottom-up, so this sits just above the version.
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Jai Shree Krishna \u{1F64F}")
-                                .size(theme::SIZE_HELP)
-                                .italics()
-                                .color(theme::text_secondary()),
-                        );
-                    });
-                    ui.add_space(6.0);
+                    Self::sidebar_footer(ui, compact);
+                    if Self::draw_settings_row(ui, self.active, view) {
+                        self.active = prefs_page(view);
+                        self.query.clear();
+                    }
+                    ui.add_space(6.);
+                    Self::github_card(ui, compact);
+                    ui.add_space(10.);
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         // The rail scrolls like the page beside it does, so
                         // a long list of results is never out of reach.
@@ -5046,35 +7180,19 @@ impl eframe::App for SettingsApp {
                                         self.active,
                                         &cfg_guard,
                                         &mut self.notch_open,
+                                        view,
                                     ) {
                                         self.active = page;
                                     }
                                 } else if let Some((page, section)) =
-                                    Self::draw_results(ui, &self.query, &cfg_guard)
+                                    Self::draw_results(ui, &self.query, &cfg_guard, view)
                                 {
                                     self.active = page;
-                                    if page < NOTCH_PAGES {
+                                    if page < notch_pages(view) {
                                         self.notch_open = true;
                                     }
                                     self.jump = Some((section, ctx.input(|i| i.time)));
                                     self.scroll_to = Some(section);
-                                    self.query.clear();
-                                }
-                                // Settings comes after the features, set
-                                // apart from them by a line.
-                                ui.add_space(4.0);
-                                let (line, _) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 1.0),
-                                    Sense::hover(),
-                                );
-                                ui.painter().hline(
-                                    line.x_range().shrink(8.0),
-                                    line.center().y,
-                                    Stroke::new(1.0, theme::divider()),
-                                );
-                                ui.add_space(4.0);
-                                if Self::draw_settings_row(ui, self.active) {
-                                    self.active = SETTINGS_PAGE;
                                     self.query.clear();
                                 }
                             });
@@ -5085,7 +7203,9 @@ impl eframe::App for SettingsApp {
         // The preview strip only means anything on the edge-marquee pages, so
         // it is only there for them — and it grows and shrinks rather than
         // appearing, which keeps the content above it from jumping.
-        let wants_preview = PAGES[self.active].feature == Feature::Banner;
+        // New View shows the Banner line on its stage instead.
+        let wants_preview =
+            pages[self.active].feature == Feature::Banner && view == SettingsView::Old;
         let strip =
             ctx.animate_bool_with_time(egui::Id::new("preview_strip"), wants_preview, 0.18) * 52.0;
         if strip > 0.5 {
@@ -5112,59 +7232,115 @@ impl eframe::App for SettingsApp {
 
         egui::CentralPanel::default()
             .frame(Frame::none().fill(theme::bg()).inner_margin(Margin {
-                left: 28.0,
-                right: 12.0,
-                top: 8.0,
+                left: if compact { 18. } else { 30. },
+                right: if narrow { 18. } else { 30. },
+                top: if narrow { 4. } else { 10. },
                 bottom: 0.0,
             }))
             .show(ctx, |ui| {
-                let page = &PAGES[self.active];
+                let page = &pages[self.active];
 
-                let mut pinned = cfg_guard.settings_window.pinned;
-                let click_through = cfg_guard.notch.click_through;
-                match Self::draw_title_bar(ui, page, &mut pinned, click_through) {
+                let unread = announcements::unread_count(
+                    announcements::RELEASES,
+                    &cfg_guard.settings_window.read_announcement_ids,
+                );
+                match Self::draw_title_bar(ui, page, view, unread) {
                     TitleAction::None => {}
-                    TitleAction::ResetControls => {
-                        cfg_guard.notch.input.reset_behaviour();
-                        cfg_guard.notch.click_through = false;
-                        cfg_guard.notch.enabled = true;
-                        config_changed = true;
+                    TitleAction::SwitchView(to) => {
+                        // Applied at the start of the next frame, so the
+                        // whole frame draws one layout.
+                        self.finder = None;
+                        controls::close_menu(ctx);
+                        switch_view_request(ctx, to);
+                        sound::offer(ctx, sound::Cue::Click);
+                        ctx.request_repaint();
                     }
-                    TitleAction::ClickThroughOff => {
-                        cfg_guard.notch.click_through = false;
-                        config_changed = true;
+                    TitleAction::News => {
+                        self.news_open = !self.news_open;
+                        sound::offer(ctx, sound::Cue::Click);
                     }
                     TitleAction::Hide => {
+                        self.finder = None;
+                        self.recording_hotkey = None;
+                        controls::close_menu(ctx);
+                        self.sound.cancel();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         self.on_screen = false;
                     }
                     TitleAction::Minimize => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    TitleAction::Pin => {
-                        cfg_guard.settings_window.pinned = pinned;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if pinned {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else {
-                            egui::WindowLevel::Normal
-                        }));
-                        config_changed = true;
+                    TitleAction::Maximize(value) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(value))
                     }
                 }
 
+                if self.save_error {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Couldn’t save settings. Try again.")
+                                .font(theme::help_font())
+                                .color(Color32::from_rgb(244, 160, 92)),
+                        );
+                        if controls::small_button(ui, "Retry").clicked() {
+                            // A forced save: the edits are already in memory.
+                            config_changed = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+
+                // The editor must still fit its widest control groups. Stack
+                // the preview on narrow windows and let zoom use the full area.
+                let mut editor = None;
+                if view != SettingsView::Old && self.active != prefs_page(view) {
+                    let blocked = self.finder.is_some() || self.news_open;
+                    if notch_preview::stage_state(ctx).enlarged
+                        && !blocked
+                        && !controls::menu_open(ctx)
+                        && ctx
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    {
+                        notch_preview::shrink(ctx);
+                    }
+                    let area = ui.available_rect_before_wrap();
+                    let beside = view == SettingsView::Experimental
+                        && !notch_preview::stage_state(ctx).enlarged
+                        && area.width() >= 970.;
+                    let action = if beside {
+                        let width = (area.width() * 0.42).max(540.);
+                        let mut controls = area;
+                        controls.min.x = area.right() - width;
+                        let mut preview = area;
+                        preview.max.x = controls.left() - 20.;
+                        let mut stage_ui = ui.new_child(egui::UiBuilder::new().max_rect(preview));
+                        editor = Some(ui.new_child(egui::UiBuilder::new().max_rect(controls)));
+                        Self::draw_stage(&mut stage_ui, &cfg_guard, page, blocked, true)
+                    } else {
+                        Self::draw_stage(ui, &cfg_guard, page, blocked, false)
+                    };
+                    match action {
+                        notch_preview::StageAction::None => {}
+                        notch_preview::StageAction::Widget(kind) => {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(egui::Id::new("deck_preview_kind"), Some(kind))
+                            });
+                        }
+                        notch_preview::StageAction::Reminder => trigger_reminder(ctx),
+                    }
+                    if notch_preview::stage_state(ctx).enlarged {
+                        return;
+                    }
+                }
+
+                let ui = editor.as_mut().unwrap_or(ui);
                 if let Some(blurb) = page.blurb {
                     ui.label(
                         RichText::new(blurb)
-                            .size(12.0)
+                            .font(theme::help_font())
                             .color(theme::text_secondary()),
                     );
                 }
-                ui.add_space(6.0);
-
-                // Content rises in by moving its own margin. Doing it this
-                // way rather than by translating a layer keeps every widget's
-                // interaction rect where it is painted.
-                let rise = 1.0 - travel;
                 let now = ctx.input(|i| i.time);
                 let glow_for = |index: usize| -> f32 {
                     match self.jump {
@@ -5185,7 +7361,7 @@ impl eframe::App for SettingsApp {
 
                 // Tabs over a long page: one part of it shown at a time.
                 // Finding a section by search opens the part it is in.
-                let tab_id = egui::Id::new(("tab", self.active));
+                let tab_id = tab_memory(view, self.active);
                 let mut tab: usize = ctx.data(|d| d.get_temp(tab_id)).unwrap_or(0);
                 if let Some(section) = scroll_to {
                     tab = page.part_of(section);
@@ -5209,49 +7385,48 @@ impl eframe::App for SettingsApp {
                     .count();
                 Frame::none()
                     .inner_margin(Margin {
-                        left: 16.0,
-                        right: 16.0,
-                        top: 12.0 + rise * 14.0,
-                        bottom: 0.0,
-                    })
-                    .outer_margin(Margin {
-                        left: -16.0,
-                        right: 0.0,
-                        top: 0.0,
-                        bottom: 0.0,
+                        left: 0.,
+                        right: 0.,
+                        top: if page.tabs.is_empty() { 4. } else { 0. },
+                        bottom: 0.,
                     })
                     .show(ui, |ui| {
-                        // Both ways: a narrow window scrolls sideways rather
-                        // than cutting off the right-hand controls.
-                        egui::ScrollArea::both()
-                            .id_salt(("page", self.active, tab))
+                        // Let the floating scrollbar expand into the window's right
+                        // padding. Keep the editor aligned with the preview at all times.
+                        let width = ui.available_width();
+                        let gutter = if compact { 12.0 } else { 20.0 };
+                        ui.set_width(width + gutter);
+                        ui.spacing_mut().scroll.bar_width = if compact { 6.0 } else { 8.0 };
+                        egui::ScrollArea::vertical()
+                            .id_salt(("page", view, self.active, tab))
                             // Without this the content column shrinks to its
                             // widest widget, so right-aligned controls drift.
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.multiply_opacity(travel);
-                                // Room for the scroll bar, so it never sits
-                                // on top of a right-aligned control; and a
-                                // floor, below which the page scrolls.
-                                let width = (ui.available_width() - 26.0).max(PAGE_MIN_WIDTH);
-                                ui.set_min_width(width);
-                                ui.set_max_width(width);
-
+                                #[cfg(test)]
+                                let bar_left =
+                                    ui.max_rect().right() - ui.spacing().scroll.bar_width;
+                                ui.set_width(width);
+                                page_before = serde_json::to_value(&*cfg_guard).ok();
                                 let mut cx = PageCtx {
                                     cfg: &mut cfg_guard,
-                                    changed: &mut config_changed,
-                                    temp_text: &mut self.temp_text,
+                                    changed: &mut page_changed,
                                     preview: &mut self.preview,
                                     native_notification_action: &mut self
                                         .native_notification_action,
                                     recording_hotkey: &mut self.recording_hotkey,
                                 };
-                                // Even room on all four sides, so nothing
-                                // runs up against the edges of the page.
-                                Frame::none().inner_margin(Margin::same(PAGE_PADDING)).show(
-                                    ui,
-                                    |ui| {
-                                        ui.set_width(width - 2.0 * PAGE_PADDING);
+                                // The last card paints down to the cursor, beyond the
+                                // final control. Include its padding in the scroll range.
+                                Frame::none()
+                                    .inner_margin(Margin {
+                                        top: 4.,
+                                        bottom: 28.,
+                                        ..Default::default()
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.set_width(width);
                                         let mut first = true;
                                         for index in part.clone() {
                                             let section = &page.sections[index];
@@ -5259,7 +7434,7 @@ impl eframe::App for SettingsApp {
                                                 continue;
                                             }
                                             if !first {
-                                                ui.add_space(20.0);
+                                                ui.add_space(12.0);
                                             }
                                             first = false;
                                             // A part of one section needs no
@@ -5306,18 +7481,37 @@ impl eframe::App for SettingsApp {
                                                 ui.scroll_to_rect(heading.rect, Some(Align::TOP));
                                             }
                                             Self::fold(ui, open_id, reveal, |ui| {
-                                                ui.add_space(12.0);
+                                                ui.add_space(3.0);
                                                 Self::draw_section(ui, section, &mut cx);
                                             });
                                         }
-                                    },
-                                );
+                                        #[cfg(test)]
+                                        {
+                                            assert!(
+                                                bar_left - ui.min_rect().right() >= 5.0,
+                                                "expanded scrollbar overlaps {} content",
+                                                page.title
+                                            );
+                                            let overflow = ui.min_rect().width() - width;
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(egui::Id::new("overflow"), overflow)
+                                            });
+                                        }
+                                    });
                             });
                     });
             });
 
         if self.active != before {
             self.slide = 0.0;
+        }
+        if page_changed {
+            config_changed = true;
+            if let (Some(before), Ok(after)) =
+                (page_before.as_ref(), serde_json::to_value(&*cfg_guard))
+            {
+                self.history.record(before, &after, gesture);
+            }
         }
 
         // A hairline round the whole window and down the rail's edge. Glass
@@ -5329,7 +7523,12 @@ impl eframe::App for SettingsApp {
         ));
         let screen = ctx.screen_rect();
         frame.vline(
-            screen.left() + SIDEBAR_WIDTH,
+            screen.left()
+                + if compact {
+                    COMPACT_SIDEBAR_WIDTH
+                } else {
+                    SIDEBAR_WIDTH
+                },
             screen.y_range(),
             Stroke::new(1.0, theme::divider()),
         );
@@ -5339,10 +7538,87 @@ impl eframe::App for SettingsApp {
             Stroke::new(1.0, theme::outline()),
         );
 
-        Self::resize_grips(ctx);
+        if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            Self::resize_grips(ctx);
+        }
+
+        // What's new: a small panel under the bell, opened from the bell or
+        // from Preferences.
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(NEWS_OPEN))) == Some(true) {
+            controls::close_menu(ctx);
+            self.news_open = true;
+        }
+        if self.news_open && controls::menu_open(ctx) {
+            // One panel at a time: a dropdown opened since, so the news steps aside.
+            self.news_open = false;
+        }
+        if !self.news_open {
+            // Parked closed, so the next open fades in from nothing.
+            motion::animate(
+                ctx,
+                egui::Id::new("news_open"),
+                0.0,
+                0.0,
+                motion::FEEDBACK,
+                false,
+            );
+        }
+        if self.news_open {
+            match self.draw_news(ctx, &mut cfg_guard) {
+                NewsAction::None => {}
+                NewsAction::Close => self.news_open = false,
+                NewsAction::Changed => config_changed = true,
+                NewsAction::Go(target) => {
+                    self.news_open = false;
+                    config_changed = true;
+                    self.go_to(ctx, &cfg_guard, target);
+                }
+            }
+        }
+
+        if let Some(finder) = self.finder.as_mut() {
+            match draw_finder(ctx, finder, &cfg_guard, view) {
+                FinderAction::None => {}
+                FinderAction::Close => {
+                    self.finder = None;
+                    ctx.memory_mut(|m| m.surrender_focus(search_id));
+                }
+                FinderAction::Go(page, section) => {
+                    self.finder = None;
+                    // The editors must be in view to show the jump.
+                    notch_preview::shrink(ctx);
+                    self.active = page;
+                    if page < notch_pages(view) {
+                        self.notch_open = true;
+                    }
+                    // The newest jump replaces any older one still pending.
+                    self.jump = Some((section, ctx.input(|i| i.time)));
+                    self.scroll_to = Some(section);
+                    sound::offer(ctx, sound::Cue::Click);
+                }
+            }
+        }
+
+        // The request is consumed next frame. Capture the outgoing layout
+        // now, after all of its controls have painted.
+        let next = ctx.data(|d| d.get_temp::<SettingsView>(egui::Id::new(SWITCH_VIEW)));
+        self.view_wave.paint(
+            ctx,
+            view,
+            next,
+            self.news_open || self.finder.is_some() || controls::menu_open(ctx),
+        );
+
+        // One cue per frame, after every control has had its say. Sound
+        // never blocks or fails an edit.
+        if let Some(cue) = sound::take(ctx) {
+            self.sound.play(cue, std::time::Instant::now());
+        }
 
         if config_changed {
-            cfg_guard.save();
+            // Write first, then report: the config lock is still held, so
+            // no other thread can interleave an edit with this save.
+            self.save_error = save(&cfg_guard).is_err();
         }
         drop(cfg_guard);
 
@@ -5369,7 +7645,7 @@ impl eframe::App for SettingsApp {
         // the window is on screen it re-reads that a few times a second, and
         // while it is in the tray it does not run at all.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        let page = &PAGES[self.active];
+        let page = &pages_for(self.config.read().settings_window.view)[self.active];
         if self.on_screen && !minimized && page.title == "Widgets" {
             crate::stats::request_sampling();
         }
@@ -5400,81 +7676,98 @@ enum Glyph {
     Search,
     Close,
     Minimize,
-    Pin,
+    Maximize,
+    Restore,
 }
 
-fn paint_glyph(painter: &egui::Painter, glyph: Glyph, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.4, color);
-    let p = |x: f32, y: f32| center + Vec2::new(x, y);
-    match glyph {
-        Glyph::Search => {
-            painter.circle_stroke(p(-1.0, -1.0), 4.2, stroke);
-            painter.line_segment([p(2.2, 2.2), p(5.0, 5.0)], stroke);
-        }
-        Glyph::Close => {
-            painter.line_segment([p(-4.0, -4.0), p(4.0, 4.0)], stroke);
-            painter.line_segment([p(4.0, -4.0), p(-4.0, 4.0)], stroke);
-        }
-        Glyph::Minimize => {
-            painter.line_segment([p(-4.5, 0.5), p(4.5, 0.5)], stroke);
-        }
-        Glyph::Pin => {
-            // A push pin seen from the side: head, collar, needle.
-            painter.rect_stroke(
-                Rect::from_min_max(p(-2.6, -5.5), p(2.6, -0.8)),
-                Rounding::same(1.2),
-                stroke,
+/// Lucide symbols from the interactive reference, in settings-icons.png atlas order.
+fn symbol(p: &egui::Painter, i: usize, center: egui::Pos2, color: Color32) {
+    let id = egui::Id::new("settings-icons");
+    let handle = p
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let pixels = image::load_from_memory(include_bytes!("../../assets/settings-icons.png"))
+                .expect("bundled symbols")
+                .into_rgba8();
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [pixels.width() as usize, pixels.height() as usize],
+                &pixels,
             );
-            painter.line_segment([p(-4.6, -0.8), p(4.6, -0.8)], stroke);
-            painter.line_segment([p(0.0, -0.8), p(0.0, 5.5)], stroke);
-        }
-    }
+            let tex = p
+                .ctx()
+                .load_texture("settings-icons", img, Default::default());
+            p.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        });
+    let x = i as f32 / 18.;
+    p.image(
+        handle.id(),
+        Rect::from_center_size(center, Vec2::splat(17.)),
+        Rect::from_min_max(egui::pos2(x, 0.), egui::pos2(x + 1. / 18., 1.)),
+        color,
+    );
 }
 
-/// The rail's page glyphs, drawn as strokes so they follow the palette.
-fn paint_icon(painter: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.35, color);
-    let (cx, cy) = (center.x, center.y);
-    let p = egui::pos2;
-
-    match icon {
-        Icon::Notch => {
-            // A capsule hanging from a bezel line.
-            painter.line_segment([p(cx - 7.0, cy - 4.5), p(cx + 7.0, cy - 4.5)], stroke);
-            let pill = Rect::from_center_size(p(cx, cy), egui::vec2(11.0, 6.5));
-            painter.rect_stroke(pill, Rounding::same(3.2), stroke);
-        }
-        Icon::Monitor => {
-            let screen =
-                Rect::from_center_size(center + egui::vec2(0.0, -1.2), egui::vec2(13.0, 9.0));
-            painter.rect_stroke(screen, Rounding::same(2.0), stroke);
-            painter.line_segment([p(cx, cy + 3.3), p(cx, cy + 5.2)], stroke);
-            painter.line_segment([p(cx - 2.8, cy + 5.2), p(cx + 2.8, cy + 5.2)], stroke);
-        }
-        Icon::Bolt => {
-            let pts = [
-                p(cx + 1.6, cy - 5.4),
-                p(cx - 3.2, cy + 0.6),
-                p(cx - 0.4, cy + 0.6),
-                p(cx - 1.6, cy + 5.4),
-                p(cx + 3.2, cy - 0.7),
-                p(cx + 0.4, cy - 0.7),
-            ];
-            for i in 0..pts.len() {
-                painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], stroke);
+fn paint_bell(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    symbol(p, 14, c, color)
+}
+fn paint_glyph(p: &egui::Painter, g: Glyph, c: egui::Pos2, color: Color32) {
+    match g {
+        Glyph::Maximize | Glyph::Restore => {
+            let restore = g == Glyph::Restore;
+            let size = if restore { 9. } else { 11. };
+            let front = Rect::from_center_size(
+                c + if restore {
+                    Vec2::new(-1.5, 1.5)
+                } else {
+                    Vec2::ZERO
+                },
+                Vec2::splat(size),
+            );
+            let line = Stroke::new(1.2, color);
+            p.rect_stroke(front, 1.5, line);
+            if restore {
+                let back = front.translate(Vec2::new(3., -3.));
+                p.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(back.left(), front.top()),
+                        back.left_top(),
+                        back.right_top(),
+                        back.right_bottom(),
+                        egui::pos2(front.right(), back.bottom()),
+                    ],
+                    line,
+                ));
             }
         }
-        Icon::Gear => {
-            painter.circle_stroke(center, 3.8, stroke);
-            painter.circle_filled(center, 1.2, color);
-            for i in 0..6 {
-                let angle = (i as f32) * (std::f32::consts::PI / 3.0);
-                let p1 = center + egui::vec2(angle.cos() * 3.8, angle.sin() * 3.8);
-                let p2 = center + egui::vec2(angle.cos() * 5.8, angle.sin() * 5.8);
-                painter.line_segment([p1, p2], stroke);
-            }
-        }
+        Glyph::Search => symbol(p, 12, c, color),
+        Glyph::Minimize => symbol(p, 16, c, color),
+        Glyph::Close => symbol(p, 17, c, color),
     }
+}
+fn paint_icon(p: &egui::Painter, g: Icon, c: egui::Pos2, color: Color32) {
+    symbol(
+        p,
+        match g {
+            Icon::Appearance => 0,
+            Icon::Layout => 1,
+            Icon::Behaviour => 2,
+            Icon::Widgets => 3,
+            Icon::Notifications => 4,
+            Icon::Monitor => 5,
+            Icon::Bolt => 6,
+            Icon::Gear => 7,
+            Icon::Expand => 8,
+            Icon::Shrink => 9,
+            Icon::Reset => 10,
+            Icon::Image => 11,
+            Icon::Search => 12,
+            Icon::Notch => 13,
+        },
+        c,
+        color,
+    )
 }
 
 #[cfg(test)]
