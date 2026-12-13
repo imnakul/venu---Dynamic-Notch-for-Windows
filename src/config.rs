@@ -154,7 +154,7 @@ impl NotchTheme {
 }
 
 /// Which layout the Settings window draws. All layouts edit the same saved data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SettingsView {
     /// The layout Venu shipped before the redesign.
     Old,
@@ -166,7 +166,7 @@ pub enum SettingsView {
 }
 
 /// How the Settings window itself is painted. Independent of the notch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SettingsTheme {
     /// Windows blur behind an accent-washed tint.
     #[default]
@@ -191,30 +191,17 @@ impl SettingsTheme {
     }
 }
 
-/// Reads a variant name, falling back to the default for anything this build
-/// does not know (a file written by a newer Venu, or hand-edited), so one
+/// Reads a field, falling back to its default for any value this build does
+/// not understand (a file written by a newer Venu, or hand-edited), so one
 /// unfamiliar value never throws the rest of the saved settings away.
-macro_rules! lenient_enum {
-    ($ty:ty, $($name:literal => $variant:expr),+ $(,)?) => {
-        impl<'de> Deserialize<'de> for $ty {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let value = serde_json::Value::deserialize(d)?;
-                Ok(match value.as_str() {
-                    $(Some($name) => $variant,)+
-                    _ => <$ty>::default(),
-                })
-            }
-        }
-    };
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).unwrap_or_default())
 }
-
-lenient_enum!(SettingsView, "Old" => SettingsView::Old, "New" => SettingsView::New, "Experimental" => SettingsView::Experimental);
-lenient_enum!(
-    SettingsTheme,
-    "GlassTint" => SettingsTheme::GlassTint,
-    "Dark" => SettingsTheme::Dark,
-    "Light" => SettingsTheme::Light,
-);
 
 /// How the settings window itself looks and sits. Nothing to do with the
 /// overlays — this is only the chrome around the controls.
@@ -232,7 +219,9 @@ pub struct SettingsWindowConfig {
     pub accent: [f32; 4],
     /// The layout last chosen on purpose. Absent in files from before the
     /// redesign, which therefore open in New View.
+    #[serde(deserialize_with = "or_default")]
     pub view: SettingsView,
+    #[serde(deserialize_with = "or_default")]
     pub theme: SettingsTheme,
     /// Quiet clicks and ticks when a control is used.
     pub interaction_sounds: bool,

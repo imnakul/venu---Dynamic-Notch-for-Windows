@@ -1857,7 +1857,7 @@ impl SettingsApp {
             // Medium; dark body text is already Medium, so it takes SemiBold.
             if !selected {
                 theme::body_font()
-            } else if theme::bg().r() >= 128 {
+            } else if theme::is_light() {
                 theme::medium(14.)
             } else {
                 theme::semibold(14.)
@@ -2165,7 +2165,7 @@ impl SettingsApp {
             Align2::CENTER_CENTER,
             "♥",
             footer_font,
-            if theme::bg().r() >= 128 {
+            if theme::is_light() {
                 Color32::from_rgb(189, 46, 86)
             } else {
                 Color32::from_rgb(255, 118, 147)
@@ -2412,23 +2412,24 @@ impl SettingsApp {
             TitleAction::None
         };
         let controls = [
-            (Glyph::Close, "Hide to tray"),
-            (
-                if maximized {
-                    Glyph::Restore
-                } else {
-                    Glyph::Maximize
-                },
-                if maximized {
-                    "Restore window"
-                } else {
-                    "Maximize window"
-                },
-            ),
-            (Glyph::Minimize, "Minimise"),
+            (Glyph::Close, "Hide to tray", TitleAction::Hide),
+            if maximized {
+                (
+                    Glyph::Restore,
+                    "Restore window",
+                    TitleAction::Maximize(false),
+                )
+            } else {
+                (
+                    Glyph::Maximize,
+                    "Maximize window",
+                    TitleAction::Maximize(true),
+                )
+            },
+            (Glyph::Minimize, "Minimise", TitleAction::Minimize),
         ];
         let mut right = bar.right();
-        for (glyph, tip) in controls {
+        for (glyph, tip, pressed) in controls {
             let rect = Rect::from_min_size(
                 egui::pos2(right - 34.0, bar.center().y - 14.0),
                 Vec2::new(34.0, 28.0),
@@ -2458,12 +2459,7 @@ impl SettingsApp {
             paint_glyph(ui.painter(), glyph, rect.center(), tone);
 
             if response.clicked() {
-                action = match glyph {
-                    Glyph::Close => TitleAction::Hide,
-                    Glyph::Minimize => TitleAction::Minimize,
-                    Glyph::Maximize | Glyph::Restore => TitleAction::Maximize(!maximized),
-                    Glyph::Search => unreachable!(),
-                };
+                action = pressed;
             }
         }
 
@@ -6862,8 +6858,6 @@ impl SettingsApp {
         self.query.clear();
     }
 
-    /// The What's new panel: published cards only, newest first, drawn from
-    /// compiled-in text. Nothing is fetched.
     /// Open the finder, closing any other panel first.
     fn open_finder(&mut self, ctx: &egui::Context) {
         controls::close_menu(ctx);
@@ -6873,6 +6867,8 @@ impl SettingsApp {
         }
     }
 
+    /// The What's new panel: published cards only, newest first, drawn from
+    /// compiled-in text. Nothing is fetched.
     fn draw_news(&mut self, ctx: &egui::Context, cfg: &mut AppConfig) -> NewsAction {
         let mut action = NewsAction::None;
         let cards = announcements::RELEASES;
@@ -7162,7 +7158,9 @@ impl SettingsApp {
             }
         }
         let mut page_changed = false;
-        let mut page_before: Option<serde_json::Value> = None;
+        // A plain copy each frame; it becomes JSON only when the page changed
+        // something, which is rare next to the frames that change nothing.
+        let mut page_before: Option<AppConfig> = None;
 
         // -- transition --------------------------------------------------
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -7469,7 +7467,7 @@ impl SettingsApp {
                                 let bar_left =
                                     ui.max_rect().right() - ui.spacing().scroll.bar_width;
                                 ui.set_width(width);
-                                page_before = serde_json::to_value(&*cfg_guard).ok();
+                                page_before = Some(cfg_guard.clone());
                                 let mut cx = PageCtx {
                                     cfg: &mut cfg_guard,
                                     changed: &mut page_changed,
@@ -7564,10 +7562,13 @@ impl SettingsApp {
         }
         if page_changed {
             config_changed = true;
-            if let (Some(before), Ok(after)) =
-                (page_before.as_ref(), serde_json::to_value(&*cfg_guard))
-            {
-                self.history.record(before, &after, gesture);
+            if let Some(before) = page_before.as_ref().filter(|b| **b != *cfg_guard) {
+                if let (Ok(before), Ok(after)) = (
+                    serde_json::to_value(before),
+                    serde_json::to_value(&*cfg_guard),
+                ) {
+                    self.history.record(&before, &after, gesture);
+                }
             }
         }
 

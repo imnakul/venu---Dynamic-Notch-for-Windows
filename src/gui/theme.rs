@@ -329,6 +329,11 @@ token!(
     on_accent,
 );
 
+/// True while the window is in a light theme (its background is light).
+pub fn is_light() -> bool {
+    bg().r() >= 128
+}
+
 // -- type ----------------------------------------------------------------
 //
 // One scale for the whole window. Weight comes from separate static font
@@ -338,21 +343,21 @@ token!(
 /// Small dark text on white reads heavier. Keep headings distinct, and
 /// use the regular face for descriptions instead of shrinking medium text.
 pub fn body_font() -> egui::FontId {
-    if bg().r() >= 128 {
+    if is_light() {
         egui::FontId::proportional(14.)
     } else {
         medium(SIZE_LABEL)
     }
 }
 pub fn help_font() -> egui::FontId {
-    if bg().r() >= 128 {
+    if is_light() {
         egui::FontId::proportional(13.)
     } else {
         medium(SIZE_HELP)
     }
 }
 pub fn setting_label() -> egui::FontId {
-    if bg().r() >= 128 {
+    if is_light() {
         egui::FontId::proportional(15.)
     } else {
         medium(SIZE_LABEL)
