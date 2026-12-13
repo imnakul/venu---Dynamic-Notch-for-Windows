@@ -10,7 +10,7 @@ What's new in each version of Venu, written for the people who use it.
 - **New View for Settings.** The notch's settings are split into
   **Appearance** (Shape, Surface, Typography, Effects), **Layout** and
   **Behaviour**, with Banner and Flash grouped under **On screen** and
-  **Preferences** at the bottom. A static gold star marks the view switcher centered
+  **Preferences** at the bottom. A static gold star marks the view switcher centred
   above the settings content. **Star on GitHub** opens Venu's repository
   from the sidebar.
   The title bar and logo stay aligned when switching between
@@ -19,8 +19,10 @@ What's new in each version of Venu, written for the people who use it.
   Choose a view by name in Preferences › General. Venu remembers your choice.
   A wave in your accent colour follows the direction of the selected icon.
   Turn on Reduce motion for a short fade instead.
-  Reset controls and click-through are still available in Behaviour and the tray menu.
-  Settings opens at up to 1140 × 820. Use the title bar to maximize or
+  While clicks pass through the notch, a line under the title bar offers
+  **Turn off** and **Reset controls** on every page. Both are also in
+  Behaviour and the tray menu, and both can be undone.
+  Settings opens at up to 1140 × 820. Use the title bar to maximise or
   restore the window. **Pin Settings above other windows** is in Preferences
   › General. In Appearance › Shape, select **Resting** or **Expanded**
   to adjust that shape with the same two sliders. Corner style, details
@@ -43,7 +45,7 @@ What's new in each version of Venu, written for the people who use it.
   sits above the settings. Hover it to open it, scroll on it to change
   widgets, switch between **Resting** and **Expanded**, pick another
   background or enlarge it. **Send a test notification** now plays a sample
-  there instead of on your desktop. The preview stays centered on every
+  there instead of on your desktop. The preview stays centred on every
   page, including Layout. Split widgets, activity pods and border effects
   now appear in that same preview. Placement controls still move the desktop notch.
 - **Find any setting and undo changes.** Press Ctrl+F or click
@@ -63,6 +65,20 @@ What's new in each version of Venu, written for the people who use it.
   **Retry**. Your last saved file is kept intact until a save succeeds.
 - Connecting Windows notifications twice, or disconnecting while Windows is
   still asking, can no longer leave the wrong connection state behind.
+- **Reset controls** in Settings now also turns the notch back on, the same
+  as the tray menu.
+- Undoing or redoing **Pin Settings above other windows** now moves the
+  window too, not just the switch.
+- A shape you were hovering on another tab no longer stays stuck on the
+  notch preview.
+- New View's Behaviour page no longer shows the close delay twice. It lives
+  under Controls › Close › **After**, where it applies, and search finds it
+  there. The page's first section is now called **General**.
+- In Experimental, the accent swatches move onto their own line when the
+  column is too narrow, instead of running into the label.
+- Wording is consistent: British spelling and sentence case in Banner,
+  Flash and Layout (for example **Colour**, **Centre**, **Maximise window**),
+  and the Offset hint now names the **Down** slider.
 
 ## [0.7.0] - 2026-11-28
 

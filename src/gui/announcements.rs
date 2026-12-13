@@ -78,6 +78,15 @@ pub const UNRELEASED: &[Announcement] = &[
         action: "Open the preview",
         target: ControlId("notch.shape.preset"),
     },
+    Announcement {
+        id: "settings-click-through-way-out",
+        version: "",
+        date: "",
+        title: "A way back from click-through",
+        body: "While clicks pass through the notch, a line under the title bar turns it off or resets your controls in one click, on every page. Both can be undone.",
+        action: "Open controls",
+        target: ControlId("notch.controls.click_through"),
+    },
 ];
 
 /// How many of `cards` are not in `read`.
