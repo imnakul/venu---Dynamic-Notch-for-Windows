@@ -193,9 +193,10 @@ impl SettingsApp {
             },
         );
 
-        // One line, swatches beside the label. The row lays out right to
-        // left, so the picker comes first and the swatches run in reverse.
-        Self::row_inline(ui, "Settings accent colour", |ui| {
+        // Swatches beside the label, or under it in a narrow column. The row
+        // lays out right to left, so the picker comes first and the swatches
+        // run in reverse.
+        Self::swatch_row(ui, "Settings accent colour", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if color_picker::color_picker_button(ui, "Custom accent", &mut win.accent).changed() {
                 win.accent[3] = 1.0;

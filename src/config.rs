@@ -379,7 +379,7 @@ impl CollapsedMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            CollapsedMode::LastActive => "Last Active",
+            CollapsedMode::LastActive => "Last active",
             CollapsedMode::Status => "Status",
             CollapsedMode::Clock => "Clock",
             CollapsedMode::Marquee => "Moving text",
@@ -2017,7 +2017,7 @@ impl FlashAnim {
 
     pub fn label(self) -> &'static str {
         match self {
-            FlashAnim::ZoomCenter => "Zoom reveal from center",
+            FlashAnim::ZoomCenter => "Zoom reveal from centre",
             FlashAnim::SlideLeftToRight => "Slide: left to right",
             FlashAnim::SlideRightToLeft => "Slide: right to left",
             FlashAnim::Fade => "Fade: soft in, soft out",

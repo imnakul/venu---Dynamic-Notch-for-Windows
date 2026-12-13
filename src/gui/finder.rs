@@ -31,7 +31,6 @@ pub(super) fn finder_value(section: &Section, cfg: &AppConfig) -> Option<String>
             crate::config::NotchAlign::Right => "Right",
         }
         .to_owned(),
-        SectionId::Timing => format!("{} ms", n.input.hover_delay_ms),
         SectionId::Theme => cfg.settings_window.theme.label().to_owned(),
         _ => return None,
     })

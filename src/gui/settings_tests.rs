@@ -1763,6 +1763,33 @@ fn editor_fits_the_narrowest_content_column() {
                         assert!(r.top() >= bar.bottom(), "{text} overlaps the title bar");
                         assert!(r.right() <= w, "{text} runs off the window at {w}");
                     }
+                    // The accent swatches never run under their label: they
+                    // sit beside it, or on a line of their own under it.
+                    for label in ["Notch accent colour", "Settings accent colour"] {
+                        let Some((_, label_rect)) = texts.iter().find(|(t, _)| *t == label) else {
+                            continue;
+                        };
+                        let first_dot = out
+                            .shapes
+                            .iter()
+                            .filter_map(|s| match &s.shape {
+                                egui::Shape::Circle(c)
+                                    if (7.0..=11.5).contains(&c.radius)
+                                        && (c.center.y - label_rect.center().y).abs() < 12. =>
+                                {
+                                    Some(c.center.x - c.radius)
+                                }
+                                _ => None,
+                            })
+                            .reduce(f32::min);
+                        if let Some(left) = first_dot {
+                            assert!(
+                                label_rect.right() + 8. <= left,
+                                "{view:?} {} tab {tab} at {w}: swatches cover {label}",
+                                page.title
+                            );
+                        }
+                    }
 
                     assert_eq!(selector.center(), bar.center());
                     if view == SettingsView::New && index != prefs_page(view) {

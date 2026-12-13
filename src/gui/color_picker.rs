@@ -189,6 +189,9 @@ fn draw_checkerboard(
 // Main Color Picker Component
 // ----------------------------------------------------------------------------
 
+/// Width of the trigger [`color_picker_button`] draws.
+pub const BUTTON_WIDTH: f32 = 132.0;
+
 /// Render a modern trigger capsule that opens a comprehensive color editing popup.
 pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -> Response {
     let id = ui.make_persistent_id(id_source);
@@ -198,7 +201,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
     let hex_display = rgba_to_hex(*color, false);
 
     // Pill trigger dimensions
-    let button_size = Vec2::new(132.0, super::controls::CONTROL_HEIGHT);
+    let button_size = Vec2::new(BUTTON_WIDTH, super::controls::CONTROL_HEIGHT);
     let (rect, mut response) = ui.allocate_exact_size(button_size, Sense::click());
 
     if response.clicked() {

@@ -12,7 +12,7 @@ impl SettingsApp {
         }
 
         ui.add_space(8.0);
-        Self::row_inline(ui, "Default Collapsed Face", |ui| {
+        Self::row_inline(ui, "Default collapsed face", |ui| {
             let current = cfg.notch.default_collapsed;
             controls::combo("default_collapsed_face")
                 .selected_text(current.label())
@@ -123,7 +123,7 @@ impl SettingsApp {
         Self::row_select(ui, "Align", None, |ui| {
             let options = [
                 (NotchAlign::Left, "Left"),
-                (NotchAlign::Center, "Center"),
+                (NotchAlign::Center, "Centre"),
                 (NotchAlign::Right, "Right"),
             ];
             if let Some(align) = controls::choice(ui, "notch_align", cfg.notch.align, &options) {
@@ -135,7 +135,7 @@ impl SettingsApp {
         Self::row_stacked(
             ui,
             "Offset",
-            Some("Y of 0 fuses the notch to the bezel; anything higher lets it float."),
+            Some("Down at 0 fuses the notch to the top of the screen; anything higher lets it float."),
             |ui| {
                 *changed |= Self::slider_line(
                     ui,
@@ -152,7 +152,8 @@ impl SettingsApp {
     }
 
     /// Old View's Style section: finish, colours, type and the collapse
-    /// delay, in that order. New View shows the same parts on separate tabs.
+    /// delay, in that order. New View shows the first three on separate tabs
+    /// and the delay once, under Behaviour › Controls › Close.
     pub(super) fn sec_notch_look(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::sec_notch_surface(ui, cfg, changed);
         Self::sec_notch_type(ui, cfg, changed);
@@ -258,7 +259,7 @@ impl SettingsApp {
             // Swatches first, as in the prototype; the full picker sits at the
             // end for any other colour. The row lays out right to left.
             let accent = &mut cfg.notch.accent;
-            Self::row_inline(ui, "Notch accent colour", |ui| {
+            Self::swatch_row(ui, "Notch accent colour", |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if color_picker::color_picker_button(ui, "Accent", accent).changed() {
                     *changed = true;
@@ -548,7 +549,9 @@ impl SettingsApp {
             );
             ui.add_space(18.0);
         }
-        Self::section_title(ui, "Border effects");
+        // No caption: Old View's section is already called "Border effects",
+        // and in the newer views a small caption clashed with the bold
+        // headings on the other Appearance tabs.
 
         let fx = &mut cfg.notch.border_effect;
         Self::row_inline(ui, "Effect", |ui| {

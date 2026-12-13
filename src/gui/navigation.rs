@@ -54,7 +54,6 @@ pub const BINDINGS: &[Binding] = &[
     b("notch.surface.panel", S::NotchStyle, S::Surface),
     b("notch.type.font", S::NotchStyle, S::Typography),
     b("notch.type.clock_24h", S::NotchStyle, S::Typography),
-    b("notch.behaviour.collapse_delay", S::NotchStyle, S::Timing),
     both("notch.shape.preset", S::Shape),
     both("notch.shape.corners", S::Shape),
     both("notch.shape.outline", S::Shape),
@@ -77,6 +76,9 @@ pub const BINDINGS: &[Binding] = &[
     both("notch.behaviour.resting_face", S::NotchBehaviour),
     both("notch.controls.opening", S::Controls),
     both("notch.controls.closing", S::Controls),
+    // New View draws the delay once, under Close › After, where it applies.
+    // Kept after the Controls rows so a layout switch lands on Open first.
+    b("notch.behaviour.collapse_delay", S::NotchStyle, S::Controls),
     both("notch.controls.click_through", S::Controls),
     both("notch.controls.menu_pages", S::Controls),
     both("notch.controls.shortcuts", S::Controls),
@@ -342,5 +344,33 @@ mod tests {
         }
         let back = &pages_for(view)[p];
         assert_eq!((back.title, back.sections[s].title), ("Appearance", "Size"));
+    }
+
+    #[test]
+    fn collapse_delay_has_one_home_in_new_view_and_controls_open_first() {
+        let cfg = all_on();
+        let (p, page) = pages_for(SettingsView::New)
+            .iter()
+            .enumerate()
+            .find(|(_, page)| page.title == "Behaviour")
+            .unwrap();
+        let titles: Vec<_> = page.sections.iter().map(|s| s.title).collect();
+        // The page title is not repeated as its first section's heading, and
+        // the delay is not drawn a second time under its own section.
+        assert_eq!(titles, ["General", "Controls"]);
+
+        let dest = resolve(
+            SettingsView::New,
+            ControlId("notch.behaviour.collapse_delay"),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(dest.section, SectionId::Controls);
+        assert_eq!(locate(SettingsView::New, &dest), Some((p, 1)));
+        // Switching views from Controls still lands on Old View's Controls.
+        assert_eq!(
+            control_at(SettingsView::New, p, 1),
+            Some(ControlId("notch.controls.opening"))
+        );
     }
 }

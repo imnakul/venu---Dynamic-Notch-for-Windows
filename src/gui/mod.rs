@@ -220,6 +220,8 @@ const ACCENT_PRESETS: [[f32; 4]; 8] = [
     [0.957, 0.247, 0.369, 1.0], // rose
     [0.659, 0.333, 0.969, 1.0], // violet
 ];
+/// Size of one accent swatch.
+const ACCENT_DOT: f32 = 26.0;
 
 /// On/off switches in place of egui's checkboxes: a pill track that fills
 /// with the accent, and a round knob that slides across. Named so a call site
@@ -425,7 +427,6 @@ pub(super) enum SectionId {
     Size,
     Position,
     NotchBehaviour,
-    Timing,
     Controls,
     YourWidgets,
     /// A widget's settings, drawn inside that widget's row on the Widgets
@@ -652,8 +653,12 @@ const NEW_PAGES: &[Page] = &[
         Feature::Notch,
         "Behaviour",
         &[
-            sections::NOTCH_BEHAVIOUR,
-            sections::TIMING,
+            // The page is already called Behaviour, so its first section
+            // takes the name Notifications uses for the same job.
+            Section {
+                title: "General",
+                ..sections::NOTCH_BEHAVIOUR
+            },
             sections::CONTROLS,
         ],
     ),
@@ -1129,10 +1134,6 @@ impl SettingsApp {
 
     fn tab_notch_type(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         Self::sec_notch_type(ui, cx.cfg, cx.changed);
-    }
-
-    fn tab_notch_timing(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::sec_notch_delay(ui, cx.cfg, cx.changed);
     }
 
     fn tab_notch_layout(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {

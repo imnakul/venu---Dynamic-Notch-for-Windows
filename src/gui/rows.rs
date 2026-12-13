@@ -86,7 +86,7 @@ impl SettingsApp {
 
     /// A round swatch for the accent chooser, ringed when it is the one in use.
     pub(super) fn accent_dot(ui: &mut egui::Ui, rgba: [f32; 4], picked: bool) -> egui::Response {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(ACCENT_DOT), Sense::click());
         let color = Color32::from_rgb(
             (rgba[0] * 255.0).round() as u8,
             (rgba[1] * 255.0).round() as u8,
@@ -200,6 +200,40 @@ impl SettingsApp {
             ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
         });
         Self::row_end(ui, loose_gap);
+    }
+
+    /// The accent swatches and the picker after them, beside the label, or
+    /// on a line of their own under it when the column is too narrow for
+    /// both. `add_contents` lays out right to left, as in [`Self::row_inline`].
+    pub(super) fn swatch_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        // Dots and the picker, each followed by the row's 8 px gap, plus the
+        // 4 px the callers leave before the picker.
+        let run =
+            ACCENT_PRESETS.len() as f32 * (ACCENT_DOT + 8.0) + 4.0 + color_picker::BUTTON_WIDTH;
+        let label_width = ui.fonts(|f| {
+            f.layout_no_wrap(label.to_owned(), theme::setting_label(), Color32::WHITE)
+                .size()
+                .x
+        });
+        if label_width + 24.0 + run <= ui.available_width() {
+            Self::row_inline(ui, label, add_contents);
+            return;
+        }
+        Self::row_begin(ui);
+        ui.label(
+            RichText::new(label)
+                .font(theme::setting_label())
+                .color(theme::text_primary()),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
+        });
+        Self::row_end(ui, 12.);
     }
 
     pub(super) fn row_inline(

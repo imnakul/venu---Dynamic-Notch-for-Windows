@@ -285,9 +285,9 @@ impl SettingsApp {
     }
 
     pub(super) fn sec_edge_color(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Color");
+        Self::section_title(ui, "Colour");
 
-        Self::row_inline(ui, "Text Color", |ui| {
+        Self::row_inline(ui, "Text colour", |ui| {
             if color_picker::color_picker_button(ui, "edge_text_color", &mut cfg.colors.text_color)
                 .changed()
             {
@@ -295,7 +295,7 @@ impl SettingsApp {
             }
         });
 
-        Self::row_inline(ui, "Background Color", |ui| {
+        Self::row_inline(ui, "Background colour", |ui| {
             if color_picker::color_picker_button(ui, "edge_bg_color", &mut cfg.colors.bg_color)
                 .changed()
             {
@@ -324,7 +324,7 @@ impl SettingsApp {
     }
 
     pub(super) fn sec_edge_window(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Overlay behavior");
+        Self::section_title(ui, "Overlay behaviour");
 
         Self::row_inline(ui, "Always On Top", |ui| {
             if ui
@@ -712,7 +712,7 @@ impl SettingsApp {
                     if ui
                         .add_enabled(
                             cfg.flash.text_colors.len() < 6,
-                            controls::Btn::new("Add color"),
+                            controls::Btn::new("Add colour"),
                         )
                         .clicked()
                     {

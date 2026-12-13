@@ -79,17 +79,11 @@ pub const NOTCH_BEHAVIOUR: Section = section(
     "keep above always on top default collapsed face rest",
     SettingsApp::tab_notch_behaviour,
 );
-pub const TIMING: Section = section(
-    SectionId::Timing,
-    "Timing",
-    "collapse delay grace close leave brush past",
-    SettingsApp::tab_notch_timing,
-);
 pub const CONTROLS: Section = section(
     SectionId::Controls,
     "Controls",
     "open close click hover delay accidental fullscreen full screen game esc escape \
-     outside leave automatic click through pass through reset scroll wheel pages mouse \
+     outside leave collapse grace brush past automatic click through pass through reset scroll wheel pages mouse \
      middle click back forward side button ctrl alt shift trigger keyboard shortcut \
      hotkey global toggle pause right click context menu",
     SettingsApp::tab_notch_controls,

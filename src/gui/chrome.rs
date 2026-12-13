@@ -824,7 +824,7 @@ impl SettingsApp {
             } else {
                 (
                     Glyph::Maximize,
-                    "Maximize window",
+                    "Maximise window",
                     TitleAction::Maximize(true),
                 )
             },
