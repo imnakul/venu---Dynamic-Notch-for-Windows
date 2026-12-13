@@ -20,11 +20,10 @@ fn title_bar_frame(page: &Page, view: SettingsView, unread: usize) -> (Rect, Rec
             let _ = SettingsApp::draw_title_bar(ui, page, view, unread);
         });
     });
-    let get = |key: &str| {
-        ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(key)))
-            .expect("rect recorded")
-    };
-    (get("title_view_switch_rect"), get("title_bell_rect"))
+    (
+        slots::VIEW_SWITCH_RECT.get(&ctx).expect("switch recorded"),
+        slots::BELL_RECT.get(&ctx).expect("bell recorded"),
+    )
 }
 
 #[test]
@@ -170,10 +169,7 @@ fn moving_text_edits_save_and_preview_with_banner_off() {
         assert_eq!(saved, [message]);
         assert!(!cfg.read().overlay_enabled);
         assert!(!cfg.read().marquee.scroll);
-        assert_eq!(
-            ctx.data(|d| d.get_temp::<Option<SlideKind>>(egui::Id::new("deck_preview_kind"))),
-            Some(Some(SlideKind::Marquee))
-        );
+        assert_eq!(slots::DECK_PREVIEW.get(&ctx), Some(SlideKind::Marquee));
     }
 }
 
@@ -1075,9 +1071,7 @@ fn stage_retargets_hover_previews_a_copy_and_writes_nothing() {
                 ..Default::default()
             },
             |ctx| {
-                ctx.data_mut(|d| {
-                    d.insert_temp(egui::Id::new("shape_hover_preset"), Some(ShapePreset::Tab))
-                });
+                slots::SHAPE_HOVER.set(ctx, ShapePreset::Tab);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         SettingsApp::sec_notch_shape(ui, &mut cfg, &mut changed);
@@ -1448,7 +1442,6 @@ fn consent_order_sample_alert_counts_from_the_last_press_and_posts_nothing() {
     stage_frame(&ctx, &cfg, 5.1, vec![]);
     assert!(notch_preview::alert_left(&ctx).is_none());
     assert_eq!(serde_json::to_value(&cfg).unwrap(), saved);
-    assert_eq!(FLASH_REQUESTS.with(|c| c.get()), 0, "no desktop flash");
 }
 
 // -- replacement and finder values ----------------------------------------
@@ -1508,7 +1501,7 @@ fn finder_and_history_rows_show_values_but_never_private_text() {
 fn separate_samples_flash_preview_requests_once_per_press() {
     let ctx = egui::Context::default();
     setup_custom_fonts(&ctx);
-    FLASH_REQUESTS.with(|c| c.set(0));
+    let presses = std::cell::Cell::new(0);
     let area = std::cell::Cell::new(Rect::NOTHING);
     let frame = |time: f64, events: Vec<egui::Event>| {
         let _ = ctx.run(
@@ -1524,7 +1517,9 @@ fn separate_samples_flash_preview_requests_once_per_press() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let top = ui.cursor().min;
-                    SettingsApp::sec_flash_preview(ui);
+                    if SettingsApp::sec_flash_preview(ui) {
+                        presses.set(presses.get() + 1);
+                    }
                     area.set(Rect::from_min_max(top, top + Vec2::new(40.0, 14.0)));
                 });
             },
@@ -1532,11 +1527,7 @@ fn separate_samples_flash_preview_requests_once_per_press() {
     };
     frame(0.0, vec![]);
     frame(0.1, vec![]);
-    assert_eq!(
-        FLASH_REQUESTS.with(|c| c.get()),
-        0,
-        "drawing requests nothing"
-    );
+    assert_eq!(presses.get(), 0, "drawing requests nothing");
     let at = area.get().center();
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
@@ -1547,7 +1538,7 @@ fn separate_samples_flash_preview_requests_once_per_press() {
     frame(0.2, vec![egui::Event::PointerMoved(at), button(true)]);
     frame(0.3, vec![button(false)]);
     frame(0.4, vec![]);
-    assert_eq!(FLASH_REQUESTS.with(|c| c.get()), 1, "one press, one flash");
+    assert_eq!(presses.get(), 1, "one press, one flash");
 }
 
 #[test]
@@ -1645,8 +1636,7 @@ fn editor_fits_the_narrowest_content_column() {
                     (1440., SettingsTheme::Dark),
                 ] {
                     cfg.write().settings_window.theme = theme;
-                    let key = egui::Id::new("settings_stage").with("preview_rects");
-                    ctx.data_mut(|d| d.remove::<(Rect, Rect)>(key));
+                    slots::PREVIEW_RECTS.take(&ctx);
                     let out = ctx.run(
                         egui::RawInput {
                             screen_rect: Some(Rect::from_min_size(
@@ -1658,9 +1648,8 @@ fn editor_fits_the_narrowest_content_column() {
                         |c| app.render_settings(c, |_| panic!("passive render attempted to save")),
                     );
                     if view != SettingsView::Old && index != prefs_page(view) {
-                        let (frame, body) = ctx
-                            .data(|d| d.get_temp::<(Rect, Rect)>(key))
-                            .expect("preview rendered");
+                        let (frame, body) =
+                            slots::PREVIEW_RECTS.get(&ctx).expect("preview rendered");
                         assert_eq!(
                             frame.width() < w * 0.65,
                             view == SettingsView::Experimental && w >= 1140.
@@ -1671,9 +1660,13 @@ fn editor_fits_the_narrowest_content_column() {
                             page.title
                         );
                     }
-                    let overflow = ctx
-                        .data(|d| d.get_temp::<f32>(egui::Id::new("overflow")))
-                        .unwrap();
+                    let fit = slots::PAGE_FIT.get(&ctx).unwrap();
+                    assert!(
+                        fit.bar_gap >= 5.0,
+                        "expanded scrollbar overlaps {view:?} {} tab {tab} at {w}",
+                        page.title
+                    );
+                    let overflow = fit.overflow;
                     if overflow > 1. {
                         errors.push(format!(
                             "{view:?} {} tab {tab} at {w}: {overflow}",
@@ -1697,16 +1690,12 @@ fn editor_fits_the_narrowest_content_column() {
                         .1;
                     assert!(!texts.iter().any(|(text, r)| r.top() < 50.
                         && (text.contains("Clicks pass through") || *text == "Reset controls")));
-                    let selector = ctx
-                        .data(|d| d.get_temp::<Rect>(egui::Id::new("title_view_switch_rect")))
-                        .unwrap();
+                    let selector = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
 
-                    let bar = ctx
-                        .data(|d| d.get_temp::<Rect>(egui::Id::new("title_bar_rect")))
-                        .unwrap();
+                    let bar = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
                     assert_eq!(selector.center(), bar.center());
                     if view == SettingsView::New && index != prefs_page(view) {
-                        let (preview, _) = ctx.data(|d| d.get_temp::<(Rect, Rect)>(key)).unwrap();
+                        let (preview, _) = slots::PREVIEW_RECTS.get(&ctx).unwrap();
                         assert!((selector.center().x - preview.center().x).abs() < 0.1);
                     }
                     assert!(title.right() + 40. < selector.left());
@@ -1727,11 +1716,7 @@ fn split_preview_glides_reverses_and_ignores_the_middle_face() {
     cfg.notch.split.right = Some(SlideKind::Media);
     let width = |time, cfg: &AppConfig| {
         stage_frame(&ctx, cfg, time, vec![]);
-        let (frame, body) = ctx
-            .data(|d| {
-                d.get_temp::<(Rect, Rect)>(egui::Id::new("settings_stage").with("preview_rects"))
-            })
-            .unwrap();
+        let (frame, body) = slots::PREVIEW_RECTS.get(&ctx).unwrap();
         assert!((frame.center().x - body.center().x).abs() < 0.01);
         body.width()
     };
@@ -1769,11 +1754,7 @@ fn preview_stays_centered_despite_desktop_placement() {
     for (i, open) in [false, true, true, false, false].into_iter().enumerate() {
         set_expanded(&ctx, open);
         stage_frame(&ctx, &cfg, i as f64, vec![]);
-        let (frame, body) = ctx
-            .data(|d| {
-                d.get_temp::<(Rect, Rect)>(egui::Id::new("settings_stage").with("preview_rects"))
-            })
-            .unwrap();
+        let (frame, body) = slots::PREVIEW_RECTS.get(&ctx).unwrap();
         assert!((frame.center().x - body.center().x).abs() < 0.01);
         assert!(frame.contains_rect(body));
     }
@@ -1818,24 +1799,16 @@ fn title_icons_switch_all_three_layouts_and_preserve_click_through() {
     };
     assert!(render(vec![]).is_none());
     let header = || {
-        ctx.data(|d| {
-            let brand = d.get_temp::<Rect>(egui::Id::new("brand_rect")).unwrap();
-            let switch = d
-                .get_temp::<Rect>(egui::Id::new("title_view_switch_rect"))
-                .unwrap();
-            let bell = d
-                .get_temp::<Rect>(egui::Id::new("title_bell_rect"))
-                .unwrap();
-            (brand.center().y, switch, bell)
-        })
+        let brand = slots::BRAND_RECT.get(&ctx).unwrap();
+        let switch = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
+        let bell = slots::BELL_RECT.get(&ctx).unwrap();
+        (brand.center().y, switch, bell)
     };
     let initial = header();
     assert_eq!(initial.1.center().x, (WINDOW_SIZE[0] + SIDEBAR_WIDTH) / 2.);
     assert_eq!(initial.0, initial.1.center().y);
     for i in [2, 0, 1] {
-        let group = ctx
-            .data(|d| d.get_temp::<Rect>(egui::Id::new("title_view_switch_rect")))
-            .unwrap();
+        let group = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
         let pos = group.left_center() + Vec2::new(group.width() * (i as f32 + 0.5) / 3., 0.);
         for pressed in [true, false] {
             let wave = render(vec![

@@ -24,6 +24,7 @@ mod navigation;
 mod notch_preview;
 #[cfg(test)]
 mod settings_tests;
+mod slots;
 mod sound;
 mod theme;
 mod view_wave;
@@ -961,15 +962,10 @@ fn prefs_page(view: SettingsView) -> usize {
     pages_for(view).len() - 1
 }
 
-/// egui memory key: open What's new on the next frame.
-const NEWS_OPEN: &str = "whats_new_open";
-/// egui memory key: switch layout at the start of the next frame.
-const SWITCH_VIEW: &str = "switch_view_request";
-
 /// Ask for a layout switch. It is applied at the start of the next frame,
 /// so one frame never mixes two page tables.
 fn switch_view_request(ctx: &egui::Context, view: SettingsView) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SWITCH_VIEW), view));
+    slots::SWITCH_VIEW.set(ctx, view);
 }
 
 /// Where the open tab of page `page` is remembered. Keyed by layout too:
@@ -1669,9 +1665,7 @@ impl SettingsApp {
             Vec2::new(ui.available_width(), 36.0),
             Sense::click_and_drag(),
         );
-        #[cfg(test)]
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("brand_rect"), rect));
+        slots::BRAND_RECT.set(ui.ctx(), rect);
         if response.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -2397,8 +2391,7 @@ impl SettingsApp {
             ),
             Sense::hover(),
         );
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("header_bottom"), bar.bottom()));
+        slots::HEADER_BOTTOM.set(ui.ctx(), bar.bottom());
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         let drag = ui.interact(bar, egui::Id::new("title_drag"), Sense::click_and_drag());
         if drag.drag_started() {
@@ -2479,8 +2472,7 @@ impl SettingsApp {
             egui::pos2(right - 34.0, bar.center().y - 14.0),
             Vec2::new(34.0, 28.0),
         );
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("title_bell_rect"), bell));
+        slots::BELL_RECT.set(ui.ctx(), bell);
         let bell_response = ui
             .interact(bell, egui::Id::new("title_bell"), Sense::click())
             .on_hover_text(if unread > 0 {
@@ -2522,11 +2514,8 @@ impl SettingsApp {
         let width = VIEW_OPTIONS.len() as f32 * CELL;
         // Match the content column, which excludes the navigation rail.
         let switch = Rect::from_center_size(bar.center(), Vec2::new(width, 36.));
-        #[cfg(test)]
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("title_bar_rect"), bar));
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("title_view_switch_rect"), switch));
+        slots::TITLE_BAR_RECT.set(ui.ctx(), bar);
+        slots::VIEW_SWITCH_RECT.set(ui.ctx(), switch);
         ui.painter().rect(
             switch,
             Rounding::same(9.),
@@ -2895,7 +2884,9 @@ impl SettingsApp {
     }
 
     fn tab_flash_general(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
-        Self::sec_flash_preview(ui);
+        if Self::sec_flash_preview(ui) {
+            crate::flash::request_preview();
+        }
         Self::sec_flash_schedule(ui, cx.cfg, cx.changed);
         Self::divider(ui);
         Self::sec_flash_behavior(ui, cx.cfg, cx.changed);
@@ -3181,8 +3172,7 @@ impl SettingsApp {
         });
         Self::row_inline(ui, "What’s new", |ui| {
             if controls::small_button(ui, "Open").clicked() {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new(NEWS_OPEN), true));
+                slots::OPEN_NEWS.set(ui.ctx(), ());
             }
         });
 
@@ -3299,9 +3289,8 @@ impl SettingsApp {
         let ctx = ui.ctx().clone();
         // Taken, not read: the Shape tab writes it each frame it is drawn,
         // so a hover left behind by a tab or page change shows nothing.
-        let hovered: Option<ShapePreset> = ctx
-            .data_mut(|d| d.remove_temp(egui::Id::new("shape_hover_preset")))
-            .flatten()
+        let hovered = slots::SHAPE_HOVER
+            .take(&ctx)
             .filter(|p| page.id == PageId::Appearance && *p != cfg.notch.shape.preset);
         let copy;
         let shown = match hovered {
@@ -3315,10 +3304,7 @@ impl SettingsApp {
         };
         let order = cfg.notch.deck_order();
         let on = cfg.notch.effective_slides();
-        let chosen: Option<SlideKind> = ctx
-            .data(|d| d.get_temp(egui::Id::new("deck_preview_kind")))
-            .flatten();
-        let chosen = chosen.or_else(|| {
+        let chosen = slots::DECK_PREVIEW.get(&ctx).or_else(|| {
             (page.id == PageId::Appearance && on.contains(&SlideKind::Media))
                 .then_some(SlideKind::Media)
         });
@@ -3541,9 +3527,7 @@ impl SettingsApp {
         if message.changed() {
             *changed = true;
             if cfg.notch.effective_slides().contains(&SlideKind::Marquee) {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(egui::Id::new("deck_preview_kind"), Some(SlideKind::Marquee))
-                });
+                slots::DECK_PREVIEW.set(ui.ctx(), SlideKind::Marquee);
             }
             ui.ctx().request_repaint();
         }
@@ -3805,15 +3789,14 @@ impl SettingsApp {
         });
     }
 
-    fn sec_flash_preview(ui: &mut egui::Ui) {
-        if ui
+    /// The "Preview a flash now" button; true on the frame it is pressed.
+    fn sec_flash_preview(ui: &mut egui::Ui) -> bool {
+        let pressed = ui
             .button(RichText::new("Preview a flash now").strong())
             .on_hover_text("Plays one flash straight away")
-            .clicked()
-        {
-            request_flash_preview();
-        }
+            .clicked();
         ui.add_space(16.0);
+        pressed
     }
 
     fn sec_flash_schedule(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -5564,7 +5547,6 @@ impl SettingsApp {
         // A tile under the pointer previews on a copy; nothing is written
         // until it is clicked, and leaving puts the saved shape back. New
         // View shows it on the stage above the page.
-        let hover_id = egui::Id::new("shape_hover_preset");
         if cfg.settings_window.view == SettingsView::Old {
             Self::section_title(ui, "Live preview");
             let mode = Self::preview_mode(ui, "shape_preview_open");
@@ -5574,7 +5556,9 @@ impl SettingsApp {
 
         if cfg.settings_window.view != SettingsView::Old {
             let (picked, hover) = Self::shape_tiles(ui, cfg);
-            ui.ctx().data_mut(|d| d.insert_temp(hover_id, hover));
+            if let Some(preset) = hover {
+                slots::SHAPE_HOVER.set(ui.ctx(), preset);
+            }
             if let Some(preset) = picked {
                 cfg.notch.shape.apply_preset(preset);
                 *changed = true;
@@ -6529,23 +6513,6 @@ fn shape_tile_list(all: bool, current: ShapePreset) -> Vec<ShapePreset> {
     tiles
 }
 
-/// The one way Settings asks for a desktop flash ("Preview a flash now").
-/// Under test it is counted instead, so nothing reaches the desktop.
-fn request_flash_preview() {
-    #[cfg(test)]
-    {
-        let _real: fn() = crate::flash::request_preview;
-        FLASH_REQUESTS.with(|c| c.set(c.get() + 1));
-    }
-    #[cfg(not(test))]
-    crate::flash::request_preview();
-}
-
-#[cfg(test)]
-thread_local! {
-    static FLASH_REQUESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 /// How long the Banner reminder sample stays up in Settings.
 const REMINDER_SECS: f64 = 3.0;
 
@@ -7064,7 +7031,7 @@ impl SettingsApp {
                     .is_some_and(|p| !area.response.rect.contains(p))
         });
         if outside && action == NewsAction::None {
-            let bell = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("title_bell_rect")));
+            let bell = slots::BELL_RECT.get(ctx);
             let on_bell = ctx.input(|i| {
                 i.pointer
                     .interact_pos()
@@ -7207,7 +7174,7 @@ impl SettingsApp {
         // A feature switched off while its page is open leaves the rail;
         // Settings, where it can be switched back on, takes its place.
         // A layout switch asked for from Preferences this frame or last.
-        let requested = ctx.data_mut(|d| d.remove_temp::<SettingsView>(egui::Id::new(SWITCH_VIEW)));
+        let requested = slots::SWITCH_VIEW.take(ctx);
         if let Some(to) = requested {
             if self.switch_view(ctx, &mut cfg_guard, to) {
                 config_changed = true;
@@ -7419,9 +7386,7 @@ impl SettingsApp {
                     match action {
                         notch_preview::StageAction::None => {}
                         notch_preview::StageAction::Widget(kind) => {
-                            ctx.data_mut(|d| {
-                                d.insert_temp(egui::Id::new("deck_preview_kind"), Some(kind))
-                            });
+                            slots::DECK_PREVIEW.set(ctx, kind);
                         }
                         notch_preview::StageAction::Reminder => trigger_reminder(ctx),
                     }
@@ -7501,7 +7466,6 @@ impl SettingsApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.multiply_opacity(travel);
-                                #[cfg(test)]
                                 let bar_left =
                                     ui.max_rect().right() - ui.spacing().scroll.bar_width;
                                 ui.set_width(width);
@@ -7582,18 +7546,14 @@ impl SettingsApp {
                                                 Self::draw_section(ui, page, section, &mut cx);
                                             });
                                         }
-                                        #[cfg(test)]
-                                        {
-                                            assert!(
-                                                bar_left - ui.min_rect().right() >= 5.0,
-                                                "expanded scrollbar overlaps {} content",
-                                                page.title
-                                            );
-                                            let overflow = ui.min_rect().width() - width;
-                                            ui.ctx().data_mut(|d| {
-                                                d.insert_temp(egui::Id::new("overflow"), overflow)
-                                            });
-                                        }
+                                        let content = ui.min_rect();
+                                        slots::PAGE_FIT.set(
+                                            ui.ctx(),
+                                            slots::PageFit {
+                                                bar_gap: bar_left - content.right(),
+                                                overflow: content.width() - width,
+                                            },
+                                        );
                                     });
                             });
                     });
@@ -7641,7 +7601,7 @@ impl SettingsApp {
 
         // What's new: a small panel under the bell, opened from the bell or
         // from Preferences.
-        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(NEWS_OPEN))) == Some(true) {
+        if slots::OPEN_NEWS.take(ctx).is_some() {
             controls::close_menu(ctx);
             self.news_open = true;
         }
@@ -7698,7 +7658,7 @@ impl SettingsApp {
 
         // The request is consumed next frame. Capture the outgoing layout
         // now, after all of its controls have painted.
-        let next = ctx.data(|d| d.get_temp::<SettingsView>(egui::Id::new(SWITCH_VIEW)));
+        let next = slots::SWITCH_VIEW.get(ctx);
         self.view_wave.paint(
             ctx,
             view,

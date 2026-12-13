@@ -1108,8 +1108,7 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         Pos2::new(shape.left, shape.top),
         Pos2::new(shape.right, shape.bottom),
     );
-    #[cfg(test)]
-    ctx.data_mut(|d| d.insert_temp(stage_id().with("preview_rects"), (frame, body)));
+    super::slots::PREVIEW_RECTS.set(&ctx, (frame, body));
     let inner = painter.with_clip_rect(body.intersect(frame));
 
     // -- hover and wheel over the notch --------------------------------------

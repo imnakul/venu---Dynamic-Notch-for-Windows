@@ -1,6 +1,6 @@
 //! Composite the outgoing settings frame with the live destination. Only the
 //! window's own back buffer is sampled. No pixels leave the graphics device.
-use super::{motion, theme, SettingsView, VIEW_OPTIONS};
+use super::{motion, slots, theme, SettingsView, VIEW_OPTIONS};
 use eframe::{
     egui, egui_glow,
     glow::{self, HasContext},
@@ -66,9 +66,7 @@ impl Transition {
         }
         let policy = motion::policy(ctx);
         let mut area = ctx.screen_rect();
-        area.min.y = ctx
-            .data(|d| d.get_temp(egui::Id::new("header_bottom")))
-            .unwrap_or(0.);
+        area.min.y = slots::HEADER_BOTTOM.get(ctx).unwrap_or(0.);
         let (now, interacting) = ctx.input(|i| {
             (
                 i.time,

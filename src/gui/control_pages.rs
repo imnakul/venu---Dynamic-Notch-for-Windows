@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 
-use super::{controls, filedlg, theme, PageCtx, SettingsApp, ToggleExt};
+use super::{controls, filedlg, slots, theme, PageCtx, SettingsApp, ToggleExt};
 use crate::config::{
     ClipboardConfig, Hotkey, InputConfig, MouseTrigger, OpenWith, ScrollPages, ShelfConfig,
     SlideKind,
@@ -405,8 +405,7 @@ impl SettingsApp {
         let mut edited = false;
         let mut nudge: Option<(SlideKind, bool)> = None;
 
-        let preview_id = egui::Id::new("deck_preview_kind");
-        let chosen: Option<SlideKind> = ui.ctx().data(|d| d.get_temp(preview_id)).flatten();
+        let chosen = slots::DECK_PREVIEW.get(ui.ctx());
         let showing = deck_preview(chosen, &order, &on);
         let mut pick_preview = None;
         for &kind in &order {
@@ -503,7 +502,7 @@ impl SettingsApp {
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, next_drag));
         if let Some(kind) = pick_preview {
             // The choice is remembered by kind, so reordering keeps it.
-            ui.ctx().data_mut(|d| d.insert_temp(preview_id, Some(kind)));
+            slots::DECK_PREVIEW.set(ui.ctx(), kind);
         }
 
         if edited && cx.cfg.notch.set_deck(order, |kind| on.contains(&kind)) {
