@@ -128,10 +128,7 @@ impl NotchManager {
         if requests & (rescue::TOGGLE_CLICK_THROUGH | rescue::RESET_CONTROLS) != 0 {
             let mut cfg = self.config.write();
             if requests & rescue::RESET_CONTROLS != 0 {
-                cfg.notch.input.reset_behaviour();
-                cfg.notch.click_through = false;
-                // A reset is asking to get the notch back.
-                cfg.notch.enabled = true;
+                cfg.notch.reset_controls();
             } else {
                 cfg.notch.click_through = !cfg.notch.click_through;
             }

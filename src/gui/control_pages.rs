@@ -14,6 +14,10 @@ use crate::config::{
 };
 use crate::notch::keys::{self, HotkeyStatus};
 
+/// What Reset controls puts back, wherever it is offered.
+pub(super) const RESET_CONTROLS_TIP: &str =
+    "Put opening, closing, click-through, the menu and the wheel back to their defaults";
+
 /// Colour for a problem the user can fix right here.
 const WARNING: Color32 = Color32::from_rgb(244, 160, 92);
 
@@ -31,9 +35,11 @@ impl SettingsApp {
             .color(theme::text_secondary()),
         );
         ui.add_space(8.0);
-        if controls::button(ui, "Reset controls").clicked() {
-            cx.cfg.notch.input.reset_behaviour();
-            cx.cfg.notch.click_through = false;
+        if controls::button(ui, "Reset controls")
+            .on_hover_text(RESET_CONTROLS_TIP)
+            .clicked()
+        {
+            cx.cfg.notch.reset_controls();
             *cx.changed = true;
         }
         ui.add_space(14.0);

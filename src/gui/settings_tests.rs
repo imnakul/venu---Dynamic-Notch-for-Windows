@@ -848,6 +848,64 @@ fn finder_and_history_undoing_the_pin_moves_the_window_too() {
 }
 
 #[test]
+fn rescue_turn_off_under_the_title_bar_is_one_click_and_undoable() {
+    let ctx = egui::Context::default();
+    let mut start = AppConfig::default();
+    start.notch.click_through = true;
+    let cfg = Arc::new(RwLock::new(start));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
+    let mut saves = 0;
+    let mut frame = |events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::from(WINDOW_SIZE),
+                )),
+                events,
+                ..Default::default()
+            },
+            |c| {
+                app.render_settings(c, |_| {
+                    saves += 1;
+                    Ok(())
+                })
+            },
+        )
+    };
+    let out = frame(vec![]);
+    let at = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Turn off" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("Turn off is shown while clicks pass through");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(at), button(true)]);
+    frame(vec![button(false)]);
+    assert!(!cfg.read().notch.click_through);
+    frame(vec![egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    assert!(cfg.read().notch.click_through, "undo brings it back");
+    drop(frame);
+    assert_eq!(saves, 2, "the click and the undo are each saved");
+}
+
+#[test]
 fn finder_and_history_keeps_at_most_fifty() {
     let mut cfg = AppConfig::default();
     let mut history = history::History::default();
@@ -1689,11 +1747,24 @@ fn editor_fits_the_narrowest_content_column() {
                         .find(|(text, r)| *text == page.title && r.top() < 50.)
                         .unwrap()
                         .1;
-                    assert!(!texts.iter().any(|(text, r)| r.top() < 50.
-                        && (text.contains("Clicks pass through") || *text == "Reset controls")));
                     let selector = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
-
                     let bar = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
+                    // Click-through is on: its way back sits on its own line
+                    // under the title bar, never crowding the bar itself.
+                    let rescue: Vec<_> = texts
+                        .iter()
+                        .filter(|(text, _)| {
+                            *text == "Clicks pass through the notch"
+                                || *text == "Turn off"
+                                || (*text == "Reset controls" && page.title != "Behaviour")
+                        })
+                        .collect();
+                    assert!(rescue.len() >= 2, "{view:?} {} at {w}", page.title);
+                    for (text, r) in rescue {
+                        assert!(r.top() >= bar.bottom(), "{text} overlaps the title bar");
+                        assert!(r.right() <= w, "{text} runs off the window at {w}");
+                    }
+
                     assert_eq!(selector.center(), bar.center());
                     if view == SettingsView::New && index != prefs_page(view) {
                         let (preview, _) = slots::PREVIEW_RECTS.get(&ctx).unwrap();

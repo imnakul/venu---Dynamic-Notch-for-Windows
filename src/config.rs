@@ -1716,6 +1716,15 @@ impl Default for NotchConfig {
 }
 
 impl NotchConfig {
+    /// The way back from controls that no longer work for someone: opening,
+    /// closing, the menu and the wheel to their defaults, clicks caught
+    /// again, and the notch itself on. Settings and the tray both use this.
+    pub fn reset_controls(&mut self) {
+        self.input.reset_behaviour();
+        self.click_through = false;
+        self.enabled = true;
+    }
+
     /// Bump with each page that should appear once for existing users.
     pub const DECK_REVISION: u32 = 1;
 

@@ -1843,6 +1843,41 @@ impl SettingsApp {
                     ui.add_space(4.0);
                 }
 
+                // While clicks pass through the notch, the way back stays one
+                // click away above every page, as it does in the tray menu.
+                if cfg_guard.notch.click_through {
+                    let mut turn_off = false;
+                    let mut reset = false;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Clicks pass through the notch")
+                                .font(theme::help_font())
+                                .color(theme::text_secondary()),
+                        );
+                        turn_off = controls::small_button(ui, "Turn off")
+                            .on_hover_text("Let the notch take clicks again")
+                            .clicked();
+                        reset = controls::small_button(ui, "Reset controls")
+                            .on_hover_text(control_pages::RESET_CONTROLS_TIP)
+                            .clicked();
+                    });
+                    ui.add_space(4.0);
+                    if turn_off || reset {
+                        let before = serde_json::to_value(&*cfg_guard);
+                        if reset {
+                            cfg_guard.notch.reset_controls();
+                        } else {
+                            cfg_guard.notch.click_through = false;
+                        }
+                        if let (Ok(before), Ok(after)) = (before, serde_json::to_value(&*cfg_guard))
+                        {
+                            self.history.record(&before, &after, None);
+                        }
+                        config_changed = true;
+                        sound::offer(ctx, sound::Cue::Click);
+                    }
+                }
+
                 // The editor must still fit its widest control groups. Stack
                 // the preview on narrow windows and let zoom use the full area.
                 let mut editor = None;
