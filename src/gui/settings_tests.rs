@@ -854,7 +854,7 @@ fn rescue_turn_off_under_the_title_bar_is_one_click_and_undoable() {
     start.notch.click_through = true;
     let cfg = Arc::new(RwLock::new(start));
     let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
-    let mut saves = 0;
+    let saves = std::cell::Cell::new(0);
     let mut frame = |events| {
         ctx.run(
             egui::RawInput {
@@ -867,7 +867,7 @@ fn rescue_turn_off_under_the_title_bar_is_one_click_and_undoable() {
             },
             |c| {
                 app.render_settings(c, |_| {
-                    saves += 1;
+                    saves.set(saves.get() + 1);
                     Ok(())
                 })
             },
@@ -901,8 +901,7 @@ fn rescue_turn_off_under_the_title_bar_is_one_click_and_undoable() {
         modifiers: egui::Modifiers::COMMAND,
     }]);
     assert!(cfg.read().notch.click_through, "undo brings it back");
-    drop(frame);
-    assert_eq!(saves, 2, "the click and the undo are each saved");
+    assert_eq!(saves.get(), 2, "the click and the undo are each saved");
 }
 
 #[test]
