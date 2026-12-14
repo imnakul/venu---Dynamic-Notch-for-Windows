@@ -1405,6 +1405,32 @@ fn stage_opens_and_closes_on_the_notch_springs_to_its_real_sizes() {
 }
 
 #[test]
+fn stage_grows_from_rest_to_open_without_bulging() {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let cfg = AppConfig::default();
+    stage_frame(&ctx, &cfg, 0.0, vec![]);
+    let rest = body_size(&ctx);
+
+    set_expanded(&ctx, true);
+    let mut sizes = vec![rest];
+    let mut time = 1.0;
+    for _ in 0..90 {
+        time = run_stage(&ctx, &cfg, time, 1.0 / 60.0);
+        sizes.push(body_size(&ctx));
+    }
+    assert_eq!(expand_now(&ctx), 1.0, "open");
+    let open = body_size(&ctx);
+    // On the way the notch never shows wider or taller than both ends.
+    for size in &sizes {
+        assert!(
+            size.x <= rest.x.max(open.x) + 0.5 && size.y <= rest.y.max(open.y) + 0.5,
+            "bulged to {size:?} between {rest:?} and {open:?}"
+        );
+    }
+}
+
+#[test]
 fn stage_reverses_mid_flight_without_a_jump() {
     let ctx = egui::Context::default();
     setup_custom_fonts(&ctx);

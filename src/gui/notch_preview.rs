@@ -1062,7 +1062,13 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         rest.y = lerp(rest.y, rest.y.max(toast_h), toast);
         let (open_w, open_h) = frame::slide_expanded_size(cfg, face);
         let open = Vec2::new(open_w + 2.0 * attached_flare(1.0), open_h);
-        let scale = lerp(fit(rest), fit(open), expand).clamp(0.05, 1.0);
+        // Blend the zoom's inverse, not the zoom: the notch grows in a
+        // straight line, and size × a straight-line zoom bulges past both
+        // ends mid-flight. Size ÷ a straight line only ever moves one way,
+        // so the notch on screen goes from rest to open without overshoot.
+        let (zoom_rest, zoom_open) = (fit(rest).min(1.0), fit(open).min(1.0));
+        let scale = (1.0 / lerp(1.0 / zoom_rest.max(0.05), 1.0 / zoom_open.max(0.05), expand))
+            .clamp(0.05, 1.0);
 
         let geo = model.geometry(cfg);
         let (split_l, split_r) = model.state.split_widths();
