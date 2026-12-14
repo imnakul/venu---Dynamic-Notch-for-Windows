@@ -154,4 +154,15 @@ Per AC: done / partial / not done with file:line or test name · deviations · o
 
 ## Learnings
 
+Implementation deviations from the signatures above:
+- `Drive` has `resting: Option<SlideKind>`, `hovered` (peek comes from hover while closed and no alert) and `text_width` (Moving text segment width, measured by the renderer).
+- `Model` steps through `advance(cfg, drive, secs)` (fixed 0.05 s steps, gap capped at 2 s) and `settle(cfg, drive)`; the toast is part of the model, not a `render` argument.
+- `Renderer::render(cfg, &mut Model, &Geometry, scale) -> Result<Picture>`; `Picture` borrows the renderer's pixel buffer. `read_rgba(width, height, out)` copies only the used corner because the target only grows.
+- `MediaWatcher::shared()` delegates to `shared_in(&Mutex<Weak<_>>)` so its test has its own slot.
+
+Learnings:
+- Rust `thread_local!` values are dropped under the Windows loader lock when the thread ends. Dropping Direct2D, DirectWrite or WinRT objects there can hang the thread forever (it hung the test runner). The stage's slot leaks on thread end and Settings calls `notch_preview::release_stage()` in `on_exit`.
+- A resting attached notch casts almost no shadow beside the slab: the shadow starts at `top + flare`. Test shadows below the slab.
+- Stage sizes in tests are in stage pixels after the fit scale; compare proportions (width / height) when the footprint can change, not widths.
+
 ## Handoff retro

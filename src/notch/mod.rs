@@ -19,6 +19,7 @@
 //! * [`text`]    — DirectWrite, including the bundled private fonts
 //! * [`surface`] — the Direct2D target behind the layered window
 //! * [`paint`]   — every slide, drawn
+//! * [`preview`] — the notch drawn off screen for the Settings stage
 //! * [`window`]  — the layered window, hit-testing and input
 
 pub mod anim;
@@ -37,6 +38,7 @@ pub mod media;
 pub mod menu;
 pub mod notify;
 pub mod paint;
+pub mod preview;
 pub mod shelf;
 pub mod state;
 pub mod surface;

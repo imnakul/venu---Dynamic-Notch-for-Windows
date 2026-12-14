@@ -1612,12 +1612,14 @@ impl eframe::App for SettingsApp {
         [0.0; 4]
     }
 
-    /// Releases the sound worker before the process goes.
+    /// Releases the sound worker and the stage's notch before the process
+    /// goes.
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(gl) = gl {
             self.view_wave.destroy(gl);
         }
         self.sound.shutdown();
+        notch_preview::release_stage();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

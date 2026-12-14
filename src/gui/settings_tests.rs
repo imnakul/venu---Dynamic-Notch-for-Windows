@@ -1319,21 +1319,28 @@ fn stage_frame(
     action
 }
 
-/// The glide's displayed progress, read without moving it.
-fn glide_now(ctx: &egui::Context) -> f32 {
-    let target = if notch_preview::stage_state(ctx).open() {
-        1.0
-    } else {
-        0.0
-    };
-    motion::animate(
-        ctx,
-        egui::Id::new("settings_stage").with("glide"),
-        target,
-        notch_preview::glide_secs(target > 0.5),
-        motion::GLIDE,
-        true,
-    )
+/// How open the stage's notch is.
+fn expand_now(ctx: &egui::Context) -> f32 {
+    notch_preview::stage_expand(ctx).expect("stage drawn")
+}
+
+/// Frames at 60 Hz from `from` for `secs`; returns the time reached.
+fn run_stage(ctx: &egui::Context, cfg: &AppConfig, from: f64, secs: f64) -> f64 {
+    let frames = (secs * 60.0).round() as usize;
+    let mut time = from;
+    for _ in 0..frames {
+        time += 1.0 / 60.0;
+        stage_frame(ctx, cfg, time, vec![]);
+    }
+    time
+}
+
+fn body_size(ctx: &egui::Context) -> Vec2 {
+    slots::PREVIEW_RECTS.get(ctx).expect("stage drawn").1.size()
+}
+
+fn close_to(a: Vec2, b: Vec2) -> bool {
+    (a - b).length() < 0.05
 }
 
 fn set_expanded(ctx: &egui::Context, expanded: bool) {
@@ -1342,33 +1349,53 @@ fn set_expanded(ctx: &egui::Context, expanded: bool) {
     notch_preview::set_stage_state(ctx, state);
 }
 
+/// The scale that fits `size` (plus the shoulders either side) into the
+/// stage's room, never enlarging.
+fn stage_fit(ctx: &egui::Context, cfg: &AppConfig, size: (f32, f32), t: f32) -> f32 {
+    let (frame, _) = slots::PREVIEW_RECTS.get(ctx).expect("stage drawn");
+    let room = Vec2::new(frame.width() - 32.0, frame.height() - 48.0 - 8.0);
+    let flare = cfg.notch.shape.shoulder_at(t);
+    (room.x / (size.0 + 2.0 * flare))
+        .min(room.y / size.1)
+        .min(1.0)
+}
+
 #[test]
-fn stage_retargets_open_and_close_reach_native_sizes_on_time() {
+fn stage_opens_and_closes_on_the_notch_springs_to_its_real_sizes() {
+    use crate::notch::frame;
     let ctx = egui::Context::default();
     setup_custom_fonts(&ctx);
     let cfg = AppConfig::default();
     let saved = serde_json::to_value(&cfg).unwrap();
 
+    // The first frame shows the notch at rest, not growing in.
     stage_frame(&ctx, &cfg, 0.0, vec![]);
-    assert_eq!(glide_now(&ctx), 0.0, "rests closed");
+    assert_eq!(expand_now(&ctx), 0.0, "rests closed");
+    let (w, h) = frame::slide_collapsed_size(&cfg, SlideKind::Media);
+    assert!(
+        close_to(body_size(&ctx), Vec2::new(w, h)),
+        "the resting pill at its own size: {:?}",
+        body_size(&ctx)
+    );
 
     set_expanded(&ctx, true);
-    stage_frame(&ctx, &cfg, 1.0, vec![]);
-    stage_frame(&ctx, &cfg, 1.0 + notch_preview::STAGE_OPEN_SECS, vec![]);
-    assert_eq!(glide_now(&ctx), 1.0, "open in 250 ms");
-    assert_eq!(
-        notch_preview::glide_size(&cfg, 1.0, 1., 1.),
-        notch_preview::native_size(&cfg, true)
+    let time = run_stage(&ctx, &cfg, 1.0, 0.05);
+    let mid = expand_now(&ctx);
+    assert!(mid > 0.0 && mid < 1.0, "on its way: {mid}");
+    let time = run_stage(&ctx, &cfg, time, 1.5);
+    assert_eq!(expand_now(&ctx), 1.0, "open");
+    let open = frame::slide_expanded_size(&cfg, SlideKind::Media);
+    let scale = stage_fit(&ctx, &cfg, open, 1.0);
+    assert!(
+        close_to(body_size(&ctx), Vec2::new(open.0, open.1) * scale),
+        "the panel at its own proportions: {:?}",
+        body_size(&ctx)
     );
 
     set_expanded(&ctx, false);
-    stage_frame(&ctx, &cfg, 2.0, vec![]);
-    stage_frame(&ctx, &cfg, 2.0 + notch_preview::STAGE_CLOSE_SECS, vec![]);
-    assert_eq!(glide_now(&ctx), 0.0, "resting in 200 ms");
-    assert_eq!(
-        notch_preview::glide_size(&cfg, 0.0, 1., 1.),
-        notch_preview::native_size(&cfg, false)
-    );
+    run_stage(&ctx, &cfg, time, 1.5);
+    assert_eq!(expand_now(&ctx), 0.0, "resting again");
+    assert!(close_to(body_size(&ctx), Vec2::new(w, h)));
 
     assert_eq!(
         serde_json::to_value(&cfg).unwrap(),
@@ -1378,35 +1405,45 @@ fn stage_retargets_open_and_close_reach_native_sizes_on_time() {
 }
 
 #[test]
-fn stage_retargets_reverse_mid_flight_from_the_displayed_size() {
+fn stage_reverses_mid_flight_without_a_jump() {
     let ctx = egui::Context::default();
     setup_custom_fonts(&ctx);
     let cfg = AppConfig::default();
     stage_frame(&ctx, &cfg, 0.0, vec![]);
     set_expanded(&ctx, true);
-    stage_frame(&ctx, &cfg, 1.0, vec![]);
-    stage_frame(&ctx, &cfg, 1.1, vec![]);
-    let mid = glide_now(&ctx);
+    let time = run_stage(&ctx, &cfg, 1.0, 0.1);
+    let mid = expand_now(&ctx);
     assert!(mid > 0.0 && mid < 1.0, "mid-flight: {mid}");
 
     set_expanded(&ctx, false);
-    stage_frame(&ctx, &cfg, 1.1, vec![]);
-    let turned = glide_now(&ctx);
-    assert!((turned - mid).abs() < 1e-4, "no jump: {mid} → {turned}");
-    stage_frame(&ctx, &cfg, 1.1 + notch_preview::STAGE_CLOSE_SECS, vec![]);
-    assert_eq!(glide_now(&ctx), 0.0);
+    let time = run_stage(&ctx, &cfg, time, 1.0 / 60.0);
+    let turned = expand_now(&ctx);
+    assert!((turned - mid).abs() < 0.1, "no jump: {mid} → {turned}");
+    run_stage(&ctx, &cfg, time, 1.5);
+    assert_eq!(expand_now(&ctx), 0.0);
 }
 
 #[test]
-fn stage_retargets_fit_never_enlarges_and_keeps_proportion() {
-    let cfg = AppConfig::default();
-    let open = notch_preview::native_size(&cfg, true);
-    assert_eq!(notch_preview::fit_scale(&cfg, open * 4.0), 1.0);
-    let half = notch_preview::fit_scale(&cfg, open * 0.5);
-    assert!((half - 0.5).abs() < 1e-4, "{half}");
-    // Resting and expanded share one scale.
-    let small = notch_preview::glide_size(&cfg, 0.0, 1., 1.) * half;
-    assert!((small.x - notch_preview::native_size(&cfg, false).x * 0.5).abs() < 1e-3);
+fn stage_never_enlarges_the_notch_and_keeps_its_proportions() {
+    use crate::notch::frame;
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut cfg = AppConfig::default();
+    // A panel too tall for the stage: it shrinks as a whole.
+    cfg.notch.media.panel_height = 600;
+    stage_frame(&ctx, &cfg, 0.0, vec![]);
+    let (w, h) = frame::slide_collapsed_size(&cfg, SlideKind::Media);
+    assert!(close_to(body_size(&ctx), Vec2::new(w, h)), "rest at 1:1");
+
+    set_expanded(&ctx, true);
+    run_stage(&ctx, &cfg, 1.0, 1.5);
+    let open = frame::slide_expanded_size(&cfg, SlideKind::Media);
+    let size = body_size(&ctx);
+    assert!(size.y < open.1, "fits the stage: {size:?}");
+    assert!(
+        (size.x / size.y - open.0 / open.1).abs() < 0.01,
+        "same proportions: {size:?} vs {open:?}"
+    );
 }
 
 #[test]
@@ -1500,6 +1537,41 @@ fn consent_order_sample_alert_counts_from_the_last_press_and_posts_nothing() {
     stage_frame(&ctx, &cfg, 5.1, vec![]);
     assert!(notch_preview::alert_left(&ctx).is_none());
     assert_eq!(serde_json::to_value(&cfg).unwrap(), saved);
+}
+
+#[test]
+fn stage_alert_is_the_real_alert_pill_and_never_reaches_the_desktop() {
+    use crate::notch::frame;
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let cfg = AppConfig::default();
+    stage_frame(&ctx, &cfg, 0.0, vec![]);
+    // Pressed with the stage open: it comes back to rest to show the alert.
+    set_expanded(&ctx, true);
+    let time = run_stage(&ctx, &cfg, 0.0, 1.0);
+    let _ = ctx.run(
+        egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        },
+        |ctx| notch_preview::trigger_alert(ctx, 4.0),
+    );
+    assert!(!notch_preview::stage_state(&ctx).expanded);
+    let time = run_stage(&ctx, &cfg, time, 1.5);
+    let (w, h) = frame::TOAST_SIZE;
+    assert!(
+        close_to(body_size(&ctx), Vec2::new(w, h)),
+        "the alert pill: {:?}",
+        body_size(&ctx)
+    );
+    assert!(crate::notch::notify::global_store()
+        .read()
+        .active_toast
+        .is_none());
+    // Once it has run its time the pill goes back to the widget.
+    run_stage(&ctx, &cfg, time, 4.0);
+    let rest = frame::slide_collapsed_size(&cfg, SlideKind::Media);
+    assert!(close_to(body_size(&ctx), Vec2::new(rest.0, rest.1)));
 }
 
 // -- replacement and finder values ----------------------------------------
@@ -1805,40 +1877,50 @@ fn editor_fits_the_narrowest_content_column() {
 }
 
 #[test]
-fn split_preview_glides_reverses_and_ignores_the_middle_face() {
+fn split_preview_grows_reverses_and_keeps_pods_off_the_pill() {
+    use crate::notch::frame;
     let ctx = egui::Context::default();
     setup_custom_fonts(&ctx);
     let mut cfg = AppConfig::default();
-    cfg.notch.collapsed_width = 240;
     cfg.notch.split.left = Some(SlideKind::Clock);
-    cfg.notch.split.right = Some(SlideKind::Media);
+    cfg.notch.split.right = Some(SlideKind::Usage);
     let width = |time, cfg: &AppConfig| {
         stage_frame(&ctx, cfg, time, vec![]);
         let (frame, body) = slots::PREVIEW_RECTS.get(&ctx).unwrap();
         assert!((frame.center().x - body.center().x).abs() < 0.01);
         body.width()
     };
-    assert_eq!(width(0., &cfg), 240.);
+    // Width in the pill's own heights, unchanged by the stage's fit.
+    let shape = |time, cfg: &AppConfig| {
+        stage_frame(&ctx, cfg, time, vec![]);
+        let size = body_size(&ctx);
+        size.x / size.y
+    };
+    let rest = frame::slide_collapsed_size(&cfg, SlideKind::Media).0;
+    assert!((width(0., &cfg) - rest).abs() < 0.05);
+
     cfg.notch.split.enabled = true;
-    assert_eq!(width(1., &cfg), 240.);
-    let mid = width(1.125, &cfg);
-    assert!(mid > 240. && mid < 336.);
+    let time = run_stage(&ctx, &cfg, 1.0, 0.1);
+    let mid = width(time, &cfg);
+    assert!(mid > rest, "growing: {mid}");
     cfg.notch.split.enabled = false;
-    assert_eq!(width(1.125, &cfg), mid);
-    assert_eq!(width(1.4, &cfg), 240.);
+    let time = run_stage(&ctx, &cfg, time, 1.0 / 60.0);
+    let turned = width(time, &cfg);
+    assert!((turned - mid).abs() < 12.0, "no jump: {mid} → {turned}");
+    let time = run_stage(&ctx, &cfg, time, 1.5);
+    assert!((width(time, &cfg) - rest).abs() < 0.05, "back to the pill");
+
     cfg.notch.split.enabled = true;
-    width(2., &cfg);
-    assert_eq!(width(2.3, &cfg), 336.);
+    let time = run_stage(&ctx, &cfg, time, 1.5);
+    let split = width(time, &cfg);
+    assert!(split > rest + 50.0, "both segments in: {split}");
+    // Pods sit beside the pill, never in it. The stage may shrink the
+    // whole notch to fit them, keeping the pill's proportions.
+    let pill = shape(time, &cfg);
     cfg.notch.pods.enabled = true;
-    width(3., &cfg);
-    assert_eq!(width(3.3, &cfg), 336.);
-    set_expanded(&ctx, true);
-    width(4., &cfg);
-    let open = width(4.3, &cfg);
-    cfg.notch.pods.enabled = false;
-    cfg.notch.split.enabled = false;
-    width(5., &cfg);
-    assert_eq!(width(5.3, &cfg), open);
+    let time = run_stage(&ctx, &cfg, time, 1.5);
+    let with_pods = shape(time, &cfg);
+    assert!((with_pods - pill).abs() < 0.01, "{pill} vs {with_pods}");
 }
 
 #[test]

@@ -53,6 +53,10 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 - **Sidebar:** the pages, then a `divider` hairline and Preferences, which
   shapes the whole Settings window rather than one feature. The bottom
   holds only Star on GitHub and the version, greeting and heart line.
+- **Notch preview (stage):** the notch is drawn by its own painter
+  (`src/notch/preview.rs`), never copied in egui. It is shown at 1:1 or
+  smaller, never enlarged, and moves on the notch's own springs. Only
+  the desktop backdrop, frame and tools around it are egui.
 
 ## Motion
 

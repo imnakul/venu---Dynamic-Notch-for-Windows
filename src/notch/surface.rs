@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 
 pub struct D2DSurface {
@@ -28,8 +28,14 @@ pub struct D2DSurface {
     mem_dc: HDC,
     hbitmap: HBITMAP,
     old_hbitmap: HBITMAP,
+    /// The DIB's pixels: top-down rows of premultiplied BGRA, `width * 4`
+    /// bytes each. Owned by `hbitmap`.
+    bits: *mut u8,
     width: u32,
     height: u32,
+    /// Pixels per DIP. Drawing code works in DIPs, so a scale draws the same
+    /// picture larger or smaller with sharp edges and text.
+    scale: f32,
     /// Bumped every time the render target is rebuilt. Device-dependent
     /// resources cached elsewhere (bitmaps, brushes) compare against this to
     /// know when they have gone stale.
@@ -50,8 +56,10 @@ impl D2DSurface {
             mem_dc: HDC::default(),
             hbitmap: HBITMAP::default(),
             old_hbitmap: HBITMAP::default(),
+            bits: std::ptr::null_mut(),
             width: 0,
             height: 0,
+            scale: 1.0,
             generation: 0,
         })
     }
@@ -70,6 +78,59 @@ impl D2DSurface {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The target's size in DIPs, the units everything is drawn in.
+    pub fn dip_size(&self) -> (f32, f32) {
+        (
+            self.width as f32 / self.scale,
+            self.height as f32 / self.scale,
+        )
+    }
+
+    /// Draw everything `scale` times larger, in device pixels. Kept across
+    /// rebuilds of the target.
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        if scale == self.scale {
+            return;
+        }
+        self.scale = scale;
+        if let Some(target) = &self.target {
+            unsafe { target.SetDpi(96.0 * scale, 96.0 * scale) };
+        }
+    }
+
+    /// Copy the top-left `width` x `height` pixels of the last frame out as
+    /// rows of premultiplied RGBA, the order egui's textures take. Clipped to
+    /// the target.
+    pub fn read_rgba(&self, width: u32, height: u32, out: &mut Vec<u8>) {
+        out.clear();
+        if self.bits.is_null() {
+            return;
+        }
+        let (width, height) = (
+            width.min(self.width) as usize,
+            height.min(self.height) as usize,
+        );
+        let stride = self.width as usize * 4;
+        // GDI may still be holding drawing back in a batch.
+        unsafe {
+            let _ = GdiFlush();
+        }
+        // SAFETY: `bits` points at the DIB section owned by `hbitmap`: exactly
+        // `self.width * self.height` 32-bit pixels, top-down with no row
+        // padding, alive until `release`.
+        let bgra = unsafe { std::slice::from_raw_parts(self.bits, stride * self.height as usize) };
+        out.reserve(width * height * 4);
+        for row in bgra.chunks_exact(stride).take(height) {
+            out.extend_from_slice(&row[..width * 4]);
+        }
+        bgra_to_rgba(out);
     }
 
     /// Guarantee a target of exactly `width` x `height`. Cheap no-op when the
@@ -115,8 +176,8 @@ impl D2DSurface {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
-                dpiX: 96.0,
-                dpiY: 96.0,
+                dpiX: 96.0 * self.scale,
+                dpiY: 96.0 * self.scale,
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
@@ -138,6 +199,7 @@ impl D2DSurface {
             self.mem_dc = mem_dc;
             self.hbitmap = hbitmap;
             self.old_hbitmap = HBITMAP(old_hbitmap.0);
+            self.bits = bits.cast();
             self.width = width;
             self.height = height;
             self.target = Some(target);
@@ -162,6 +224,7 @@ impl D2DSurface {
             self.mem_dc = HDC::default();
             self.hbitmap = HBITMAP::default();
             self.old_hbitmap = HBITMAP::default();
+            self.bits = std::ptr::null_mut();
             self.width = 0;
             self.height = 0;
         }
@@ -171,5 +234,25 @@ impl D2DSurface {
 impl Drop for D2DSurface {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+/// Swap blue and red in place. Both orders are premultiplied, so nothing
+/// else changes.
+fn bgra_to_rgba(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixels_come_out_in_egui_order() {
+        let mut pixels = vec![10, 20, 30, 40, 1, 2, 3, 255];
+        bgra_to_rgba(&mut pixels);
+        assert_eq!(pixels, vec![30, 20, 10, 40, 3, 2, 1, 255]);
     }
 }

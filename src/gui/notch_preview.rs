@@ -1,10 +1,13 @@
-//! A live miniature of the notch for the Shape and Layout tabs.
+//! Miniatures of the notch for Settings.
 //!
-//! Built from the very outline the real notch fills ([`NotchShape`]), the
+//! The Classic view's small previews, shape tiles and art are egui drawings
+//! built from the very outline the real notch fills ([`NotchShape`]), the
 //! user's [`ShapeConfig`], the theme's palette and the split/pod layout
-//! maths in [`crate::notch::layout`], so what the sliders show is what the
-//! notch draws. It is a static drawing: it asks egui for no frames of its own,
-//! so an open Settings window costs nothing while you are not touching it.
+//! maths in [`crate::notch::layout`]. They are static: they ask egui for no
+//! frames of their own.
+//!
+//! The New View stage ([`stage`]) is the notch itself, drawn off screen by
+//! its own painter, so it matches the desktop exactly.
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2};
 
@@ -527,14 +530,21 @@ pub fn thumbnail(painter: &egui::Painter, rect: Rect, selected: bool, look: &Sha
 // The New View stage
 // ---------------------------------------------------------------------------
 //
-// One persistent preview above the New View editors. It is drawn from the
-// same outline, palette and sizes as the notch, on a painted landscape (no
-// files, no fetches). Everything it changes — open or resting, the scene,
-// the enlarged state, the sample track — lives in egui memory and is never
-// written to the configuration.
+// One persistent preview above the New View editors: the notch drawn by its
+// own painter ([`crate::notch::preview`]) with its own state and live data,
+// on a painted landscape. Everything the stage changes — open or resting,
+// the scene, the enlarged state, the sample alert — stays in Settings and is
+// never written to the configuration or shown on the desktop.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::controls;
 use super::motion;
+use crate::notch::anim::lerp;
+use crate::notch::frame;
+use crate::notch::notify::{Notification, NotificationLevel, ToastAlert};
+use crate::notch::preview;
 
 /// Backgrounds the stage can sit on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -676,51 +686,6 @@ pub(super) fn news_art(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// How long the stage's notch takes to open and to close, and to swap its
-/// contents.
-pub const STAGE_OPEN_SECS: f64 = 0.25;
-pub const STAGE_CLOSE_SECS: f64 = 0.20;
-pub const STAGE_FADE_SECS: f64 = 0.15;
-
-/// The glide's duration toward `open`.
-pub fn glide_secs(open: bool) -> f64 {
-    if open {
-        STAGE_OPEN_SECS
-    } else {
-        STAGE_CLOSE_SECS
-    }
-}
-
-/// The notch's own resting or expanded size, in its pixels.
-pub fn native_size(cfg: &AppConfig, open: bool) -> Vec2 {
-    if open {
-        Vec2::new(
-            cfg.notch.expanded_width as f32,
-            cfg.notch.expanded_height as f32,
-        )
-    } else {
-        Vec2::new(
-            cfg.notch.collapsed_width as f32,
-            (cfg.notch.collapsed_height as f32).max(cfg.notch.padded_pill_height(18.0)),
-        )
-    }
-}
-
-/// The size between resting (`t` = 0) and expanded (`t` = 1).
-pub fn glide_size(cfg: &AppConfig, t: f32, resting_scale: f32, expanded_scale: f32) -> Vec2 {
-    let t = t.clamp(0.0, 1.0);
-    native_size(cfg, false) * resting_scale * (1. - t) + native_size(cfg, true) * expanded_scale * t
-}
-
-/// The scale that fits the expanded notch inside `room`, never enlarging.
-/// The resting pill has its own limit so it stays readable on short windows.
-pub fn fit_scale(cfg: &AppConfig, room: Vec2) -> f32 {
-    let open = native_size(cfg, true);
-    (room.x / open.x.max(1.0))
-        .min(room.y / open.y.max(1.0))
-        .clamp(0.05, 1.0)
-}
-
 /// Height of the stage when it is not enlarged: about a quarter of the
 /// window, kept small enough that at least two editor rows stay visible.
 pub fn compact_height(available: f32) -> f32 {
@@ -756,10 +721,8 @@ pub struct StageState {
     hover_open: bool,
     hover_face: Option<SlideKind>,
     wheel: f32,
-    playing: bool,
-    track: usize,
-    segments: [Option<SlideKind>; 2],
-    pods: [Option<PodKind>; 2],
+    /// The pointer was over the notch on the last frame: it grows a touch.
+    over: bool,
 }
 
 impl Default for StageState {
@@ -772,10 +735,7 @@ impl Default for StageState {
             hover_open: false,
             hover_face: None,
             wheel: 0.0,
-            playing: true,
-            track: 0,
-            segments: [None; 2],
-            pods: [None; 2],
+            over: false,
         }
     }
 }
@@ -827,21 +787,53 @@ pub fn shrink(ctx: &egui::Context) -> bool {
 }
 
 fn alert_id() -> egui::Id {
-    egui::Id::new("stage_alert_until")
+    egui::Id::new("stage_alert")
 }
 
 /// Show the sample alert on the stage for `secs`, counted from this press.
+/// The stage comes back to rest: an alert shows on the resting notch, so an
+/// open one would hide it.
 pub fn trigger_alert(ctx: &egui::Context, secs: f32) {
-    let until = ctx.input(|i| i.time) + secs.max(0.5) as f64;
-    ctx.data_mut(|d| d.insert_temp(alert_id(), until));
+    let secs = secs.max(0.5);
+    let until = ctx.input(|i| i.time) + secs as f64;
+    ctx.data_mut(|d| d.insert_temp(alert_id(), (until, secs)));
+    let mut state = stage_state(ctx);
+    state.expanded = false;
+    set_stage_state(ctx, state);
     ctx.request_repaint();
 }
 
-/// Seconds the sample alert has left, or `None` when it is not showing.
-pub fn alert_left(ctx: &egui::Context) -> Option<f64> {
-    let until: f64 = ctx.data(|d| d.get_temp(alert_id()))?;
+/// The sample alert while it shows: seconds left and its full length.
+fn alert(ctx: &egui::Context) -> Option<(f64, f32)> {
+    let (until, secs): (f64, f32) = ctx.data(|d| d.get_temp(alert_id()))?;
     let left = until - ctx.input(|i| i.time);
-    (left > 0.0).then_some(left)
+    (left > 0.0).then_some((left, secs))
+}
+
+/// Seconds the sample alert has left, or `None` when it is not showing.
+#[cfg(test)]
+pub fn alert_left(ctx: &egui::Context) -> Option<f64> {
+    alert(ctx).map(|(left, _)| left)
+}
+
+/// The sample alert as the notch's alert pill takes it. Only ever handed to
+/// the stage's own painter; the desktop notch never sees it.
+fn sample_toast(left: f64, secs: f32) -> ToastAlert {
+    ToastAlert {
+        notification: Notification {
+            id: 0,
+            app: "Venu".into(),
+            title: "This is a test".into(),
+            body: "Alerts from your allowed apps will look like this.".into(),
+            level: NotificationLevel::Info,
+            timestamp_secs: 0,
+            time_str: "now".into(),
+            read: false,
+            source_key: None,
+        },
+        duration: secs,
+        remaining: left as f32,
+    }
 }
 
 /// The Banner line as the stage shows it.
@@ -877,33 +869,92 @@ pub enum StageAction {
     Reminder,
 }
 
-const TRACKS: [(&str, &str); 3] = [
-    ("A Moment Apart", "Sample · 2:41"),
-    ("Night Drive", "Sample · 3:12"),
-    ("Low Tide", "Sample · 4:05"),
-];
+/// The stage's notch: its state, the notch's own painter, and the picture
+/// it last drew. Direct2D objects belong to the thread that made them, so
+/// this lives beside the Settings window rather than in egui's memory.
+struct Live {
+    /// The egui context it belongs to.
+    key: u64,
+    model: preview::Model,
+    /// `None` when Direct2D could not start; the stage then shows no notch.
+    renderer: Option<preview::Renderer>,
+    texture: Option<egui::TextureHandle>,
+    /// When the model was last stepped, and what it was asked then.
+    time: f64,
+    drive: preview::Drive,
+}
 
-// Retain the outgoing face until it has slid away. Reversing a toggle
-// reuses the displayed width, including during a partial transition.
-fn side_glide<T: Copy>(
-    ctx: &egui::Context,
-    id: egui::Id,
-    shown: &mut Option<T>,
-    target: Option<T>,
-    width: f32,
-) -> f32 {
-    let value = motion::animate(
-        ctx,
-        id,
-        width,
-        glide_secs(target.is_some()),
-        motion::GLIDE,
-        true,
-    );
-    if target.is_some() || value <= 0.0 {
-        *shown = target;
+/// Holds the stage's notch for the thread. When the thread ends without
+/// [`release_stage`] the notch is leaked on purpose: Windows runs thread-end
+/// cleanup under its loader lock, and releasing Direct2D and media objects
+/// there can hang the thread for good.
+struct Slot(Option<Live>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        std::mem::forget(self.0.take());
     }
-    value
+}
+
+thread_local! {
+    static LIVE: RefCell<Slot> = const { RefCell::new(Slot(None)) };
+}
+
+/// Let go of the stage's notch and its drawing resources. Call before the
+/// Settings window's thread ends.
+pub fn release_stage() {
+    let live = LIVE.with_borrow_mut(|slot| slot.0.take());
+    drop(live);
+}
+
+/// A number for this egui context, so a second context on the same thread
+/// (tests) starts its own notch.
+fn live_key(ctx: &egui::Context) -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    ctx.data_mut(|d| {
+        *d.get_temp_mut_or_insert_with(stage_id().with("live"), || {
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        })
+    })
+}
+
+/// How open the stage's notch is right now, 0 resting to 1 open. For tests.
+#[cfg(test)]
+pub fn stage_expand(ctx: &egui::Context) -> Option<f32> {
+    let key = live_key(ctx);
+    LIVE.with_borrow(|live| {
+        live.0
+            .as_ref()
+            .filter(|l| l.key == key)
+            .map(|l| l.model.state.expand.value)
+    })
+}
+
+/// The resting notch's widest moment in DIPs: its face, side segments,
+/// shoulders and pods fully out.
+fn resting_footprint(cfg: &AppConfig, kind: SlideKind, text_width: f32) -> Vec2 {
+    let (w, h) = frame::slide_collapsed_size(cfg, kind);
+    let flare = if cfg.notch.offset_y > 0 {
+        0.0
+    } else {
+        cfg.notch.shape.shoulder_at(0.0)
+    };
+    let targets = layout::split_targets(&cfg.notch.split, Some(kind));
+    let split: f32 = targets
+        .iter()
+        .flatten()
+        .map(|k| match k {
+            SlideKind::Marquee => layout::text_segment_width(text_width),
+            k => layout::segment_width(*k),
+        })
+        .sum();
+    let on_pill = [Some(kind), targets[0], targets[1]];
+    let pods = layout::wanted_pods(&cfg.notch.pods, preview::SAMPLE_PODS, &on_pill)
+        .iter()
+        .flatten()
+        .map(|k| k.width() + layout::POD_GAP + 2.0 * layout::pod_shoulder(flare))
+        .fold(0.0, f32::max);
+    Vec2::new(w + split + 2.0 * (flare + pods), h)
 }
 
 /// Draw the stage across the available width. `height` comes from
@@ -925,191 +976,159 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         Stroke::new(1.0, Color32::from_white_alpha(28)),
     );
 
-    let alert = alert_left(&ctx);
-    if let Some(left) = alert {
+    let alert = alert(&ctx);
+    if let Some((left, _)) = alert {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
     }
 
-    // -- geometry -----------------------------------------------------------
+    // -- the notch, drawn by its own painter -----------------------------------
     const TOOLS: f32 = 48.0;
     let wrap_reminder = input.banner.is_some() && frame.width() < 520.;
     let tools_height = TOOLS + if wrap_reminder { 40. } else { 0. };
+    let floating = cfg.notch.offset_y > 0;
     let room = Vec2::new(
         frame.width() - 32.,
-        frame.height() - tools_height - if cfg.notch.offset_y > 0 { 24. } else { 8. },
+        frame.height() - tools_height - if floating { 24. } else { 8. },
     );
-    let open_scale = fit_scale(cfg, room);
-    let open_target = state.open() || alert.is_some();
-    let t = motion::animate(
-        &ctx,
-        stage_id().with("glide"),
-        open_target as u8 as f32,
-        glide_secs(open_target),
-        motion::GLIDE,
-        true,
-    );
-    let fade = motion::animate(
-        &ctx,
-        stage_id().with("fade"),
-        open_target as u8 as f32,
-        STAGE_FADE_SECS,
-        motion::GLIDE,
-        false,
-    );
-    let rest = native_size(cfg, false);
-    let kind = input.widget.unwrap_or(SlideKind::Clock);
-    let targets = layout::split_targets(&cfg.notch.split, Some(kind));
-    let text_size = cfg.marquee.pill_font(13.);
-    let widths = [0, 1].map(|i| {
-        let width = match targets[i] {
-            Some(SlideKind::Marquee) => layout::text_segment_width(
-                painter
-                    .layout_no_wrap(
-                        cfg.text.trim().to_owned(),
-                        egui::FontId::proportional(text_size),
-                        Color32::WHITE,
-                    )
-                    .size()
-                    .x,
-            ),
-            Some(k) => layout::segment_width(k),
-            None => 0.,
-        };
-        side_glide(
-            &ctx,
-            stage_id().with(("segment", i)),
-            &mut state.segments[i],
-            targets[i],
-            width,
-        )
-    });
-    // Demonstrate enabled activities without starting any desktop sessions.
-    let live = layout::PodCandidates {
-        agent: true,
-        timer: true,
-        calendar: true,
-        media: true,
-    };
-    let wanted = layout::wanted_pods(&cfg.notch.pods, live, &[Some(kind), targets[0], targets[1]]);
-    let seated = layout::assign_sides(state.pods, wanted);
-    let amounts = [0, 1].map(|i| {
-        side_glide(
-            &ctx,
-            stage_id().with(("pod", i)),
-            &mut state.pods[i],
-            seated[i],
-            seated[i].is_some() as u8 as f32,
-        )
-    });
-    let flare = if cfg.notch.offset_y > 0 {
-        0.
-    } else {
-        cfg.notch.shape.shoulder_at(0.)
-    };
-    let reach = (0..2)
-        .filter_map(|i| {
-            state.pods[i].map(|k| {
-                amounts[i] * (k.width() + layout::POD_GAP + 2. * layout::pod_shoulder(flare))
-            })
-        })
-        .fold(0f32, f32::max);
-    let total = rest.x + widths[0] + widths[1] + 2. * (flare + reach);
-    let rest_scale = (room.x / total.max(1.))
-        .min(room.y / rest.y.max(1.))
-        .min(1.);
-    let scale = rest_scale + (open_scale - rest_scale) * t;
-    let mut size = glide_size(cfg, t, rest_scale, open_scale);
-    let [left, right] = widths.map(|w| w * rest_scale * (1. - t));
-    size.x += left + right;
-    let floating = cfg.notch.offset_y > 0;
-    let half = size.x * 0.5;
     // Monitor coordinates apply to the desktop only. Keep the same anchor
     // when navigating between editors or changing the preview's size.
-    let top = frame.top() + if floating { 14. } else { 0. };
-    let centre_x = frame.center().x;
+    let anchor = Pos2::new(
+        frame.center().x,
+        frame.top() + if floating { 14. } else { 0. },
+    );
+    let ppp = ctx.pixels_per_point();
+    let key = live_key(&ctx);
 
-    let look = &cfg.notch.shape;
-    let pal = palette(cfg);
-    let rest_h = native_size(cfg, false).y;
-    let shoulder = if floating {
-        0.0
-    } else {
-        look.shoulder_at(t) * scale
-    };
-    let shape = slab(
-        centre_x - half,
-        top,
-        size.x,
-        size.y,
-        look.radius_at(rest_h, t) * scale,
-        shoulder,
-        floating,
-        look,
-        t,
-    );
-    for (i, pod) in state.pods.iter().enumerate() {
-        let Some(k) = *pod else { continue };
-        let amount = amounts[i] * (1. - t);
-        if amount < 0.001 {
-            continue;
-        }
-        let ps = layout::pod_shoulder(flare) * rest_scale;
-        let (l, r) = layout::pod_span(
-            i,
-            amount,
-            shape.left,
-            shape.right,
-            shoulder,
-            k.width() * rest_scale,
-            ps,
-        );
-        let pod = slab(
-            l,
-            top,
-            r - l,
-            rest.y * rest_scale,
-            look.radius_at(rest_h, 0.) * rest_scale,
-            ps,
-            floating,
-            look,
-            1.,
-        );
-        let mut clip = frame;
-        if i == 0 {
-            clip.min.x = shape.right;
+    let drawn = LIVE.with_borrow_mut(|slot| {
+        let live = match &mut slot.0 {
+            Some(live) if live.key == key => live,
+            _ => slot.0.insert(Live {
+                key,
+                model: preview::Model::new(cfg),
+                renderer: preview::Renderer::new().ok(),
+                texture: None,
+                time: f64::NAN,
+                drive: preview::Drive::default(),
+            }),
+        };
+        let text_width = live.renderer.as_mut().map(|r| r.text_width(cfg));
+        let drive = preview::Drive {
+            open: state.open(),
+            resting: input.widget,
+            open_onto: state.hover_face,
+            hovered: state.over,
+            toast: alert.map(|(left, secs)| sample_toast(left, secs)),
+            text_width,
+        };
+        if live.time.is_nan() {
+            live.model.settle(cfg, &drive);
         } else {
-            clip.max.x = shape.left;
+            // Until this frame nothing asked anything new: the time between
+            // frames passes under the last frame's asks, and only this
+            // frame's slice under the new ones. A click after a quiet spell
+            // starts its motion now instead of arriving finished.
+            let gap = (now - live.time).max(0.0) as f32;
+            let slice = gap.min(1.0 / 60.0);
+            live.model.advance(cfg, &live.drive, gap - slice);
+            live.model.advance(cfg, &drive, slice);
         }
-        let mut p = painter.with_clip_rect(clip);
-        p.set_opacity(amount);
-        paint_slab(&p, &pod, cfg, &pal, 1.);
-        if rest_scale >= 0.9 && matches!(k, PodKind::Timer | PodKind::Agent) {
-            paint_pod_face(&p, &pod, k, cfg, &pal);
-        } else {
-            let label = match k {
-                PodKind::Calendar => "12m",
-                PodKind::Media => "Playing",
-                PodKind::Agent => "0:42",
-                PodKind::Timer => "24:13",
-            };
-            p.text(
-                Pos2::new((l + r) * 0.5, (top + pod.bottom) * 0.5),
-                egui::Align2::CENTER_CENTER,
-                label,
-                super::theme::medium(12. * rest_scale),
-                rgba(pal.text_hi, 1.),
-            );
+        live.time = now;
+        live.drive = drive;
+
+        let model = &live.model;
+        let expand = model.state.expand.value.clamp(0.0, 1.0);
+        let slides = cfg.notch.effective_slides();
+        let face = slides
+            .get(model.state.active)
+            .copied()
+            .unwrap_or(SlideKind::Clock);
+        let attached_flare = |t: f32| {
+            if floating {
+                0.0
+            } else {
+                cfg.notch.shape.shoulder_at(t)
+            }
+        };
+        let fit = |size: Vec2| (room.x / size.x.max(1.0)).min(room.y / size.y.max(1.0));
+        let mut rest =
+            resting_footprint(cfg, input.widget.unwrap_or(face), text_width.unwrap_or(0.0));
+        let toast = model.state.toast_progress.value.clamp(0.0, 1.0);
+        let (toast_w, toast_h) = frame::TOAST_SIZE;
+        rest.x = lerp(
+            rest.x,
+            rest.x.max(toast_w + 2.0 * attached_flare(0.0)),
+            toast,
+        );
+        rest.y = lerp(rest.y, rest.y.max(toast_h), toast);
+        let (open_w, open_h) = frame::slide_expanded_size(cfg, face);
+        let open = Vec2::new(open_w + 2.0 * attached_flare(1.0), open_h);
+        let scale = lerp(fit(rest), fit(open), expand).clamp(0.05, 1.0);
+
+        let geo = model.geometry(cfg);
+        let (split_l, split_r) = model.state.split_widths();
+        let at = |x: f32, y: f32| {
+            anchor + Vec2::new((x - geo.anchor.0) * scale, (y - geo.anchor.1) * scale)
+        };
+        let body = Rect::from_min_max(
+            at(geo.shape.left, geo.shape.top),
+            at(geo.shape.right, geo.shape.bottom),
+        );
+        let moving = model.moving();
+
+        let mut motion = preview::Motion::Still;
+        let mut image = None;
+        if let Some(renderer) = live.renderer.as_mut() {
+            let picture = renderer.render(cfg, &mut live.model, &geo, scale * ppp);
+            if let Ok(picture) = picture {
+                motion = picture.motion;
+                let pixels = egui::ColorImage::from_rgba_premultiplied(picture.size, picture.rgba);
+                match &mut live.texture {
+                    Some(texture) => texture.set(pixels, egui::TextureOptions::LINEAR),
+                    None => {
+                        live.texture = Some(ctx.load_texture(
+                            "settings_stage_notch",
+                            pixels,
+                            egui::TextureOptions::LINEAR,
+                        ))
+                    }
+                }
+            }
+            if let Some(texture) = &live.texture {
+                // One texel to one screen pixel, on the pixel grid.
+                let min = at(0.0, 0.0);
+                let min = Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+                let size = texture.size_vec2() / ppp;
+                image = Some((texture.id(), Rect::from_min_size(min, size)));
+            }
         }
+        (
+            body,
+            [split_l * scale, split_r * scale],
+            expand,
+            moving,
+            motion,
+            image,
+        )
+    });
+    let (body, [left, right], t, moving, motion, image) = drawn;
+
+    if let Some((texture, rect)) = image {
+        painter.image(
+            texture,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
-    paint_slab(&painter, &shape, cfg, &pal, 1.0);
-    let fx = &cfg.notch.border_effect;
-    super::effect_preview::paint(&painter, fx, &shape, fx.scope.visibility(t));
-    let body = Rect::from_min_max(
-        Pos2::new(shape.left, shape.top),
-        Pos2::new(shape.right, shape.bottom),
-    );
+    if moving || motion == preview::Motion::Continuous {
+        ctx.request_repaint();
+    } else if motion == preview::Motion::Ambient {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
+    } else {
+        // The clock, the song and the stats move on by themselves.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
     super::slots::PREVIEW_RECTS.set(&ctx, (frame, body));
-    let inner = painter.with_clip_rect(body.intersect(frame));
 
     // -- hover and wheel over the notch --------------------------------------
     let notch = ui.interact(body, stage_id().with("notch"), Sense::hover());
@@ -1121,10 +1140,11 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         notch
     };
     notch.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Notch preview"));
-    // Over the notch by position, not by widget. The transport buttons on an
-    // open notch take the pointer's hover, so asking the notch closed it
-    // under them, the buttons went, it opened again, and it stuck halfway.
+    // Over the notch by position, not by widget, so the tooltip and the
+    // picture never take the hover away from it.
     let over = ui.rect_contains_pointer(body.intersect(frame)) && !input.blocked;
+    state.over = over;
+    let targets = layout::split_targets(&cfg.notch.split, input.widget);
     // Resolve the hovered segment before expansion removes its hit area.
     if !state.open() && t < 0.01 && over && cfg.notch.split.open_hovered {
         state.hover_face = ctx
@@ -1158,282 +1178,6 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         }
     } else {
         state.wheel = 0.0;
-    }
-
-    // -- contents, crossfaded -------------------------------------------------
-    let ink = |a: f32| rgba(pal.text_hi, a);
-    let soft = |a: f32| rgba(pal.text_lo, a);
-    let rest_a = 1.0 - fade;
-    if rest_a > 0.01 {
-        let mut body = body;
-        body.min.x += left;
-        body.max.x -= right;
-        for (i, (width, edge, dir)) in [(left, body.left(), -1.), (right, body.right(), 1.)]
-            .into_iter()
-            .enumerate()
-        {
-            let Some(face) = state.segments[i] else {
-                continue;
-            };
-            if width < 1. {
-                continue;
-            }
-            let cell = Rect::from_center_size(
-                Pos2::new(edge + dir * width * 0.5, body.center().y),
-                Vec2::new(width, body.height()),
-            );
-            let a = rest_a * (width / 32.).min(1.);
-            inner.line_segment(
-                [
-                    Pos2::new(edge, body.top() + body.height() * 0.3),
-                    Pos2::new(edge, body.bottom() - body.height() * 0.3),
-                ],
-                Stroke::new(1., rgba(pal.rule, a)),
-            );
-            let (label, sz) = if face == SlideKind::Marquee {
-                (cfg.text.trim(), text_size)
-            } else {
-                (sample(face), 12.)
-            };
-            inner
-                .with_clip_rect(cell.intersect(inner.clip_rect()))
-                .text(
-                    cell.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    egui::FontId::proportional(sz * scale),
-                    ink(a),
-                );
-        }
-        let inner = inner.with_clip_rect(body.intersect(inner.clip_rect()));
-        let text = match kind {
-            SlideKind::Marquee => cfg.text.trim(),
-            SlideKind::Media => TRACKS[state.track % TRACKS.len()].0,
-            other => sample(other),
-        };
-        let media = kind == SlideKind::Media && body.width() >= 156.;
-        let side = (body.height() - 12.).clamp(14., 26.);
-        let gap = if body.width() >= 224. { 13. } else { 8. };
-        let margin = if media { side + gap + 10. } else { 6. };
-        let bounds = body.shrink2(Vec2::new(margin, 0.));
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text.to_owned(),
-            super::theme::medium(
-                (if body.width() >= 224. {
-                    14.0_f32
-                } else {
-                    12.5_f32
-                } * scale)
-                    .max(10.),
-            ),
-            ink(rest_a),
-        );
-        job.wrap.max_width = bounds.width().max(1.);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = inner.layout_job(job);
-        // Keep the title optically centered. Artwork and equalizer travel
-        // with its measured width instead of hugging the outer corners.
-        if media {
-            let distance = galley.size().x * 0.5 + gap + side * 0.5;
-            let art =
-                Rect::from_center_size(body.center() - Vec2::new(distance, 0.), Vec2::splat(side));
-            let mut cover = inner.clone();
-            cover.set_opacity(rest_a);
-            paint_scene(&cover, art, Scene::Dusk);
-            let wave = body.center() + Vec2::new(distance, 0.);
-            for (i, h) in [0.34, 0.64, 0.92, 0.48, 0.79, 0.56, 0.38]
-                .into_iter()
-                .enumerate()
-            {
-                let center = wave + Vec2::new((i as f32 - 3.) * side / 7., 0.);
-                let height = if state.playing { h * side } else { 3. };
-                inner.rect_filled(
-                    Rect::from_center_size(center, Vec2::new(side / 10., height)),
-                    1.2,
-                    rgba(cfg.notch.accent, rest_a),
-                );
-            }
-        }
-        inner
-            .with_clip_rect(bounds.intersect(inner.clip_rect()))
-            .galley(
-                egui::pos2(
-                    (body.center().x - galley.size().x / 2.).max(bounds.left()),
-                    body.center().y - galley.size().y / 2.,
-                ),
-                galley,
-                ink(rest_a),
-            );
-    }
-    if fade > 0.01 {
-        let kind = state
-            .hover_face
-            .filter(|face| input.on.contains(face))
-            .unwrap_or(kind);
-        let a = fade;
-        let pad = (22.0 * scale).max(10.0);
-        let left = body.left() + pad + shoulder;
-        let line = |y: f32| body.top() + body.height() * y;
-        if alert.is_some() {
-            let chip = Rect::from_min_size(Pos2::new(left, line(0.18)), Vec2::new(54.0, 16.0));
-            inner.rect_filled(chip, Rounding::same(8.0), rgba(cfg.notch.accent, a * 0.9));
-            inner.text(
-                chip.center(),
-                egui::Align2::CENTER_CENTER,
-                "SAMPLE",
-                egui::FontId::proportional(9.5),
-                Color32::from_white_alpha((a * 255.0) as u8),
-            );
-            inner.text(
-                Pos2::new(left, line(0.48)),
-                egui::Align2::LEFT_CENTER,
-                "Venu · This is a test",
-                egui::FontId::proportional((17.0 * scale).max(11.0)),
-                ink(a),
-            );
-            inner.text(
-                Pos2::new(left, line(0.7)),
-                egui::Align2::LEFT_CENTER,
-                "Alerts from your allowed apps will look like this.",
-                egui::FontId::proportional((12.0 * scale).max(9.5)),
-                soft(a),
-            );
-        } else if kind == SlideKind::Media {
-            let side = (body.height() * 0.46).min(body.width() * 0.25);
-            let art = Rect::from_min_size(Pos2::new(left, line(0.16)), Vec2::splat(side));
-            paint_scene(
-                &inner.with_clip_rect(art.intersect(inner.clip_rect())),
-                art,
-                Scene::Ocean,
-            );
-            let (title, sub) = TRACKS[state.track % TRACKS.len()];
-            inner.text(
-                Pos2::new(art.right() + pad * 0.6, art.top() + side * 0.32),
-                egui::Align2::LEFT_CENTER,
-                title,
-                egui::FontId::proportional((16.0 * scale).max(11.0)),
-                ink(a),
-            );
-            inner.text(
-                Pos2::new(art.right() + pad * 0.6, art.top() + side * 0.72),
-                egui::Align2::LEFT_CENTER,
-                sub,
-                egui::FontId::proportional((11.0 * scale).max(9.5)),
-                soft(a),
-            );
-            // Transport: changes the sample only.
-            let cy = line(0.8);
-            let gap = (34.0 * scale).max(22.0);
-            let glyph = (9.0 * scale).max(6.0);
-            for (i, id) in ["prev", "play", "next"].into_iter().enumerate() {
-                let c = Pos2::new(body.center().x + (i as f32 - 1.0) * gap, cy);
-                let hit = Rect::from_center_size(c, Vec2::splat(glyph * 2.6));
-                let label = match (id, state.playing) {
-                    ("prev", _) => "Previous sample track",
-                    ("next", _) => "Next sample track",
-                    (_, true) => "Pause sample",
-                    _ => "Play sample",
-                };
-                let r = ui.interact(hit.intersect(frame), stage_id().with(id), Sense::click());
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, a > 0.5, label)
-                });
-                let hovered = r.hovered() && a > 0.5;
-                if hovered {
-                    inner.circle_filled(c, glyph * 1.3, Color32::from_white_alpha(22));
-                }
-                if r.clicked() && a > 0.5 && !input.blocked {
-                    match id {
-                        "prev" => state.track = (state.track + TRACKS.len() - 1) % TRACKS.len(),
-                        "next" => state.track = (state.track + 1) % TRACKS.len(),
-                        _ => state.playing = !state.playing,
-                    }
-                }
-                let stroke = Stroke::new(1.6, ink(a));
-                match (id, state.playing) {
-                    ("prev" | "next", _) => {
-                        let dir = if id == "next" { 1.0 } else { -1.0 };
-                        let tip = c + Vec2::new(glyph * 0.6 * dir, 0.0);
-                        inner.add(Shape::convex_polygon(
-                            vec![
-                                tip,
-                                c + Vec2::new(-glyph * 0.5 * dir, -glyph * 0.6),
-                                c + Vec2::new(-glyph * 0.5 * dir, glyph * 0.6),
-                            ],
-                            ink(a),
-                            Stroke::NONE,
-                        ));
-                        let bar = c.x + glyph * 0.75 * dir;
-                        inner.line_segment(
-                            [
-                                Pos2::new(bar, c.y - glyph * 0.6),
-                                Pos2::new(bar, c.y + glyph * 0.6),
-                            ],
-                            stroke,
-                        );
-                    }
-                    (_, true) => {
-                        for dx in [-0.3, 0.3] {
-                            let x = c.x + glyph * dx;
-                            inner.line_segment(
-                                [
-                                    Pos2::new(x, c.y - glyph * 0.65),
-                                    Pos2::new(x, c.y + glyph * 0.65),
-                                ],
-                                Stroke::new(2.2, ink(a)),
-                            );
-                        }
-                    }
-                    _ => {
-                        inner.add(Shape::convex_polygon(
-                            vec![
-                                c + Vec2::new(glyph * 0.7, 0.0),
-                                c + Vec2::new(-glyph * 0.45, -glyph * 0.7),
-                                c + Vec2::new(-glyph * 0.45, glyph * 0.7),
-                            ],
-                            ink(a),
-                            Stroke::NONE,
-                        ));
-                    }
-                }
-            }
-        } else if kind == SlideKind::Clock {
-            inner.text(
-                Pos2::new(left, line(0.4)),
-                egui::Align2::LEFT_CENTER,
-                "9:41",
-                egui::FontId::monospace((34.0 * scale).max(14.0)),
-                ink(a),
-            );
-            inner.text(
-                Pos2::new(left + 2.0, line(0.68)),
-                egui::Align2::LEFT_CENTER,
-                "TUESDAY",
-                egui::FontId::monospace((10.0 * scale).max(8.0)),
-                soft(a),
-            );
-        } else {
-            inner.text(
-                Pos2::new(left, line(0.26)),
-                egui::Align2::LEFT_CENTER,
-                kind.label().to_uppercase(),
-                egui::FontId::proportional((10.0 * scale).max(8.0)),
-                soft(a),
-            );
-            let text = if kind == SlideKind::Marquee {
-                cfg.text.trim()
-            } else {
-                sample(kind)
-            };
-            inner.text(
-                Pos2::new(left, line(0.52)),
-                egui::Align2::LEFT_CENTER,
-                text,
-                egui::FontId::proportional((20.0 * scale).max(12.0)),
-                ink(a),
-            );
-        }
     }
 
     // -- the Banner line --------------------------------------------------------

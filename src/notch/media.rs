@@ -8,10 +8,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use windows::core::Interface;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
@@ -124,6 +124,24 @@ pub struct MediaWatcher {
 }
 
 impl MediaWatcher {
+    /// The one watcher in the process, shared by the notch and the Settings
+    /// preview so a single thread polls Windows. It starts with the first
+    /// holder and stops when the last one drops.
+    pub fn shared() -> Arc<Self> {
+        static SHARED: Mutex<Weak<MediaWatcher>> = Mutex::new(Weak::new());
+        Self::shared_in(&SHARED)
+    }
+
+    fn shared_in(slot: &Mutex<Weak<MediaWatcher>>) -> Arc<Self> {
+        let mut slot = slot.lock();
+        if let Some(watcher) = slot.upgrade() {
+            return watcher;
+        }
+        let watcher = Arc::new(Self::spawn());
+        *slot = Arc::downgrade(&watcher);
+        watcher
+    }
+
     pub fn spawn() -> Self {
         let snapshot = Arc::new(RwLock::new(NowPlaying::default()));
         let revision = Arc::new(AtomicU64::new(0));
@@ -403,6 +421,22 @@ fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_holder_shares_one_watcher_while_any_lives() {
+        // Its own slot: other tests' holders must not keep this one alive.
+        let slot = Mutex::new(Weak::new());
+        let first = MediaWatcher::shared_in(&slot);
+        let second = MediaWatcher::shared_in(&slot);
+        assert!(Arc::ptr_eq(&first, &second));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        drop(second);
+        assert!(
+            weak.upgrade().is_none(),
+            "the poller stops with its last holder"
+        );
+    }
 
     #[test]
     fn media_apps_get_names_people_know() {

@@ -52,6 +52,10 @@ What's new in each version of Venu, written for the people who use it.
   there instead of on your desktop. The preview stays centred on every
   page, including Layout. Split widgets, activity pods and border effects
   now appear in that same preview. Placement controls still move the desktop notch.
+  The preview is drawn by the notch itself, so every widget, shape and
+  movement matches your desktop notch, with your real song, time and system
+  stats. The test notification shows the real alert pill and brings an open
+  preview back to rest first.
 - **Find any setting and undo changes.** Press Ctrl+F or click
   **Search settings** to search every setting, in either view; each result
   shows its current value and Enter takes you there.

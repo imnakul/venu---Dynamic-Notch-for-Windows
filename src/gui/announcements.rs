@@ -74,7 +74,7 @@ pub const UNRELEASED: &[Announcement] = &[
         version: "",
         date: "",
         title: "See your notch on a desktop",
-        body: "See split widgets, activity pods and border effects in one preview. Even spacing keeps labels aligned with controls and separates Reset to Classic from the last slider.",
+        body: "The preview is drawn by the notch itself, so every widget, shape and movement matches your desktop, with your real song and stats. Split widgets, activity pods and border effects show there too. Even spacing keeps labels aligned with controls.",
         action: "Open the preview",
         target: ControlId("notch.shape.preset"),
     },
