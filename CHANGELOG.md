@@ -17,6 +17,8 @@ What's new in each version of Venu, written for the people who use it.
 - A frosted box no longer appears around the notch after opening Settings.
   It happened when another program had a window with the same title as
   Venu's Settings, and Settings put its glass on the notch instead.
+- **Glass strength** and the **Custom** frame rate now sit on the same line
+  as their label in New View.
 
 ## [0.8.0] - 2026-12-14
 

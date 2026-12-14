@@ -178,6 +178,13 @@ const SLIDER_VALUE_WIDTH: f32 = SLIDER_VALUE_BOX + 8.0;
 const SLIDER_VALUE_BOX: f32 = 96.0;
 /// The longest a slider track runs in New View, as in the prototype.
 const COMPACT_TRACK: f32 = 340.0;
+/// A New View slider that shares its label's line: short enough to leave the
+/// label and its help room for one line beside it.
+const INLINE_TRACK: f32 = 240.0;
+/// The least room a [`SettingsApp::row_slider`] leaves its label and help
+/// before it gives the slider a line of its own instead.
+const INLINE_TEXT_MIN: f32 = 220.0;
+
 /// Accents offered as one-click swatches. Anything else is one click further,
 /// in the full picker beside them.
 const ACCENT_PRESETS: [[f32; 4]; 8] = [

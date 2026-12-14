@@ -216,7 +216,7 @@ impl SettingsApp {
         if win.theme != SettingsTheme::GlassTint {
             return;
         }
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Glass strength",
             Some("Lower lets more of your desktop show through this window."),
@@ -410,7 +410,7 @@ impl SettingsApp {
                 "From {} fps up to your screen's {screen} Hz. Higher looks smoother and uses more power.",
                 FrameRateConfig::MIN_FPS
             );
-            Self::row_stacked(ui, "Custom rate", Some(&help), |ui| {
+            Self::row_slider(ui, "Custom rate", Some(&help), |ui| {
                 // Shown within this screen's range. The saved value is kept
                 // as chosen, so a faster screen later gets it back.
                 let mut fps = rate.custom_fps.clamp(FrameRateConfig::MIN_FPS, screen);
