@@ -4,6 +4,113 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
+### New
+- **Edit Moving text in Widgets.** Enter your message directly above Motion,
+  even with Banner off. Banner uses the same message when enabled.
+- **New View for Settings.** The notch's settings are split into
+  **Appearance** (Shape, Surface, Typography, Effects), **Layout** and
+  **Behaviour**, with Banner and Flash grouped under **On screen**.
+  **Preferences** comes last in the page list, under a thin line, as it
+  applies to the whole Settings window; the bottom of the sidebar keeps
+  only **Star on GitHub**, the greeting and the version. Every page works like Appearance: one tab
+  per part, bold headings, and settings laid out flat on the page instead
+  of in folds and panels. A small **New** badge marks the view switcher
+  centred above the settings content until you first switch views.
+  **Star on GitHub** opens Venu's repository from the sidebar.
+  The title bar and logo stay aligned when switching between
+  **Old View**, **New View** and **Experimental**. Experimental puts the preview
+  beside the controls on wide windows and above them on smaller ones.
+  Choose a view by name in Preferences › General. Venu remembers your choice.
+  A wave in your accent colour follows the direction of the selected icon.
+  Turn on Reduce motion for a short fade instead.
+  While clicks pass through the notch, a line under the title bar offers
+  **Turn off** and **Reset controls** on every page. Both are also in
+  Behaviour and the tray menu, and both can be undone.
+  Settings opens at up to 1140 × 820. Use the title bar to maximise or
+  restore the window. **Pin Settings above other windows** is in Preferences
+  › General. In Appearance › Shape, select **Resting** or **Expanded**
+  to adjust that shape with the same two sliders. Corner style, details
+  and finish now appear directly below them. Settings rows have even
+  padding above and below their controls, with room above **Reset to Classic**.
+  The sidebar heart now
+  matches the greeting's text size.
+- **What's new.** A bell at the top of Settings shows a dot when there are
+  updates you haven't read. Each card takes you straight to the setting it
+  describes.
+- **Settings theme.** Choose **Glass + tint**, **Dark** or **Light** for the
+  Settings window in Preferences › Theme. The notch keeps its own colours,
+  and your glass strength is kept for when you switch back. Light mode
+  uses larger, lighter labels and descriptions. Scroll to the end of any
+  page to see the full final row.
+- **Interaction sounds** and **Reduce motion** in Preferences › General.
+  Sounds are short and quiet and can be turned off; reduce motion (or
+  Windows' own animation setting) swaps movement for quick fades.
+- **Live notch preview.** In New View, a preview of your notch on a desktop
+  sits above the settings. Hover it to open it, scroll on it to change
+  widgets, switch between **Resting** and **Expanded**, pick another
+  background or enlarge it. **Send a test notification** now plays a sample
+  there instead of on your desktop. The preview stays centred on every
+  page, including Layout. Split widgets, activity pods and border effects
+  now appear in that same preview. Placement controls still move the desktop notch.
+  The preview is drawn by the notch itself, so every widget, shape and
+  movement matches your desktop notch, with your real song, time and system
+  stats. The test notification shows the real alert pill and brings an open
+  preview back to rest first.
+- **Find any setting and undo changes.** Press Ctrl+F or click
+  **Search settings** to search every setting, in either view; each result
+  shows its current value and Enter takes you there.
+  Ctrl+Z undoes your last change in Settings and Ctrl+Shift+Z redoes it.
+- **Shape tiles.** In New View, notch shapes are shown as pictures. Hover one
+  to preview it, click to use it, as the line under the tiles reminds you;
+  **All shapes** shows the rest. **Float below the top edge** sits with
+  them in Appearance › Shape, with a **Gap from top** slider while it is
+  on; Layout › Position keeps the sideways offset.
+- **Preview reminder.** The Banner preview can show a three-second sample
+  inside Settings without touching your schedule.
+- On narrow windows the Settings menu folds to icons, with names on hover.
+
+### Fixed
+- Opening the music player no longer flashes the album art on the left for
+  a moment before it settles in the centre.
+- The What's new panel's scrollbar no longer sits on top of the cards.
+- Picking a wallpaper image that can't be opened now keeps your current
+  picture and says so, instead of showing a blank preview.
+- If Venu can't save your settings, Settings now says so and offers
+  **Retry**. Your last saved file is kept intact until a save succeeds.
+- Connecting Windows notifications twice, or disconnecting while Windows is
+  still asking, can no longer leave the wrong connection state behind.
+- **Reset controls** in Settings now also turns the notch back on, the same
+  as the tray menu.
+- Undoing or redoing **Pin Settings above other windows** now moves the
+  window too, not just the switch.
+- A shape you were hovering on another tab no longer stays stuck on the
+  notch preview.
+- The notch opens on hover again while another app keeps an invisible
+  full-screen layer on screen, such as a screen dimmer. Venu now pauses
+  hover only for an exclusive game, presentation mode, or the app you are
+  using filling the notch's screen.
+- Hovering the middle of the notch preview no longer leaves it stuck
+  halfway open with two faces on top of each other, and the
+  "Scroll to change widget" hint no longer covers the open preview.
+- Hovering a tab shows its highlight with room either side of the name.
+- Settings no longer shows the close delay twice, in either view. It lives
+  under Controls › Close › **After**, where it applies, and search finds it
+  there. New View's Behaviour page calls its first section **General**.
+- Running a second copy of Venu from another folder no longer takes over
+  **Launch on startup**. The copy you turned it on in keeps starting with
+  Windows; turn it on in another copy to switch.
+- In Experimental, the accent swatches move onto their own line when the
+  column is too narrow, instead of running into the label.
+- Wording is consistent: British spelling and sentence case in Banner,
+  Flash and Layout (for example **Colour**, **Centre**, **Maximise window**),
+  and the Offset hint now names the **Down** slider.
+- Plainer option names: notification borders are now **Countdown border**,
+  **Rainbow edge**, **Rainbow wave** and **Neon glow**, the automatic
+  resting widget is **Automatic**, and names such as **Now playing**,
+  **Focus timer** and **Font family** use sentence case.
+
 ## [0.7.0] - 2026-11-28
 
 New looks for the notch, and a Settings window rebuilt around one clean,

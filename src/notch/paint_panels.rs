@@ -345,7 +345,7 @@ impl Painter {
                         );
                     }
                     if let Some(on) = toggle {
-                        self.switch(t, cfg, &colors, right - 10.0, cy, *on, a);
+                        self.switch(t, cfg, &colors, (right - 10.0, cy), *on, a);
                     }
                 }
                 MenuRow::Pair(first, second) => {
@@ -398,14 +398,13 @@ impl Painter {
         }
     }
 
-    /// A small on/off switch ending at `right`, centred on `cy`.
+    /// A small on/off switch whose right edge and vertical centre are `(right, cy)`.
     fn switch(
         &self,
         t: &ID2D1DCRenderTarget,
         cfg: &AppConfig,
         colors: &MenuColors,
-        right: f32,
-        cy: f32,
+        (right, cy): (f32, f32),
         on: bool,
         a: f32,
     ) {
@@ -531,13 +530,13 @@ impl Painter {
             return;
         }
 
-        let stacked = body.bottom - body.top >= geom::MEDIA_STACKED_MIN_H;
+        let stacked = crate::notch::frame::media_stacked(cfg);
         let aspect = if stacked {
             self.media_art_aspect(t, &now, generation)
         } else {
             1.0
         };
-        let art = geom::media_art(body, aspect);
+        let art = geom::media_art(body, aspect, stacked);
         let radius = if stacked { 12.0 } else { 9.0 };
 
         // A soft halo in the accent behind the art, so it sits in the panel
@@ -586,8 +585,8 @@ impl Painter {
         }
         let source = now.source.trim();
 
-        let column = geom::media_text_column(body);
-        let [prev, _, _] = geom::media_transport_buttons(body);
+        let column = geom::media_text_column(body, stacked);
+        let [prev, _, _] = geom::media_transport_buttons(body, stacked);
         let buttons_top = prev.1 - 15.0;
 
         if stacked {

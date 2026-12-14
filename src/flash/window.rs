@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::FlashConfig;
-use crate::flash::renderer::FlashRenderer;
+use crate::flash::renderer::{FlashRenderer, Viewport};
 use crate::notch::backdrop;
 
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -190,15 +190,13 @@ impl FlashWindow {
             return Ok(());
         }
 
-        match self.renderer.render_frame(
-            self.width,
-            self.height,
-            self.x,
-            self.y,
-            cfg,
-            elapsed,
-            turn,
-        ) {
+        let view = Viewport {
+            width: self.width,
+            height: self.height,
+            x: self.x,
+            y: self.y,
+        };
+        match self.renderer.render_frame(view, cfg, elapsed, turn) {
             Ok(Some(mem_dc)) => {
                 self.push_frame(mem_dc, cfg.always_on_top);
                 Ok(())

@@ -132,6 +132,55 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// An opaque Settings palette: `light` picks Light, otherwise Dark.
+    /// Only the Settings window uses it; the notch keeps its own colours.
+    pub fn opaque(light: bool, accent: [f32; 4]) -> Palette {
+        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let hex = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let rgb = [byte(accent[0]), byte(accent[1]), byte(accent[2])];
+        let luma = 0.2126 * accent[0] + 0.7152 * accent[1] + 0.0722 * accent[2];
+        let accent_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let (base, panel, raised, ink, secondary) = if light {
+            (0xf7f8fb, 0xffffff, 0xe6e8ef, 0x1a1c26, 0x565967)
+        } else {
+            (0x18191f, 0x24252d, 0x303139, 0xf4f4f7, 0xacadb9)
+        };
+        let (base, panel, raised, ink, secondary) =
+            (hex(base), hex(panel), hex(raised), hex(ink), hex(secondary));
+        let blend = |a: Color32, b: Color32, t: f32| {
+            let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+            Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+        };
+        // A step further from the base than `raised`, in the same direction.
+        let deeper = |t: f32| blend(raised, ink, t);
+        Palette {
+            bg: base,
+            sidebar: blend(base, panel, if light { 0.0 } else { 0.5 }),
+            surface: raised,
+            surface_hover: deeper(0.06),
+            surface_active: deeper(0.12),
+            card: panel,
+            divider: blend(raised, base, 0.2),
+            outline: blend(raised, ink, 0.08),
+            outline_strong: blend(raised, ink, 0.3),
+            field: if light { panel } else { base },
+            rail: deeper(0.12),
+            popup: panel,
+            text_primary: ink,
+            text_secondary: secondary,
+            text_tertiary: blend(secondary, base, 0.25),
+            accent: accent_color,
+            accent_wash: blend(panel, accent_color, 0.14),
+            on_accent: if luma > 0.55 {
+                Color32::from_rgb(10, 10, 14)
+            } else {
+                Color32::WHITE
+            },
+        }
+    }
+}
+
 thread_local! {
     /// The palette the accessors below report. Set once per frame, before any
     /// of the UI is built. Thread-local because eframe only ever builds the UI
@@ -154,6 +203,11 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
     let v = &mut style.visuals;
 
     *v = egui::Visuals::dark();
+    // Light Settings theme: egui picks its own fallbacks from this.
+    v.dark_mode = pal.bg.r() < 128;
+    // Dark ink means a light page: bake glyph edges with the linear curve,
+    // or dark text gets heavy, smudged edges. The atlas rebuilds next frame.
+    egui::epaint::image::set_light_text(pal.text_primary.r() < 128);
     v.window_fill = pal.popup;
     v.panel_fill = pal.bg;
     v.window_stroke = Stroke::new(1.0, pal.outline);
@@ -217,18 +271,13 @@ pub fn apply_style(ctx: &egui::Context, pal: Palette) {
 
     // Unstyled labels and buttons use the same face and size as every
     // hand-set control label, so nothing drawn by egui itself stands out.
-    use egui::{FontId, TextStyle};
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::proportional(SIZE_LABEL));
-    style
-        .text_styles
-        .insert(TextStyle::Button, medium(SIZE_LABEL));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::proportional(SIZE_HELP));
+    use egui::TextStyle;
+    style.text_styles.insert(TextStyle::Body, body_font());
+    style.text_styles.insert(TextStyle::Button, medium(13.));
+    style.text_styles.insert(TextStyle::Small, help_font());
     // Values in value boxes read as numbers in the window's face, not code.
     style.drag_value_text_style = TextStyle::Button;
+    style.text_styles.insert(TextStyle::Monospace, medium(13.));
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     // With the label size these land buttons and dropdowns on the shared
     // control height.
@@ -271,6 +320,7 @@ token!(
     outline_strong,
     field,
     rail,
+    popup,
     text_primary,
     text_secondary,
     text_tertiary,
@@ -279,11 +329,40 @@ token!(
     on_accent,
 );
 
+/// True while the window is in a light theme (its background is light).
+pub fn is_light() -> bool {
+    bg().r() >= 128
+}
+
 // -- type ----------------------------------------------------------------
 //
 // One scale for the whole window. Weight comes from separate static font
 // files: egui draws only a variable font's default instance, so the bundled
 // variable Geist can only ever be Regular.
+
+/// Small dark text on white reads heavier. Keep headings distinct, and
+/// use the regular face for descriptions instead of shrinking medium text.
+pub fn body_font() -> egui::FontId {
+    if is_light() {
+        egui::FontId::proportional(14.)
+    } else {
+        medium(SIZE_LABEL)
+    }
+}
+pub fn help_font() -> egui::FontId {
+    if is_light() {
+        egui::FontId::proportional(13.)
+    } else {
+        medium(SIZE_HELP)
+    }
+}
+pub fn setting_label() -> egui::FontId {
+    if is_light() {
+        egui::FontId::proportional(15.)
+    } else {
+        medium(SIZE_LABEL)
+    }
+}
 
 /// Geist Medium: control labels.
 pub fn medium(size: f32) -> egui::FontId {
@@ -299,10 +378,32 @@ pub const MEDIUM: &str = "GeistMedium";
 pub const SEMIBOLD: &str = "GeistSemiBold";
 
 /// The page title in the title bar.
-pub const SIZE_TITLE: f32 = 20.0;
+pub const SIZE_TITLE: f32 = 23.0;
 /// A section heading inside a page.
-pub const SIZE_HEADING: f32 = 15.0;
+pub const SIZE_HEADING: f32 = 16.0;
 /// Group subheads, control labels and control text.
-pub const SIZE_LABEL: f32 = 13.0;
+pub const SIZE_LABEL: f32 = 14.0;
 /// Help text under a label.
 pub const SIZE_HELP: f32 = 12.0;
+
+/// Use the chosen accent only when the label remains legible on the selection.
+pub fn accent_text() -> Color32 {
+    let luminance = |color: Color32| {
+        let [r, g, b, _] = color.to_array().map(|v| {
+            let c = v as f32 / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        r * 0.2126 + g * 0.7152 + b * 0.0722
+    };
+    let a = luminance(accent()) + 0.05;
+    let b = luminance(accent_wash()) + 0.05;
+    if a.max(b) / a.min(b) >= 4.5 {
+        accent()
+    } else {
+        text_primary()
+    }
+}

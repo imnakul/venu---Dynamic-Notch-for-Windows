@@ -1,5 +1,3 @@
-use egui;
-
 pub(super) fn setup_custom_fonts(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
 }

@@ -17,19 +17,14 @@ const MAX_NATIVE_NOTIFICATIONS: usize = 4;
 /// rows cannot reappear after a local clear/dismiss.
 const MAX_DISMISSED_NATIVE_KEYS: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NotificationLevel {
+    #[default]
     Info,
     Success,
     Warning,
     Action,
-}
-
-impl Default for NotificationLevel {
-    fn default() -> Self {
-        Self::Info
-    }
 }
 
 impl NotificationLevel {
@@ -280,7 +275,7 @@ impl NotificationCenter {
         duration: f32,
         allow_toast: bool,
     ) {
-        incoming.sort_by(|a, b| b.timestamp_secs.cmp(&a.timestamp_secs));
+        incoming.sort_by_key(|n| std::cmp::Reverse(n.timestamp_secs));
         incoming.truncate(MAX_NATIVE_NOTIFICATIONS);
 
         let mut newest_added = None;
@@ -341,7 +336,7 @@ impl NotificationCenter {
         }
 
         self.items
-            .sort_by(|a, b| b.timestamp_secs.cmp(&a.timestamp_secs));
+            .sort_by_key(|item| std::cmp::Reverse(item.timestamp_secs));
         let mut native_kept = 0;
         self.items.retain(|item| {
             if item.source_key.is_some() {
@@ -817,12 +812,11 @@ pub fn start_webhook_server(port: u16, initial_allowed: Vec<String>) {
     std::thread::Builder::new()
         .name("notch-webhook".into())
         .spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(stream) = stream {
-                    let store_clone = Arc::clone(&store);
-                    let allowed_clone = Arc::clone(&allowed_arc);
-                    handle_webhook_client(stream, store_clone, allowed_clone);
-                }
+            // A failed accept is skipped; the listener keeps serving.
+            for stream in listener.incoming().flatten() {
+                let store_clone = Arc::clone(&store);
+                let allowed_clone = Arc::clone(&allowed_arc);
+                handle_webhook_client(stream, store_clone, allowed_clone);
             }
         })
         .ok();

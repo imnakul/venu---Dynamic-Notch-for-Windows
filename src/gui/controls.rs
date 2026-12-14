@@ -26,7 +26,7 @@ use super::theme;
 /// Height of every button, field and dropdown.
 pub const CONTROL_HEIGHT: f32 = 30.0;
 /// Corner radius of every control.
-pub const CONTROL_RADIUS: f32 = 8.0;
+pub const CONTROL_RADIUS: f32 = 9.0;
 /// Inner padding of a text input. With the label size this lands the field
 /// on [`CONTROL_HEIGHT`].
 pub const FIELD_MARGIN: Margin = Margin {
@@ -107,6 +107,9 @@ impl egui::Widget for Btn {
         );
         let desired = Vec2::new(galley.size().x + 2.0 * pad, height);
         let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+        if response.clicked() {
+            super::sound::offer(ui.ctx(), super::sound::Cue::Click);
+        }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), galley.text())
         });
@@ -118,10 +121,17 @@ impl egui::Widget for Btn {
                 enabled && response.hovered(),
                 0.12,
             );
-            let press = ctx.animate_bool_with_time(
+            let press = super::motion::animate(
+                ctx,
                 response.id.with("press"),
-                enabled && response.is_pointer_button_down_on(),
-                0.08,
+                if enabled && response.is_pointer_button_down_on() {
+                    1.0
+                } else {
+                    0.0
+                },
+                super::motion::PRESS_SECS,
+                super::motion::FEEDBACK,
+                true,
             );
             let accent = theme::accent();
             let (rest, lit, stroke, text) = match (self.kind, self.selected) {
@@ -280,30 +290,527 @@ pub fn area(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
 }
 
 // -- dropdowns -----------------------------------------------------------
+//
+// One dropdown for every pick-one setting in the window. The menu opens
+// below its trigger (above when there is more room there), stays inside
+// the window, scrolls inside itself and keeps the highlighted row in view.
+// Moving the highlight with the pointer or keys never writes a value; only
+// a click, Enter or Space commits. Escape, Tab and a press outside close it
+// without committing, and a press outside is swallowed so it cannot reach
+// the page behind.
 
-/// egui's dropdown with the window's chevron in place of its triangle.
-pub fn combo(id: impl std::hash::Hash) -> egui::ComboBox {
-    egui::ComboBox::from_id_salt(id).icon(paint_combo_chevron)
+/// Smallest menu width, for narrow triggers.
+pub const MENU_MIN_WIDTH: f32 = 156.0;
+/// Inner padding around the rows.
+pub const MENU_PADDING: f32 = 5.0;
+/// Height of one menu row.
+pub const MENU_ROW: f32 = 36.0;
+/// Space between trigger and menu.
+pub const MENU_GAP: f32 = 6.0;
+/// Tallest the menu grows before it scrolls.
+pub const MENU_MAX_HEIGHT: f32 = 298.0;
+/// The menu keeps this far from every edge of the window.
+pub const MENU_INSET: f32 = 12.0;
+/// Typed letters within this long of each other build one prefix.
+pub const TYPE_PREFIX_SECS: f64 = 0.65;
+/// Rounding of the menu, matching fields and cards.
+const MENU_RADIUS: f32 = 9.0;
+
+/// Where a menu with `content_height` of rows goes for a trigger at
+/// `trigger`, inside `bounds`. Prefers below and flips above only when
+/// above has more room; never leaves `bounds`. Returns the menu rectangle
+/// and whether it opened above.
+pub fn place_menu(trigger: Rect, bounds: Rect, width: f32, content_height: f32) -> (Rect, bool) {
+    let want = content_height.min(MENU_MAX_HEIGHT);
+    let below = bounds.bottom() - trigger.bottom() - MENU_GAP;
+    let above_room = trigger.top() - MENU_GAP - bounds.top();
+    let above = want > below && above_room > below;
+    let room = if above { above_room } else { below };
+    let height = want
+        .min(room.max(MENU_ROW + 2.0 * MENU_PADDING))
+        .min(bounds.height());
+    let width = width.min(bounds.width());
+    let x = trigger
+        .left()
+        .clamp(bounds.left(), (bounds.right() - width).max(bounds.left()));
+    let y = if above {
+        trigger.top() - MENU_GAP - height
+    } else {
+        trigger.bottom() + MENU_GAP
+    };
+    let y = y.clamp(bounds.top(), (bounds.bottom() - height).max(bounds.top()));
+    (
+        Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, height)),
+        above,
+    )
 }
 
-fn paint_combo_chevron(
+/// The keyboard half of a menu: which row is highlighted and what has been
+/// typed. Kept apart from painting so it can be tested on its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MenuNav {
+    pub highlight: Option<usize>,
+    prefix: String,
+    prefix_at: f64,
+}
+
+impl MenuNav {
+    /// Move the highlight for an arrow, Home or End key among `rows` rows.
+    /// Returns whether the key was one of those.
+    pub fn key(&mut self, key: egui::Key, rows: usize) -> bool {
+        if rows == 0 {
+            return false;
+        }
+        let last = rows - 1;
+        let next = match (key, self.highlight) {
+            (egui::Key::ArrowDown, None) => 0,
+            (egui::Key::ArrowDown, Some(i)) => (i + 1).min(last),
+            (egui::Key::ArrowUp, None) => last,
+            (egui::Key::ArrowUp, Some(i)) => i.saturating_sub(1),
+            (egui::Key::Home, _) => 0,
+            (egui::Key::End, _) => last,
+            _ => return false,
+        };
+        self.highlight = Some(next);
+        true
+    }
+
+    /// Add typed text to the prefix (restarting it after a pause) and
+    /// highlight the first row whose label starts with it.
+    pub fn typed(&mut self, text: &str, now: f64, labels: &[String]) {
+        if now - self.prefix_at > TYPE_PREFIX_SECS {
+            self.prefix.clear();
+        }
+        self.prefix_at = now;
+        self.prefix.push_str(&text.to_lowercase());
+        if let Some(i) = labels
+            .iter()
+            .position(|l| l.to_lowercase().starts_with(&self.prefix))
+        {
+            self.highlight = Some(i);
+        }
+    }
+
+    /// Whether a typed prefix is still live, so Space belongs to it.
+    pub fn typing(&self, now: f64) -> bool {
+        !self.prefix.is_empty() && now - self.prefix_at <= TYPE_PREFIX_SECS
+    }
+}
+
+/// The one open (or closing) menu in the window.
+#[derive(Clone, Default)]
+struct MenuState {
+    /// Trigger of the open menu.
+    open: Option<egui::Id>,
+    /// Trigger of a menu fading out after it closed.
+    closing: Option<egui::Id>,
+    nav: MenuNav,
+    /// Row labels seen last frame, for type-to-find.
+    labels: Vec<String>,
+    /// Rows registered so far this frame.
+    count: usize,
+    /// Row to commit this frame (Enter or Space).
+    commit: Option<usize>,
+    /// Scroll the highlighted row into view this frame.
+    reveal: bool,
+    /// Height of the rows last frame, for placement.
+    content_height: f32,
+    /// Whether rows may take input (false while fading out).
+    live: bool,
+}
+
+fn menu_state_id() -> egui::Id {
+    egui::Id::new("venu_dropdown_menu")
+}
+
+fn menu_state(ctx: &egui::Context) -> MenuState {
+    ctx.data(|d| d.get_temp::<MenuState>(menu_state_id()))
+        .unwrap_or_default()
+}
+
+fn set_menu_state(ctx: &egui::Context, state: MenuState) {
+    ctx.data_mut(|d| d.insert_temp(menu_state_id(), state));
+}
+
+/// Whether any dropdown menu is open, so other surfaces can step aside.
+pub fn menu_open(ctx: &egui::Context) -> bool {
+    menu_state(ctx).open.is_some()
+}
+
+/// The highlighted row of the open menu.
+#[cfg(test)]
+pub fn menu_highlight(ctx: &egui::Context) -> Option<usize> {
+    menu_state(ctx).open.and(menu_state(ctx).nav.highlight)
+}
+
+/// Close whatever dropdown is open, without committing.
+pub fn close_menu(ctx: &egui::Context) {
+    let mut state = menu_state(ctx);
+    if let Some(id) = state.open.take() {
+        state.closing = Some(id);
+        set_menu_state(ctx, state);
+    }
+}
+
+/// A dropdown trigger and its menu. Built like egui's `ComboBox`, with the
+/// builder methods the window uses; rows inside are added with [`pick`].
+pub struct Dropdown {
+    scene: bool,
+    id: egui::Id,
+    text: WidgetText,
+    width: Option<f32>,
+}
+
+/// A dropdown keyed by `id`.
+pub fn combo(id: impl std::hash::Hash) -> Dropdown {
+    Dropdown {
+        scene: false,
+        id: egui::Id::new(("venu_dropdown", id)),
+        text: WidgetText::default(),
+        width: None,
+    }
+}
+
+impl Dropdown {
+    pub(super) fn scene(mut self) -> Self {
+        self.scene = true;
+        self
+    }
+    pub fn selected_text(mut self, text: impl Into<WidgetText>) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Draw the trigger, and the menu when open. Returns the trigger.
+    pub fn show_ui(
+        self,
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> egui::Response {
+        let ctx = ui.ctx().clone();
+        let id = ui.make_persistent_id(self.id);
+        let width = self.width.unwrap_or(ui.spacing().combo_width);
+        let mut state = menu_state(&ctx);
+        let is_open = state.open == Some(id);
+
+        // Keys for the open menu, taken before the trigger can read Enter or
+        // Space as a click on itself.
+        let now = ctx.input(|i| i.time);
+        let mut close_and_focus = false;
+        if is_open {
+            let rows = state.labels.len();
+            let (keys, text) = ctx.input(|i| {
+                let keys: Vec<egui::Key> = i
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if !modifiers.ctrl && !modifiers.alt => Some(*key),
+                        _ => None,
+                    })
+                    .collect();
+                let text: String = i
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (keys, text)
+            });
+            for key in keys {
+                match key {
+                    egui::Key::Escape => close_and_focus = true,
+                    egui::Key::Tab => {
+                        // Close and let Tab move focus on as usual.
+                        state.open = None;
+                        state.closing = Some(id);
+                    }
+                    egui::Key::Enter => {
+                        state.commit = state.nav.highlight;
+                        close_and_focus = true;
+                    }
+                    egui::Key::Space if !state.nav.typing(now) => {
+                        state.commit = state.nav.highlight;
+                        close_and_focus = true;
+                    }
+                    k => {
+                        if state.nav.key(k, rows) {
+                            state.reveal = true;
+                        }
+                    }
+                }
+            }
+            let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+            let typed = if state.nav.typing(now) {
+                typed
+            } else {
+                typed.trim_start().to_owned()
+            };
+            if !typed.is_empty() {
+                state.nav.typed(&typed, now, &state.labels);
+                state.reveal = true;
+            }
+            ctx.input_mut(|i| {
+                for key in [
+                    egui::Key::Escape,
+                    egui::Key::Enter,
+                    egui::Key::Space,
+                    egui::Key::ArrowDown,
+                    egui::Key::ArrowUp,
+                    egui::Key::Home,
+                    egui::Key::End,
+                ] {
+                    i.consume_key(egui::Modifiers::NONE, key);
+                }
+                i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            });
+        }
+
+        let (rect, trigger) =
+            ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::click());
+
+        // Opening: a click, or Enter, Space or Down while the trigger has focus.
+        let key_open = trigger.has_focus()
+            && !is_open
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+            });
+        if !is_open && (trigger.clicked() || key_open) {
+            state = MenuState {
+                open: Some(id),
+                content_height: MENU_ROW * 6.0,
+                ..Default::default()
+            };
+            trigger.request_focus();
+            super::motion::reset(&ctx, id.with("menu"), 0.0);
+        }
+        let is_open = state.open == Some(id);
+
+        // A menu whose trigger scrolled out of view closes.
+        if is_open && !ui.clip_rect().contains_rect(rect.shrink(1.0)) {
+            state.open = None;
+            state.closing = Some(id);
+        }
+        let is_open = state.open == Some(id);
+
+        paint_trigger(ui, &ctx, rect, &trigger, &self, is_open);
+
+        if !is_open && state.closing != Some(id) {
+            return trigger;
+        }
+
+        let bounds = ctx.screen_rect().shrink(MENU_INSET);
+        let menu_width = rect.width().max(MENU_MIN_WIDTH);
+        let content = state.content_height + 2.0 * MENU_PADDING;
+        let (menu_rect, above) = place_menu(rect, bounds, menu_width, content);
+
+        let t = super::motion::animate(
+            &ctx,
+            id.with("menu"),
+            if is_open { 1.0 } else { 0.0 },
+            if is_open {
+                super::motion::OPEN_SECS
+            } else {
+                super::motion::CLOSE_SECS
+            },
+            super::motion::FEEDBACK,
+            true,
+        );
+        if !is_open && t <= 0.001 {
+            state.closing = None;
+            set_menu_state(&ctx, state);
+            return trigger;
+        }
+
+        // A press anywhere outside the menu closes it and goes no further.
+        if is_open {
+            let blocker = egui::Area::new(id.with("menu_blocker"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(ctx.screen_rect().min)
+                .show(&ctx, |ui| {
+                    ui.allocate_response(ctx.screen_rect().size(), Sense::click())
+                });
+            if blocker.inner.clicked() || blocker.inner.secondary_clicked() {
+                state.open = None;
+                state.closing = Some(id);
+            }
+        }
+        let live = state.open == Some(id);
+
+        // Rows read and write the shared state while they draw.
+        state.count = 0;
+        state.live = live;
+        state.labels.clear();
+        set_menu_state(&ctx, state);
+
+        let area = egui::Area::new(id.with("menu_area"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(menu_rect.min)
+            .interactable(live)
+            .show(&ctx, |ui| {
+                ui.set_opacity(t);
+                egui::Frame::none()
+                    .fill(theme::popup())
+                    .stroke(Stroke::new(1.0, theme::outline()))
+                    .rounding(Rounding::same(MENU_RADIUS))
+                    .inner_margin(Margin::same(MENU_PADDING))
+                    .show(ui, |ui| {
+                        let inner = Vec2::new(
+                            menu_rect.width() - 2.0 * MENU_PADDING,
+                            menu_rect.height() - 2.0 * MENU_PADDING,
+                        );
+                        ui.set_width(inner.x);
+                        egui::ScrollArea::vertical()
+                            .max_height(inner.y)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                add_contents(ui);
+                            })
+                    })
+                    .inner
+            });
+
+        // Open from the trigger's edge: 97% and transparent to full size.
+        let scale = 0.97 + 0.03 * t;
+        let origin = if above {
+            egui::pos2(menu_rect.center().x, menu_rect.bottom())
+        } else {
+            egui::pos2(menu_rect.center().x, menu_rect.top())
+        };
+        let travel = super::motion::policy(&ctx).secs(1.0, true) > 0.0;
+        let transform = if travel {
+            egui::emath::TSTransform::new(origin.to_vec2() * (1.0 - scale), scale)
+        } else {
+            egui::emath::TSTransform::IDENTITY
+        };
+        ctx.set_transform_layer(area.response.layer_id, transform);
+
+        let mut state = menu_state(&ctx);
+        state.content_height = area.inner.content_size.y;
+        state.reveal = false;
+        if state.commit.take().is_some() || close_and_focus {
+            if state.open == Some(id) {
+                state.open = None;
+                state.closing = Some(id);
+            }
+            close_and_focus = true;
+        }
+        set_menu_state(&ctx, state);
+        if close_and_focus {
+            trigger.request_focus();
+        }
+        trigger
+    }
+}
+
+fn paint_trigger(
     ui: &egui::Ui,
+    ctx: &egui::Context,
     rect: Rect,
-    _visuals: &egui::style::WidgetVisuals,
+    response: &egui::Response,
+    dropdown: &Dropdown,
     open: bool,
-    _above_or_below: egui::AboveOrBelow,
 ) {
-    let c = rect.center();
+    let id = ui.make_persistent_id(dropdown.id);
+    let text = &dropdown.text;
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let v = &ui.visuals().widgets;
+    let (fill, stroke) = if dropdown.scene {
+        (
+            Color32::from_rgba_unmultiplied(16, 17, 26, 232),
+            Stroke::new(
+                1.,
+                if open {
+                    theme::accent()
+                } else {
+                    Color32::from_rgb(61, 62, 75)
+                },
+            ),
+        )
+    } else if open {
+        (v.open.weak_bg_fill, Stroke::new(1.0, theme::accent()))
+    } else if response.hovered() {
+        (v.hovered.weak_bg_fill, v.hovered.bg_stroke)
+    } else {
+        (v.inactive.weak_bg_fill, v.inactive.bg_stroke)
+    };
+    let painter = ui.painter();
+    painter.rect(rect, Rounding::same(CONTROL_RADIUS), fill, stroke);
+    if response.has_focus() && !open {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            Rounding::same(CONTROL_RADIUS + 2.0),
+            Stroke::new(1.5, theme::accent().gamma_multiply(0.8)),
+        );
+    }
+    let chevron_x = rect.right() - 16.0;
+    let extra = if dropdown.scene {
+        super::paint_icon(
+            painter,
+            super::Icon::Image,
+            rect.left_center() + Vec2::new(17., 0.),
+            Color32::WHITE,
+        );
+        22.
+    } else {
+        0.
+    };
+    let galley = text.clone().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        chevron_x - rect.left() - 20.0 - extra,
+        egui::TextStyle::Button,
+    );
+    let pos = egui::pos2(
+        rect.left() + 10.0 + extra,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(
+        pos,
+        galley,
+        if dropdown.scene {
+            Color32::WHITE
+        } else {
+            theme::text_primary()
+        },
+    );
+
+    // The chevron turns over as the menu opens.
+    let turn = super::motion::animate(
+        ctx,
+        id.with("chevron"),
+        if open { 1.0 } else { 0.0 },
+        super::motion::OPEN_SECS,
+        super::motion::FEEDBACK,
+        true,
+    );
+    let c = egui::pos2(chevron_x, rect.center().y);
     let (w, h) = (4.0, 2.2);
-    let flip = if open { -1.0 } else { 1.0 };
+    let flip = 1.0 - 2.0 * turn;
+    let stroke = Stroke::new(1.5, theme::text_secondary());
     let points = [
         c + Vec2::new(-w, -h * flip),
         c + Vec2::new(0.0, h * flip),
         c + Vec2::new(w, -h * flip),
     ];
-    let stroke = Stroke::new(1.5, theme::text_secondary());
-    ui.painter().line_segment([points[0], points[1]], stroke);
-    ui.painter().line_segment([points[1], points[2]], stroke);
+    painter.line_segment([points[0], points[1]], stroke);
+    painter.line_segment([points[1], points[2]], stroke);
 }
 
 /// A pick-one setting as a dropdown. Each option is a value and its name; a
@@ -320,51 +827,112 @@ pub fn choice<T: PartialEq + Copy>(
         .find(|(value, _)| *value == current)
         .map_or("Custom", |(_, label)| *label);
     let mut picked = None;
-    ui.scope(|ui| {
-        combo(id)
-            .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
-            .width(DROPDOWN_WIDTH)
-            .show_ui(ui, |ui| {
-                let mut value = current;
-                for (option, label) in options {
-                    if pick(ui, &mut value, *option, *label).changed() {
-                        picked = Some(*option);
-                    }
+    combo(id)
+        .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
+        .width(DROPDOWN_WIDTH)
+        .show_ui(ui, |ui| {
+            let mut value = current;
+            for (option, label) in options {
+                if pick(ui, &mut value, *option, *label).changed() {
+                    picked = Some(*option);
                 }
-            });
-    });
+            }
+        });
     picked
 }
 
 /// Wide enough for the longest option name in the window.
 pub const DROPDOWN_WIDTH: f32 = 220.0;
 
-/// One option inside a dropdown, drawn the same way in every dropdown: the
-/// picked one on the accent wash with a tick at its right. Sets `value` to
-/// `option` when clicked, like egui's `selectable_value`.
+/// One row inside a dropdown, drawn the same way in every dropdown: the
+/// picked one in accent text with a tick at its right, the highlighted one
+/// on the accent wash. Sets `value` to `option` when clicked or committed
+/// with Enter or Space, like egui's `selectable_value`; highlighting alone
+/// never writes.
 pub fn pick<T: PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
     option: T,
     label: impl Into<String>,
 ) -> egui::Response {
+    let label = label.into();
+    let ctx = ui.ctx().clone();
+    let mut state = menu_state(&ctx);
+    let index = state.count;
+    state.count += 1;
+    state.labels.push(label.clone());
+
     let on = *value == option;
-    let text = RichText::new(label.into())
-        .font(theme::medium(theme::SIZE_LABEL))
-        .color(theme::text_primary());
-    let mut response = ui.selectable_label(on, text);
-    if on {
-        let r = response.rect;
-        let c = egui::pos2(r.right() - 12.0, r.center().y);
-        let stroke = Stroke::new(1.6, theme::accent());
-        ui.painter()
-            .line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.3, 2.8)], stroke);
-        ui.painter()
-            .line_segment([c + Vec2::new(-1.3, 2.8), c + Vec2::new(4.0, -3.0)], stroke);
+    if on && state.nav.highlight.is_none() && state.live {
+        state.nav.highlight = Some(index);
+        state.reveal = true;
     }
-    if response.clicked() && !on {
+    let width = ui.available_width();
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, MENU_ROW), Sense::click());
+    let pointer_moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    if state.live && response.hovered() && pointer_moved {
+        state.nav.highlight = Some(index);
+    }
+    let lit = state.nav.highlight == Some(index);
+    if lit && state.reveal {
+        response.scroll_to_me(None);
+    }
+    let committed = state.live && state.commit == Some(index);
+    let clicked = state.live && response.clicked();
+    if clicked {
+        if let Some(id) = state.open.take() {
+            state.closing = Some(id);
+        }
+    }
+    set_menu_state(&ctx, state);
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if lit {
+            painter.rect_filled(rect, Rounding::same(6.0), theme::accent_wash());
+        }
+        let color = if on {
+            theme::accent()
+        } else {
+            theme::text_primary()
+        };
+        let galley = WidgetText::from(
+            RichText::new(label)
+                .font(theme::medium(theme::SIZE_LABEL))
+                .color(color),
+        )
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width() - 40.0,
+            egui::TextStyle::Button,
+        );
+        painter.galley(
+            egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if on {
+            let c = egui::pos2(rect.right() - 14.0, rect.center().y);
+            let stroke = Stroke::new(1.6, theme::accent());
+            painter.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.3, 2.8)], stroke);
+            painter.line_segment([c + Vec2::new(-1.3, 2.8), c + Vec2::new(4.0, -3.0)], stroke);
+        }
+    }
+
+    if committed && !clicked {
+        response.fake_primary_click = true;
+    }
+    if (clicked || committed) && !on {
         *value = option;
         response.mark_changed();
+    }
+    if !clicked && !committed {
+        // A click on a fading menu, or a keyboard-free frame, is not a pick.
+        response.fake_primary_click = false;
+        if response.clicked() {
+            response.clicked = false;
+        }
     }
     response
 }
@@ -576,6 +1144,8 @@ impl<Num: Numeric> egui::Widget for Slider<'_, Num> {
             let v = self.settle(v, min, max);
             *self.value = Num::from_f64(v);
             response.mark_changed();
+            let t = self.normalize(v, min, max);
+            super::sound::offer(ui.ctx(), super::sound::Cue::Slider(t));
         } else {
             response.changed = false;
         }
@@ -584,6 +1154,9 @@ impl<Num: Numeric> egui::Widget for Slider<'_, Num> {
 }
 
 // -- tabs ----------------------------------------------------------------
+
+/// Room either side of a tab's label inside its hover pill.
+const TAB_PILL_PAD_X: f32 = 10.0;
 
 /// A row of text tabs over a hairline, with an accent underline that glides
 /// to the picked tab. Returns the index clicked this frame, if it is a
@@ -600,26 +1173,27 @@ pub fn tabs(
     let mut cells: Vec<Rect> = Vec::with_capacity(labels.len());
 
     let row = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 28.0;
         for (index, label) in labels.iter().enumerate() {
             let width = ui
                 .painter()
                 .layout_no_wrap((*label).to_owned(), font.clone(), theme::text_primary())
                 .size()
-                .x
-                + 20.0;
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+                .x;
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let ctx = ui.ctx();
             let lit = ctx.animate_bool_with_time(id.with(("lit", index)), index == picked, 0.14);
             let hover =
                 ctx.animate_bool_with_time(id.with(("hover", index)), response.hovered(), 0.1);
-            // A faint pill under the pointer, inside the tab's own cell.
+            // A faint pill under the pointer, with room either side of the
+            // label. It reaches into the gap between tabs but leaves 8 px
+            // of it, so neighbouring pills never touch.
             if hover > 0.0 {
                 ui.painter().rect_filled(
                     Rect::from_center_size(
                         rect.center() - Vec2::new(0.0, 2.0),
-                        Vec2::new(width, 28.0),
+                        Vec2::new(width + 2.0 * TAB_PILL_PAD_X, 28.0),
                     ),
                     Rounding::same(6.0),
                     theme::surface().gamma_multiply(hover * (1.0 - lit)),
@@ -652,10 +1226,20 @@ pub fn tabs(
     );
     if let Some(target) = cells.get(clicked.unwrap_or(picked)) {
         let ctx = ui.ctx();
-        let inset = 10.0;
-        let left = ctx.animate_value_with_time(id.with("bar_left"), target.left() + inset, 0.2);
-        let width =
-            ctx.animate_value_with_time(id.with("bar_width"), target.width() - 2.0 * inset, 0.2);
+        let inset = 0.0;
+        use super::motion;
+        let glide = |key: &str, to: f32| {
+            motion::animate(
+                ctx,
+                id.with(key),
+                to,
+                motion::TABS_SECS,
+                motion::GLIDE,
+                true,
+            )
+        };
+        let left = glide("bar_left", target.left() + inset);
+        let width = glide("bar_width", target.width() - 2.0 * inset);
         ui.painter().rect_filled(
             Rect::from_min_max(egui::pos2(left, base - 2.0), egui::pos2(left + width, base)),
             Rounding::same(1.0),

@@ -8,6 +8,7 @@
 //! * [`battery`]  — charging and low-battery toasts
 //! * [`calendar`] — the iCal feed behind the Calendar slide
 //! * [`effects`]  — the periodic border effects
+//! * [`frame`]    — the silhouette, segments and pods for one frame
 //! * [`state`]   — what is shown, how open it is, what is being typed
 //! * [`geom`]    — the silhouette and its path
 //! * [`hook`]    — the wheel hook, parked on its own thread
@@ -18,6 +19,7 @@
 //! * [`text`]    — DirectWrite, including the bundled private fonts
 //! * [`surface`] — the Direct2D target behind the layered window
 //! * [`paint`]   — every slide, drawn
+//! * [`preview`] — the notch drawn off screen for the Settings stage
 //! * [`window`]  — the layered window, hit-testing and input
 
 pub mod anim;
@@ -27,6 +29,7 @@ pub mod battery;
 pub mod calendar;
 pub mod clipboard;
 pub mod effects;
+pub mod frame;
 pub mod geom;
 pub mod hook;
 pub mod keys;
@@ -35,6 +38,7 @@ pub mod media;
 pub mod menu;
 pub mod notify;
 pub mod paint;
+pub mod preview;
 pub mod shelf;
 pub mod state;
 pub mod surface;
@@ -128,10 +132,7 @@ impl NotchManager {
         if requests & (rescue::TOGGLE_CLICK_THROUGH | rescue::RESET_CONTROLS) != 0 {
             let mut cfg = self.config.write();
             if requests & rescue::RESET_CONTROLS != 0 {
-                cfg.notch.input.reset_behaviour();
-                cfg.notch.click_through = false;
-                // A reset is asking to get the notch back.
-                cfg.notch.enabled = true;
+                cfg.notch.reset_controls();
             } else {
                 cfg.notch.click_through = !cfg.notch.click_through;
             }

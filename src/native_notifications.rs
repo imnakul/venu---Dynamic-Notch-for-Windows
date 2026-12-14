@@ -6,7 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::OnceLock;
 use std::thread;
@@ -64,6 +64,28 @@ static REQUESTED_ENABLED: AtomicBool = AtomicBool::new(false);
 static TOAST_DURATION_BITS: AtomicU32 = AtomicU32::new(4.5f32.to_bits());
 static UI_WINRT_INITIALIZED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Counts consent attempts. Each Connect and each disconnect starts a new
+/// one, so a Windows answer that arrives after a newer attempt is ignored
+/// and cannot undo it.
+struct Attempts(AtomicU64);
+
+impl Attempts {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// Start a new consent attempt; every older one goes stale.
+    fn begin(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Whether `attempt` is still the newest one.
+    fn is_current(&self, attempt: u64) -> bool {
+        self.0.load(Ordering::SeqCst) == attempt
+    }
+}
+
+static ATTEMPTS: Attempts = Attempts::new();
 
 fn set_status(status: u8) {
     let previous = STATUS.swap(status, Ordering::SeqCst);
@@ -153,6 +175,8 @@ pub fn set_enabled(enabled: bool) {
             }
         }
     } else {
+        // A permission answer still on its way must not reconnect.
+        ATTEMPTS.begin();
         if let Some(sender) = WORKER.get() {
             // If the bounded queue is full, a pending wake will observe the
             // requested state and detach the listener. Never block the UI on
@@ -167,6 +191,7 @@ pub fn set_enabled(enabled: bool) {
 /// site for RequestAccessAsync and it is executed after releasing AppConfig's
 /// write lock on eframe's UI thread.
 pub fn request_access_on_ui_thread(config: std::sync::Arc<RwLock<AppConfig>>) {
+    let attempt = ATTEMPTS.begin();
     if !has_package_identity() {
         set_status(NEEDS_IDENTITY);
         return;
@@ -209,6 +234,10 @@ pub fn request_access_on_ui_thread(config: std::sync::Arc<RwLock<AppConfig>>) {
             let completed =
                 AsyncOperationCompletedHandler::<UserNotificationListenerAccessStatus>::new(
                     move |operation, status| {
+                        if !ATTEMPTS.is_current(attempt) {
+                            // A newer Connect or a disconnect has happened since.
+                            return Ok(());
+                        }
                         if status != AsyncStatus::Completed {
                             set_status(ERROR);
                             return Ok(());
@@ -574,9 +603,25 @@ fn format_local_time(universal_time: i64) -> String {
 mod tests {
     use super::{
         bounded_text, compose_toast_text, newest_notification_indices, notification_source_key,
-        permission_status, AccessState, CONNECTED, DENIED, DISABLED, ERROR, NEEDS_CONSENT,
-        NEEDS_IDENTITY,
+        permission_status, AccessState, Attempts, CONNECTED, DENIED, DISABLED, ERROR,
+        NEEDS_CONSENT, NEEDS_IDENTITY,
     };
+
+    #[test]
+    fn consent_order_late_answers_cannot_reverse_a_newer_attempt() {
+        // Its own counter: the app-wide one is shared with every other test.
+        let attempts = Attempts::new();
+        let first = attempts.begin();
+        assert!(attempts.is_current(first));
+        // Connect pressed again before Windows answered the first one.
+        let second = attempts.begin();
+        assert!(!attempts.is_current(first), "the older answer is ignored");
+        assert!(attempts.is_current(second));
+        // Disconnect before the second answer arrives.
+        let disconnect = attempts.begin();
+        assert!(!attempts.is_current(second));
+        assert!(attempts.is_current(disconnect));
+    }
 
     #[test]
     fn notification_text_is_bounded_by_characters() {

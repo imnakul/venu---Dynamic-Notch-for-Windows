@@ -280,7 +280,7 @@ fn newest_files(folder: &str, count: usize) -> Vec<ShelfEntry> {
             Some((modified, entry.path().to_string_lossy().into_owned()))
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files
         .into_iter()
         .take(count)

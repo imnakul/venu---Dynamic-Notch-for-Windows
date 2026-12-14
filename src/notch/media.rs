@@ -8,10 +8,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use windows::core::Interface;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
@@ -124,6 +124,24 @@ pub struct MediaWatcher {
 }
 
 impl MediaWatcher {
+    /// The one watcher in the process, shared by the notch and the Settings
+    /// preview so a single thread polls Windows. It starts with the first
+    /// holder and stops when the last one drops.
+    pub fn shared() -> Arc<Self> {
+        static SHARED: Mutex<Weak<MediaWatcher>> = Mutex::new(Weak::new());
+        Self::shared_in(&SHARED)
+    }
+
+    fn shared_in(slot: &Mutex<Weak<MediaWatcher>>) -> Arc<Self> {
+        let mut slot = slot.lock();
+        if let Some(watcher) = slot.upgrade() {
+            return watcher;
+        }
+        let watcher = Arc::new(Self::spawn());
+        *slot = Arc::downgrade(&watcher);
+        watcher
+    }
+
     pub fn spawn() -> Self {
         let snapshot = Arc::new(RwLock::new(NowPlaying::default()));
         let revision = Arc::new(AtomicU64::new(0));
@@ -384,9 +402,41 @@ fn now_universal_ticks() -> i64 {
     (unix.as_nanos() / 100) as i64 + 116_444_736_000_000_000
 }
 
+fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
+    let stream = reference.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > MAX_ART_BYTES {
+        return None;
+    }
+
+    let input: IInputStream = stream.cast().ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    reader.LoadAsync(size as u32).ok()?.get().ok()?;
+
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_holder_shares_one_watcher_while_any_lives() {
+        // Its own slot: other tests' holders must not keep this one alive.
+        let slot = Mutex::new(Weak::new());
+        let first = MediaWatcher::shared_in(&slot);
+        let second = MediaWatcher::shared_in(&slot);
+        assert!(Arc::ptr_eq(&first, &second));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        drop(second);
+        assert!(
+            weak.upgrade().is_none(),
+            "the poller stops with its last holder"
+        );
+    }
 
     #[test]
     fn media_apps_get_names_people_know() {
@@ -415,20 +465,4 @@ mod tests {
         now.position_secs = 99.0;
         assert_eq!(now.position_now(), 100.0);
     }
-}
-
-fn read_thumbnail(reference: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
-    let stream = reference.OpenReadAsync().ok()?.get().ok()?;
-    let size = stream.Size().ok()?;
-    if size == 0 || size > MAX_ART_BYTES {
-        return None;
-    }
-
-    let input: IInputStream = stream.cast().ok()?;
-    let reader = DataReader::CreateDataReader(&input).ok()?;
-    reader.LoadAsync(size as u32).ok()?.get().ok()?;
-
-    let mut buf = vec![0u8; size as usize];
-    reader.ReadBytes(&mut buf).ok()?;
-    Some(buf)
 }

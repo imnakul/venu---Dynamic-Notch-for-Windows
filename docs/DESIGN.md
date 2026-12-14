@@ -8,7 +8,7 @@ use these and should not paint its own controls.
 | Token | Use |
 | --- | --- |
 | `bg`, `sidebar` | Window glass, tinted with the accent. |
-| `card` | Dark glass card behind each group of settings rows. |
+| `card` | Dark glass card behind each group of settings rows in Old View. |
 | `surface` / `surface_hover` / `surface_active` | Control fills: rest, hover, open or pressed. |
 | `field` | Text box and slider-value wells. |
 | `outline` / `outline_strong` | Control border at rest / on hover. |
@@ -31,7 +31,7 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 | Dropdown | `controls::combo`, `controls::choice`, `controls::pick` | Chevron flips when open; selected row shows an accent tick. |
 | Text box | `controls::field`, `controls::area` | Shared margin `FIELD_MARGIN`. |
 | Slider | `controls::Slider` | Thin rail, accent fill, white knob, value box on the right. |
-| Tabs | `controls::tabs` | Underline under the current tab. |
+| Tabs | `controls::tabs` | Underline under the current tab; hover pill reaches 10 px past each side of the label. |
 | Colour | `color_picker::color_picker_button` | Same height, corners and outline as a dropdown. |
 
 ## Sizes
@@ -39,6 +39,24 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 - Control height `CONTROL_HEIGHT` 30, corners `CONTROL_RADIUS` 8, cards 12.
 - Type: Geist; body 13, button labels Medium 13, help 12, section titles SemiBold.
 - Spacing: 8 between items; rows are padded by `ROW_PAD_Y` inside cards.
+
+## Page layout
+
+- **Old View:** each page lists its sections, folded under titles, with
+  every group of rows on a `card`.
+- **New View and Experimental:** every page but Widgets has one tab per
+  section. Rows sit flat on the window with full-width `divider`
+  hairlines and no card; group titles are SemiBold 16 (`SIZE_HEADING`)
+  in `text_primary`, the same as Appearance's own headings.
+- A feature not yet tried can carry a small accent **New** pill over
+  the top-right corner of its control, until it is first used.
+- **Sidebar:** the pages, then a `divider` hairline and Preferences, which
+  shapes the whole Settings window rather than one feature. The bottom
+  holds only Star on GitHub and the version, greeting and heart line.
+- **Notch preview (stage):** the notch is drawn by its own painter
+  (`src/notch/preview.rs`), never copied in egui. It is shown at 1:1 or
+  smaller, never enlarged, and moves on the notch's own springs. Only
+  the desktop backdrop, frame and tools around it are egui.
 
 ## Motion
 

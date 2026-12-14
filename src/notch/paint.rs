@@ -7,6 +7,7 @@
 //! looking like a texture being stretched.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -39,6 +40,7 @@ use crate::notch::anim::{lerp, smoothstep};
 use crate::notch::geom::NotchShape;
 use crate::notch::layout::PodKind;
 use crate::notch::media::{MediaWatcher, NowPlaying};
+use crate::notch::notify::ToastAlert;
 use crate::notch::state::{Badge, NotchState};
 use crate::notch::surface::D2DSurface;
 use crate::notch::text::TextEngine;
@@ -147,6 +149,17 @@ impl Scene {
     }
 }
 
+/// Where the alert pill's message comes from.
+#[derive(Debug, Clone, Default)]
+pub enum ToastFeed {
+    /// The notification store: what the notch on screen shows.
+    #[default]
+    Live,
+    /// A message of the owner's choosing, so the Settings preview can show
+    /// a sample alert that never reaches the notch on screen.
+    Fixed(Option<ToastAlert>),
+}
+
 pub struct Painter {
     pub text: TextEngine,
     /// GDI capture surface for the frosted theme's blur. Allocated lazily and
@@ -161,7 +174,9 @@ pub struct Painter {
     failed_path: Option<String>,
     /// Polls the system media session on its own thread; torn down along with
     /// the rest of the painter whenever the notch feature is disabled.
-    pub media: MediaWatcher,
+    pub media: Arc<MediaWatcher>,
+    /// Where the alert pill's message comes from.
+    pub toast: ToastFeed,
     media_art: Option<CachedArt>,
     media_art_failed: Option<u64>,
     /// Width of the moving text in the pill font, keyed on what it was
@@ -297,7 +312,8 @@ impl Painter {
             wic,
             image: None,
             failed_path: None,
-            media: MediaWatcher::spawn(),
+            media: MediaWatcher::shared(),
+            toast: ToastFeed::Live,
             media_art: None,
             media_art_failed: None,
             text_measure: None,
@@ -308,6 +324,18 @@ impl Painter {
             icons: RefCell::new(IconCache::default()),
             icon_family,
         })
+    }
+
+    /// The alert on the pill right now, if any. A copy, so no lock is held
+    /// while it is drawn.
+    fn current_toast(&self) -> Option<ToastAlert> {
+        match &self.toast {
+            ToastFeed::Live => crate::notch::notify::global_store()
+                .read()
+                .active_toast
+                .clone(),
+            ToastFeed::Fixed(toast) => toast.clone(),
+        }
     }
 
     /// Width of the moving text on one line in the pill's font, for sizing
@@ -416,10 +444,8 @@ impl Painter {
     fn line(
         &self,
         t: &ID2D1DCRenderTarget,
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
+        (x1, y1): (f32, f32),
+        (x2, y2): (f32, f32),
         width: f32,
         color: Rgba,
     ) {
@@ -454,13 +480,13 @@ impl Painter {
         for i in 0..3 {
             let i = i as f32;
             let x = right_x(shape.radius_bottom, i);
-            self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+            self.line(t, (x, bottom - 3.0), (x + 4.0, bottom - 7.0), 1.2, colour);
             if shape.fused() {
                 let x = left_x(shape.radius_bottom, i);
-                self.line(t, x, bottom - 3.0, x + 4.0, bottom - 7.0, 1.2, colour);
+                self.line(t, (x, bottom - 3.0), (x + 4.0, bottom - 7.0), 1.2, colour);
             } else {
                 let x = left_x(shape.radius_top, i);
-                self.line(t, x, top + 7.0, x + 4.0, top + 3.0, 1.2, colour);
+                self.line(t, (x, top + 7.0), (x + 4.0, top + 3.0), 1.2, colour);
             }
         }
     }
@@ -624,6 +650,8 @@ impl Painter {
     /// needs it to know which part of the screen to capture. `may_capture` is
     /// false until the window is confirmed hidden from screen capture, without
     /// which sampling the desktop would sample the notch itself.
+    // Each input comes from a different owner; bundling them would only move the list.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         surface: &mut D2DSurface,
@@ -650,6 +678,7 @@ impl Painter {
         // Each frame reports its own motion from scratch.
         self.motion.set(Motion::Still);
 
+        let surface_dips = surface.dip_size();
         let generation = surface.generation();
         let factory = surface.factory.clone();
         let Some(t) = surface.target() else {
@@ -702,7 +731,7 @@ impl Painter {
             scene,
             &pod_geometry,
             expand,
-            (win_w, win_h),
+            surface_dips,
         );
 
         // Frosted and friends lay a blurred capture of the desktop under a
@@ -793,10 +822,7 @@ impl Painter {
 
         if collapsed_alpha > 0.004 {
             let idx = state.active.min(slides.len().saturating_sub(1));
-            let toast_up = crate::notch::notify::global_store()
-                .read()
-                .active_toast
-                .is_some();
+            let toast_up = self.current_toast().is_some();
             if toast_up || scene.segments.iter().all(Option::is_none) {
                 self.paint_collapsed(
                     &t,
@@ -868,9 +894,8 @@ impl Painter {
         state: &NotchState,
         shape: &NotchShape,
     ) {
-        let notif_store = crate::notch::notify::global_store();
-        let store = notif_store.read();
-        let Some(toast) = &store.active_toast else {
+        let toast = self.current_toast();
+        let Some(toast) = &toast else {
             return;
         };
 
@@ -938,28 +963,22 @@ impl Painter {
 
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             7.0,
                             theme::fade(seg_color, glow_alpha * 0.25),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             3.6,
                             theme::fade(seg_color, glow_alpha * 0.6),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             1.8,
                             theme::fade(seg_color, glow_alpha * 0.98),
                         );
@@ -982,19 +1001,15 @@ impl Painter {
 
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             stroke_w * 2.2,
                             theme::fade(seg_color, glow_alpha * 0.28),
                         );
                         self.line(
                             t,
-                            x1,
-                            y1,
-                            x2,
-                            y2,
+                            (x1, y1),
+                            (x2, y2),
                             stroke_w,
                             theme::fade(seg_color, glow_alpha * 0.95),
                         );
@@ -1280,13 +1295,14 @@ impl Painter {
         scene: &Scene,
         pod_geometry: &[Option<ID2D1PathGeometry>; 2],
         expand: f32,
-        (win_w, win_h): (u32, u32),
+        (win_w, win_h): (f32, f32),
     ) {
+        // In DIPs: the target may draw at a scale.
         let bounds = D2D_RECT_F {
             left: 0.0,
             top: 0.0,
-            right: win_w as f32,
-            bottom: win_h as f32,
+            right: win_w,
+            bottom: win_h,
         };
         // The mask excludes every slab — notch and pods — so no shadow shows
         // through glass. A group is only built when there are pods.
@@ -1405,10 +1421,8 @@ impl Painter {
         let family = &cfg.notch.font_family;
         let cy = (shape.top + shape.bottom) * 0.5;
 
-        let notif_store = crate::notch::notify::global_store();
-        let store_read = notif_store.read();
-
-        if let Some(toast) = &store_read.active_toast {
+        let toast_now = self.current_toast();
+        if let Some(toast) = &toast_now {
             let app_name = &toast.notification.app;
             let title = &toast.notification.title;
             let body = &toast.notification.body;
@@ -1472,10 +1486,6 @@ impl Painter {
             );
             return;
         }
-        // Released before the face is drawn: the Notifications face takes
-        // its own read of the same store.
-        drop(store_read);
-
         self.paint_face(t, cfg, state, slide, shape, alpha, generation);
     }
 
@@ -2370,7 +2380,7 @@ impl Painter {
         let mut from = at(0.0);
         for i in 1..=steps {
             let to = at(sweep * i as f32 / steps as f32);
-            self.line(t, from.0, from.1, to.0, to.1, 1.8, theme::fade(tone, alpha));
+            self.line(t, from, to, 1.8, theme::fade(tone, alpha));
             from = to;
         }
     }
@@ -4338,7 +4348,10 @@ impl Painter {
         playing: bool,
         alpha: f32,
     ) {
-        let [prev, toggle, next] = crate::notch::geom::media_transport_buttons(body);
+        let [prev, toggle, next] = crate::notch::geom::media_transport_buttons(
+            body,
+            crate::notch::frame::media_stacked(cfg),
+        );
 
         for (cx, cy, r) in [prev, toggle, next] {
             self.dot(t, cx, cy, r, theme::fade(self.pal.well, alpha * 1.6));

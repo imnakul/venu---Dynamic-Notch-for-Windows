@@ -19,7 +19,8 @@
 //! wrote the entry and carries `--startup`, which makes a sign-in launch come
 //! up quietly in the tray instead of opening the settings window over the
 //! desktop. [`crate::main`] keeps the entry refreshed on every run so an
-//! updated or moved binary never leaves a stale path behind.
+//! updated or moved binary never leaves a stale path behind, unless the
+//! entry starts another copy that still exists (see [`entry_owner`]).
 
 use std::path::{Path, PathBuf};
 
@@ -211,6 +212,7 @@ fn set_value(value_name: &str, data: &str) -> RegResult<()> {
     }
 }
 
+#[cfg(test)]
 fn value_exists(value_name: &str) -> RegResult<bool> {
     with_key(RUN_KEY_PATH, KEY_QUERY_VALUE, |key| unsafe {
         let name = HSTRING::from(value_name);
@@ -273,12 +275,6 @@ fn remove_value(subkey: &str, value_name: &str) -> RegResult<()> {
     })
 }
 
-/// Whether a `Venu` entry currently exists under the Run key. Always false
-/// for the Store build, which never uses it.
-pub fn is_registered() -> bool {
-    !managed_by_windows() && value_exists(VALUE_NAME).unwrap_or(false)
-}
-
 /// The command the autostart entry will run, if one is registered. `None`
 /// for the Store build: Windows starts the packaged app itself.
 pub fn registered_command() -> Option<String> {
@@ -286,6 +282,70 @@ pub fn registered_command() -> Option<String> {
         return None;
     }
     query_value(VALUE_NAME).ok().flatten()
+}
+
+/// Who the Run-key entry belongs to, seen from the copy that is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryOwner {
+    /// No entry, or the Store build, which has none.
+    Nobody,
+    /// It starts this very `venu.exe`.
+    ThisCopy,
+    /// It starts a `venu.exe` that no longer exists: moved, renamed or
+    /// deleted.
+    Missing,
+    /// It starts another copy that is still there, such as the installed
+    /// one while a downloaded copy runs. Launching this copy leaves it be.
+    OtherCopy,
+}
+
+/// The executable a registered command runs: the quoted path, or the text
+/// before the first space when it was written without quotes.
+fn exe_in(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => command.split(' ').next()?,
+    };
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Whether two paths name the same file. Windows paths ignore case, and a
+/// path written differently (a `..` step, a short name) still matches once
+/// both resolve.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+    }
+}
+
+fn owner_of(command: Option<&str>, this: &Path, exists: impl Fn(&Path) -> bool) -> EntryOwner {
+    let Some(exe) = command.and_then(exe_in) else {
+        return EntryOwner::Nobody;
+    };
+    if same_file(&exe, this) {
+        EntryOwner::ThisCopy
+    } else if exists(&exe) {
+        EntryOwner::OtherCopy
+    } else {
+        EntryOwner::Missing
+    }
+}
+
+/// Who the autostart entry belongs to. An entry that will not parse counts
+/// as missing, so it gets rewritten rather than left broken.
+pub fn entry_owner() -> EntryOwner {
+    let Some(command) = registered_command() else {
+        return EntryOwner::Nobody;
+    };
+    match this_exe() {
+        Ok(this) => match owner_of(Some(&command), &this, Path::is_file) {
+            EntryOwner::Nobody => EntryOwner::Missing,
+            owner => owner,
+        },
+        Err(_) => EntryOwner::OtherCopy,
+    }
 }
 
 /// Switch launch-on-startup on. The registry build writes the entry so
@@ -348,6 +408,30 @@ mod tests {
     fn command_is_quoted_and_quiet() {
         let cmd = command_for(Path::new(r"C:\Program Files\Venu\venu.exe"));
         assert_eq!(cmd, r#""C:\Program Files\Venu\venu.exe" --startup"#);
+    }
+
+    #[test]
+    fn entry_owner_tells_this_copy_from_another_and_a_dead_one() {
+        let this = Path::new(r"C:\Tools\Venu\venu.exe");
+        let there = |p: &Path| p == Path::new(r"D:\Venu\venu.exe");
+        assert_eq!(owner_of(None, this, there), EntryOwner::Nobody);
+        assert_eq!(
+            owner_of(Some(r#""c:\tools\venu\VENU.EXE" --startup"#), this, there),
+            EntryOwner::ThisCopy
+        );
+        assert_eq!(
+            owner_of(Some(r#""D:\Venu\venu.exe" --startup"#), this, there),
+            EntryOwner::OtherCopy
+        );
+        assert_eq!(
+            owner_of(Some(r#""E:\Gone\venu.exe" --startup"#), this, there),
+            EntryOwner::Missing
+        );
+        assert_eq!(
+            owner_of(Some(r"D:\Venu\venu.exe --startup"), this, there),
+            EntryOwner::OtherCopy
+        );
+        assert_eq!(owner_of(Some(""), this, there), EntryOwner::Nobody);
     }
 
     #[test]

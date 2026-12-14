@@ -1,6 +1,6 @@
 [package]
 name = "venu"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "A sleek, hardware-accelerated Dynamic Notch for Windows with live background blur, media controls, multi-glass finishes, and desktop notifications."
 license = "MIT"
@@ -72,3 +72,10 @@ features = [
 # Embeds the version resource and app icon into venu.exe, so Explorer, the
 # Start Menu and the installer can all see what they are looking at.
 winresource = "0.1"
+
+# epaint 0.29.1 with one change: light mode bakes the font atlas with
+# `alpha = coverage` instead of the dark-mode 0.55 curve, which made dark
+# text on light look smudged. egui 0.32 ships the same fix (emilk/egui#7290);
+# drop this patch when egui is upgraded. Changes are marked `VENU PATCH`.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }

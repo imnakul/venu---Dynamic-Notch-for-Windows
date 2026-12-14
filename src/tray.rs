@@ -272,7 +272,7 @@ impl SystemTray {
                 LRESULT(0)
             }
             WM_COMMAND => {
-                let id = (wparam.0 & 0xffff) as usize;
+                let id = wparam.0 & 0xffff;
                 if id == ID_TRAY_SETTINGS {
                     restore_settings_window();
                 } else if id == ID_TRAY_OPEN_NOTCH {

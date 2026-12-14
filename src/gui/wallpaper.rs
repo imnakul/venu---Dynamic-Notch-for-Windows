@@ -64,13 +64,41 @@ impl PreviewCache {
                             egui::TextureOptions::LINEAR,
                         ));
                     }
-                    Err(e) => eprintln!("[settings] wallpaper preview failed for {path}: {e}"),
+                    // The error only: the path is the user's, not the log's.
+                    Err(e) => eprintln!("[settings] wallpaper preview failed: {e}"),
                 }
             }
         }
 
         self.texture.as_ref()
     }
+}
+
+/// What a "Change image" pick does to the stored picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// Cancelled: nothing changes.
+    Kept,
+    /// The new file opens: it replaces the old one.
+    Replaced(String),
+    /// The new file will not open: the old picture, and its preview, stay.
+    Failed,
+}
+
+/// Decide a pick. The old path (and so the cached texture) stays until a
+/// replacement is known to open; the dialog is modal, so picks never overlap
+/// and the last successful one is the one kept.
+pub fn replacement(picked: Option<String>, opens: impl Fn(&str) -> bool) -> Pick {
+    match picked {
+        None => Pick::Kept,
+        Some(path) if opens(&path) => Pick::Replaced(path),
+        Some(_) => Pick::Failed,
+    }
+}
+
+/// Whether `path` reads as an image the preview can decode (header only).
+pub fn opens(path: &str) -> bool {
+    image::image_dimensions(path.trim()).is_ok()
 }
 
 impl Default for PreviewCache {

@@ -202,6 +202,16 @@ fn scale_xy(sx: f32, sy: f32) -> Matrix3x2 {
     }
 }
 
+/// The flash window's size in pixels and its top-left on the virtual
+/// screen. The blurred backdrop samples the desktop under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
 pub struct FlashRenderer {
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
@@ -354,14 +364,12 @@ impl FlashRenderer {
 
     pub fn render_frame(
         &mut self,
-        width: u32,
-        height: u32,
-        origin_x: i32,
-        origin_y: i32,
+        view: Viewport,
         cfg: &FlashConfig,
         elapsed: f32,
         turn: u32,
     ) -> windows::core::Result<Option<HDC>> {
+        let (width, height) = (view.width, view.height);
         if width == 0 || height == 0 {
             return Ok(None);
         }
@@ -387,9 +395,7 @@ impl FlashRenderer {
                 a: 0.0,
             }));
 
-            let _ = self.paint_block(
-                &target, cfg, phase, elapsed, width, height, origin_x, origin_y, turn,
-            );
+            let _ = self.paint_block(&target, cfg, phase, elapsed, view, turn);
 
             target.EndDraw(None, None)?;
         }
@@ -433,12 +439,10 @@ impl FlashRenderer {
         cfg: &FlashConfig,
         phase: Phase,
         elapsed: f32,
-        w: u32,
-        h: u32,
-        origin_x: i32,
-        origin_y: i32,
+        view: Viewport,
         turn: u32,
     ) -> Option<()> {
+        let (w, h) = (view.width, view.height);
         let show_text = matches!(cfg.content, FlashContent::Text | FlashContent::Both);
         let show_image = matches!(cfg.content, FlashContent::Image | FlashContent::Both);
 
@@ -511,7 +515,7 @@ impl FlashRenderer {
                 right: block_w * 0.5 + pad,
                 bottom: block_h * 0.5 + pad,
             };
-            let _ = self.paint_background(t, cfg, &bg_rect, p.alpha, w, h, origin_x, origin_y);
+            let _ = self.paint_background(t, cfg, &bg_rect, p.alpha, view);
 
             if let Some(ip) = &image {
                 let dest = D2D_RECT_F {
@@ -875,10 +879,7 @@ impl FlashRenderer {
         cfg: &FlashConfig,
         rect: &D2D_RECT_F,
         anim_alpha: f32,
-        w: u32,
-        h: u32,
-        origin_x: i32,
-        origin_y: i32,
+        view: Viewport,
     ) -> Option<()> {
         let strength = cfg.bg_strength.clamp(0.0, 1.0);
         if strength <= 0.02 || cfg.bg_kind == FlashBackground::Transparent {
@@ -902,9 +903,7 @@ impl FlashRenderer {
             FlashBackground::Frosted => {
                 // Blur first, then the light wash that makes it read as milk
                 // glass rather than a magnifier.
-                let _ = self.fill_blurred(
-                    t, rect, &rounded, strength, anim_alpha, w, h, origin_x, origin_y,
-                );
+                let _ = self.fill_blurred(t, rect, &rounded, strength, anim_alpha, view);
                 self.fill_rounded(
                     t,
                     &rounded,
@@ -912,9 +911,9 @@ impl FlashRenderer {
                     strength * 0.45 * anim_alpha,
                 )
             }
-            FlashBackground::Blur => self.fill_blurred(
-                t, rect, &rounded, strength, anim_alpha, w, h, origin_x, origin_y,
-            ),
+            FlashBackground::Blur => {
+                self.fill_blurred(t, rect, &rounded, strength, anim_alpha, view)
+            }
         }
     }
 
@@ -957,10 +956,7 @@ impl FlashRenderer {
         rounded: &D2D1_ROUNDED_RECT,
         strength: f32,
         anim_alpha: f32,
-        w: u32,
-        h: u32,
-        origin_x: i32,
-        origin_y: i32,
+        view: Viewport,
     ) -> Option<()> {
         let rect_w = rect.right - rect.left;
         let rect_h = rect.bottom - rect.top;
@@ -970,8 +966,8 @@ impl FlashRenderer {
 
         // Where the block rests on screen, ignoring the animation offset: the
         // capture is of the desktop, and the desktop is not moving.
-        let sx = origin_x + (w as f32 * 0.5 - rect_w * 0.5) as i32;
-        let sy = origin_y + (h as f32 * 0.5 - rect_h * 0.5) as i32;
+        let sx = view.x + (view.width as f32 * 0.5 - rect_w * 0.5) as i32;
+        let sy = view.y + (view.height as f32 * 0.5 - rect_h * 0.5) as i32;
 
         let downscale = if strength < 0.25 {
             3
