@@ -10,9 +10,11 @@ What's new in each version of Venu, written for the people who use it.
 - **New View for Settings.** The notch's settings are split into
   **Appearance** (Shape, Surface, Typography, Effects), **Layout** and
   **Behaviour**, with Banner and Flash grouped under **On screen** and
-  **Preferences** at the bottom. A static gold star marks the view switcher centred
-  above the settings content. **Star on GitHub** opens Venu's repository
-  from the sidebar.
+  **Preferences** at the bottom. Every page works like Appearance: one tab
+  per part, bold headings, and settings laid out flat on the page instead
+  of in folds and panels. A small **New** badge marks the view switcher
+  centred above the settings content until you first switch views.
+  **Star on GitHub** opens Venu's repository from the sidebar.
   The title bar and logo stay aligned when switching between
   **Old View**, **New View** and **Experimental**. Experimental puts the preview
   beside the controls on wide windows and above them on smaller ones.
@@ -53,7 +55,10 @@ What's new in each version of Venu, written for the people who use it.
   shows its current value and Enter takes you there.
   Ctrl+Z undoes your last change in Settings and Ctrl+Shift+Z redoes it.
 - **Shape tiles.** In New View, notch shapes are shown as pictures. Hover one
-  to preview it, click to use it; **All shapes** shows the rest.
+  to preview it, click to use it, as the line under the tiles reminds you;
+  **All shapes** shows the rest. **Float below the top edge** sits with
+  them in Appearance › Shape, with a **Gap from top** slider while it is
+  on; Layout › Position keeps the sideways offset.
 - **Preview reminder.** The Banner preview can show a three-second sample
   inside Settings without touching your schedule.
 - On narrow windows the Settings menu folds to icons, with names on hover.
@@ -71,14 +76,21 @@ What's new in each version of Venu, written for the people who use it.
   window too, not just the switch.
 - A shape you were hovering on another tab no longer stays stuck on the
   notch preview.
-- New View's Behaviour page no longer shows the close delay twice. It lives
+- Settings no longer shows the close delay twice, in either view. It lives
   under Controls › Close › **After**, where it applies, and search finds it
-  there. The page's first section is now called **General**.
+  there. New View's Behaviour page calls its first section **General**.
+- Running a second copy of Venu from another folder no longer takes over
+  **Launch on startup**. The copy you turned it on in keeps starting with
+  Windows; turn it on in another copy to switch.
 - In Experimental, the accent swatches move onto their own line when the
   column is too narrow, instead of running into the label.
 - Wording is consistent: British spelling and sentence case in Banner,
   Flash and Layout (for example **Colour**, **Centre**, **Maximise window**),
   and the Offset hint now names the **Down** slider.
+- Plainer option names: notification borders are now **Countdown border**,
+  **Rainbow edge**, **Rainbow wave** and **Neon glow**, the automatic
+  resting widget is **Automatic**, and names such as **Now playing**,
+  **Focus timer** and **Font family** use sentence case.
 
 ## [0.7.0] - 2026-11-28
 

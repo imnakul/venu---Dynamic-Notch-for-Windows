@@ -8,7 +8,7 @@ use these and should not paint its own controls.
 | Token | Use |
 | --- | --- |
 | `bg`, `sidebar` | Window glass, tinted with the accent. |
-| `card` | Dark glass card behind each group of settings rows. |
+| `card` | Dark glass card behind each group of settings rows in Old View. |
 | `surface` / `surface_hover` / `surface_active` | Control fills: rest, hover, open or pressed. |
 | `field` | Text box and slider-value wells. |
 | `outline` / `outline_strong` | Control border at rest / on hover. |
@@ -39,6 +39,17 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 - Control height `CONTROL_HEIGHT` 30, corners `CONTROL_RADIUS` 8, cards 12.
 - Type: Geist; body 13, button labels Medium 13, help 12, section titles SemiBold.
 - Spacing: 8 between items; rows are padded by `ROW_PAD_Y` inside cards.
+
+## Page layout
+
+- **Old View:** each page lists its sections, folded under titles, with
+  every group of rows on a `card`.
+- **New View and Experimental:** every page but Widgets has one tab per
+  section. Rows sit flat on the window with full-width `divider`
+  hairlines and no card; group titles are SemiBold 16 (`SIZE_HEADING`)
+  in `text_primary`, the same as Appearance's own headings.
+- A feature not yet tried can carry a small accent **New** pill over
+  the top-right corner of its control, until it is first used.
 
 ## Motion
 
