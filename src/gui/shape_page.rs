@@ -50,7 +50,7 @@ impl SettingsApp {
                 for &preset in row {
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::new(width, 87.0), Sense::click());
-                    let response = response.on_hover_text(preset.label());
+                    // No tooltip: the card already shows its name.
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::RadioButton,
