@@ -28,7 +28,9 @@
 
 <p align="center">
   <a href="https://youtu.be/aZAr4tOA4N4" title="Watch the Venu demo on YouTube">
-    <img src="https://img.youtube.com/vi/aZAr4tOA4N4/maxresdefault.jpg" alt="Venu demo video on YouTube: the new notch shapes and the redesigned Settings window. Click to watch." width="820">
+    <img width="1920" height="1440" alt="2" src="https://github.com/user-attachments/assets/79307ed3-afec-4356-83ab-a9d7f1d6a62b" />
+
+
   </a>
   <br>
   <sub>New notch shapes and the redesigned Settings window (v0.7.0) · 3:32 · <a href="https://youtu.be/aZAr4tOA4N4">Watch on YouTube</a></sub>
