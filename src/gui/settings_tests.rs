@@ -2441,3 +2441,36 @@ fn frame_rate_section_is_found_by_fps_and_shows_the_live_rate() {
     let value = finder_value(section, &cfg).unwrap();
     assert!(value.ends_with(" fps"), "{value}");
 }
+
+/// The notch is a window of this process with "Venu" in its title. Only the
+/// handle eframe gives Settings may ever be taken for the Settings window —
+/// a decoy like this one once got the Settings glass and a frame.
+#[test]
+fn settings_window_is_never_guessed_from_other_venu_windows() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    let decoy = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Venu Notch"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("decoy window");
+    let found = find_settings_hwnd();
+    unsafe {
+        let _ = DestroyWindow(decoy);
+    }
+    assert_eq!(found, None, "nothing recorded yet, so nothing is found");
+}

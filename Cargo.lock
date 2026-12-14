@@ -3206,6 +3206,7 @@ dependencies = [
  "egui",
  "image",
  "parking_lot",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "windows 0.58.0",

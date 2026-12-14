@@ -14,6 +14,9 @@ What's new in each version of Venu, written for the people who use it.
 ### Fixed
 - Animation no longer drops to about 30 fps on PCs where Windows' timer is
   coarse; frames are now timed with a precise timer.
+- A frosted box no longer appears around the notch after opening Settings.
+  It happened when another program had a window with the same title as
+  Venu's Settings, and Settings put its glass on the notch instead.
 
 ## [0.8.0] - 2026-12-14
 

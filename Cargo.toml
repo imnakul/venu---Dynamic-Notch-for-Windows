@@ -12,6 +12,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 dirs = "5.0"
 parking_lot = "0.12"
+# The Settings window's own handle, from eframe, for the glass and the tray.
+raw-window-handle = "0.6"
 
 # Only used by the settings window, to build the wallpaper framing preview.
 # The notch itself decodes through WIC.
