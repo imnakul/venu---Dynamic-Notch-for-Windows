@@ -4,6 +4,34 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
+### New
+- **Smoother animation on fast screens.** The notch, banner and flash now
+  animate at your screen's refresh rate, such as 120, 144 or 240 Hz, instead
+  of at most 60 fps. Preferences › Animation offers a **Custom** rate and
+  **Save battery**, which limits animation to 60 fps. A still notch costs
+  nothing extra. (#21)
+- **Updates in one click.** Preferences › General shows your version and
+  checks GitHub for a new one. Press **Update** and Venu downloads it, checks
+  it against GitHub's checksum, installs it and restarts. Venu also checks on
+  its own once a day and marks Preferences with a dot when an update is ready;
+  turn this off with **Check automatically**. Nothing installs until you press
+  Update. The Microsoft Store version keeps updating through the Store.
+
+### Changed
+- Preferences opens on **General** first in New View. Old View keeps its
+  order.
+
+### Fixed
+- Animation no longer drops to about 30 fps on PCs where Windows' timer is
+  coarse; frames are now timed with a precise timer.
+- A frosted box no longer appears around the notch after opening Settings.
+  It happened when another program had a window with the same title as
+  Venu's Settings, and Settings put its glass on the notch instead.
+- **Glass strength** and the **Custom** frame rate now sit on the same line
+  as their label in New View.
+
 ## [0.8.0] - 2026-12-14
 
 ### New

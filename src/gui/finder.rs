@@ -32,6 +32,7 @@ pub(super) fn finder_value(section: &Section, cfg: &AppConfig) -> Option<String>
         }
         .to_owned(),
         SectionId::Theme => cfg.settings_window.theme.label().to_owned(),
+        SectionId::Animation => format!("{} fps", crate::frame_rate::target_fps(cfg)),
         _ => return None,
     })
 }

@@ -1,5 +1,5 @@
 # Venu Privacy Policy
-Last updated: 27 October 2026
+Last updated: 14 December 2026
 
 Venu is developed by Nakul Srivastava and published by JagatBandhu. This policy describes Venu 0.6.0 and its optional integrations.
 
@@ -23,6 +23,9 @@ Media details, parsed calendar events, the latest coding-tool usage snapshot, im
 
 ## Optional network connections
 If you configure an online iCal feed, Venu downloads it directly from the URL you provide. The feed provider receives the request and ordinary connection information such as your IP address. Use a trusted HTTPS feed; a local ICS file can be used instead. Third-party calendar and media services have their own privacy practices.
+
+## Update checks
+Outside the Microsoft Store version, Venu asks GitHub (api.github.com) whether a newer version exists shortly after it starts and then once a day, and whenever you press Check for updates. GitHub receives the request and ordinary connection information such as your IP address, plus a User-Agent header naming Venu and its version. If you press Update, Venu downloads the new version from github.com and installs it only if it matches the checksum GitHub publishes. No other data is sent. Turn off automatic checks in Preferences › General › Check automatically; manual checks still work. GitHub's privacy practices apply to these requests.
 
 ## Developer integrations
 Optional scripts send selected coding-tool usage metrics or event messages to a local HTTP endpoint, normally 127.0.0.1:18923. Some notification hooks can include an excerpt from tool output. Review the scripts and avoid sending sensitive content. The endpoint is bound to this computer and is not authenticated; other local software can submit events.

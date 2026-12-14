@@ -1,6 +1,6 @@
 [package]
 name = "venu"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "A sleek, hardware-accelerated Dynamic Notch for Windows with live background blur, media controls, multi-glass finishes, and desktop notifications."
 license = "MIT"
@@ -12,6 +12,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 dirs = "5.0"
 parking_lot = "0.12"
+# The Settings window's own handle, from eframe, for the glass and the tray.
+raw-window-handle = "0.6"
 
 # Only used by the settings window, to build the wallpaper framing preview.
 # The notch itself decodes through WIC.
@@ -41,6 +43,7 @@ features = [
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Web_Http",
+    "Web_Http_Headers",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
@@ -61,6 +64,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",

@@ -53,63 +53,34 @@ pub fn get_egui_context() -> Option<egui::Context> {
     EGUI_CTX.read().clone()
 }
 
-unsafe extern "system" fn enum_windows_callback(
-    hwnd: windows::Win32::Foundation::HWND,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::BOOL {
-    let mut pid = 0u32;
-    windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == std::process::id() {
-        let mut buffer = [0u16; 512];
-        let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buffer);
-        if len > 0 {
-            let text = String::from_utf16_lossy(&buffer[..len as usize]);
-            if (text.contains("Venu") || text.contains("MovingText")) && !text.contains("Tray") {
-                let out_ptr = lparam.0 as *mut isize;
-                *out_ptr = hwnd.0 as isize;
-                return windows::Win32::Foundation::BOOL(0);
-            }
-        }
+/// The Settings window, once eframe has handed over its handle.
+///
+/// The handle comes from eframe itself, never from a search by title:
+/// another program can show a window with the same title, and a search that
+/// settled for any window of this process with "Venu" in its title once
+/// picked the notch, which then got the Settings glass and a frame around it.
+pub fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    let raw = SETTINGS_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if raw == 0 {
+        return None;
     }
-    windows::Win32::Foundation::BOOL(1)
+    let hwnd = windows::Win32::Foundation::HWND(raw as *mut _);
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) }
+        .as_bool()
+        .then_some(hwnd)
 }
 
-pub unsafe fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
-    let raw = SETTINGS_HWND.load(std::sync::atomic::Ordering::SeqCst);
-    if raw != 0 {
-        let hwnd = windows::Win32::Foundation::HWND(raw as *mut _);
-        if windows::Win32::UI::WindowsAndMessaging::IsWindow(hwnd).as_bool() {
-            return Some(hwnd);
-        }
+/// Record the Settings window's handle from eframe, once it has one.
+fn remember_settings_hwnd(window: &impl raw_window_handle::HasWindowHandle) {
+    if SETTINGS_HWND.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        return;
     }
-
-    let title = windows::core::HSTRING::from("Venu - Settings");
-    if let Ok(hwnd) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
-        None,
-        windows::core::PCWSTR(title.as_ptr()),
-    ) {
-        if !hwnd.is_invalid() && !hwnd.0.is_null() {
-            let mut pid = 0u32;
-            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == std::process::id() {
-                SETTINGS_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::SeqCst);
-                return Some(hwnd);
-            }
-        }
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() {
+        SETTINGS_HWND.store(win32.hwnd.get(), std::sync::atomic::Ordering::SeqCst);
     }
-
-    let mut found_hwnd_raw: isize = 0;
-    let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(
-        Some(enum_windows_callback),
-        windows::Win32::Foundation::LPARAM(&mut found_hwnd_raw as *mut isize as isize),
-    );
-    if found_hwnd_raw != 0 {
-        let hwnd = windows::Win32::Foundation::HWND(found_hwnd_raw as *mut _);
-        SETTINGS_HWND.store(found_hwnd_raw, std::sync::atomic::Ordering::SeqCst);
-        return Some(hwnd);
-    }
-
-    None
 }
 
 /// Wake an existing Settings viewport after it has been hidden. Requesting an
@@ -117,7 +88,7 @@ pub unsafe fn find_settings_hwnd() -> Option<windows::Win32::Foundation::HWND> {
 /// hidden, so post the native restore to the known Settings HWND as well; the
 /// next eframe update still applies its viewport visibility/focus commands.
 pub fn wake_settings_window() -> bool {
-    let Some(hwnd) = (unsafe { find_settings_hwnd() }) else {
+    let Some(hwnd) = find_settings_hwnd() else {
         return false;
     };
 
@@ -207,6 +178,12 @@ const SLIDER_VALUE_WIDTH: f32 = SLIDER_VALUE_BOX + 8.0;
 const SLIDER_VALUE_BOX: f32 = 96.0;
 /// The longest a slider track runs in New View, as in the prototype.
 const COMPACT_TRACK: f32 = 340.0;
+/// A New View slider that shares its label's line: short enough to leave the
+/// label and its help room for one line beside it.
+const INLINE_TRACK: f32 = 240.0;
+/// The least room a [`SettingsApp::row_slider`] leaves its label and help
+/// before it gives the slider a line of its own instead.
+const INLINE_TEXT_MIN: f32 = 220.0;
 
 /// Accents offered as one-click swatches. Anything else is one click further,
 /// in the full picker beside them.
@@ -447,6 +424,7 @@ pub(super) enum SectionId {
     Features,
     Theme,
     General,
+    Animation,
     Storage,
 }
 
@@ -695,16 +673,23 @@ const NEW_PAGES: &[Page] = &[
     },
     Page {
         tabs: &[
-            ("Features", 0),
-            ("Theme", 1),
-            ("General", 2),
-            ("Storage", 3),
+            ("General", 0),
+            ("Features", 1),
+            ("Theme", 2),
+            ("Animation", 3),
+            ("Storage", 4),
         ],
         ..page(
             PageId::Preferences,
             Feature::Settings,
             "Preferences",
-            sections::PREFERENCES,
+            &[
+                sections::GENERAL,
+                sections::FEATURES,
+                sections::THEME,
+                sections::ANIMATION,
+                sections::STORAGE,
+            ],
         )
     },
 ];
@@ -1133,6 +1118,7 @@ impl SettingsApp {
             Ok(())
         );
         *EGUI_CTX.write() = Some(cc.egui_ctx.clone());
+        remember_settings_hwnd(cc);
         Self::with_context(&cc.egui_ctx, config, on_screen)
     }
 
@@ -1622,15 +1608,11 @@ impl eframe::App for SettingsApp {
         notch_preview::release_stage();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if SETTINGS_HWND.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-            unsafe {
-                let _ = find_settings_hwnd();
-            }
-        }
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        remember_settings_hwnd(frame);
         // The blur is asked for once, as soon as there is a window to blur.
         if self.blurred.is_none() {
-            if let Some(hwnd) = unsafe { find_settings_hwnd() } {
+            if let Some(hwnd) = find_settings_hwnd() {
                 self.blurred = Some(glass::apply(hwnd));
             }
         }
@@ -2320,9 +2302,8 @@ impl SettingsApp {
         if self.on_screen && !minimized {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else if SETTINGS_HWND.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-            // The window handle is found by walking this process's windows,
-            // which only works once one exists. Keep looking, slowly, until it
-            // does — the tray needs it to restore the window.
+            // eframe hands over the window handle with a frame. Keep asking,
+            // slowly, until it has — the tray needs it to restore the window.
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }

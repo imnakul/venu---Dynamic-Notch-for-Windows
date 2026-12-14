@@ -51,12 +51,14 @@ enum Kind {
 
 /// A button. Secondary by default; `.primary()` for the one main action in a
 /// group, `.ghost()` for quiet inline actions, `.danger()` for destructive ones.
-/// Shrinks slightly while pressed.
+/// Shrinks slightly while pressed. `.busy(true)` shows a spinner before the
+/// text and ignores clicks while the work runs.
 pub struct Btn {
     text: WidgetText,
     kind: Kind,
     selected: bool,
     small: bool,
+    busy: bool,
 }
 
 impl Btn {
@@ -66,6 +68,7 @@ impl Btn {
             kind: Kind::Secondary,
             selected: false,
             small: false,
+            busy: false,
         }
     }
     pub fn primary(mut self) -> Self {
@@ -90,7 +93,16 @@ impl Btn {
         self.small = true;
         self
     }
+    /// Working: a spinner before the text, and clicks do nothing.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
 }
+
+/// Space a busy button's spinner takes before its text.
+const SPINNER: f32 = 14.0;
+const SPINNER_GAP: f32 = 8.0;
 
 impl egui::Widget for Btn {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
@@ -105,8 +117,18 @@ impl egui::Widget for Btn {
             f32::INFINITY,
             theme::medium(size),
         );
-        let desired = Vec2::new(galley.size().x + 2.0 * pad, height);
-        let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+        let lead = if self.busy {
+            SPINNER + SPINNER_GAP
+        } else {
+            0.0
+        };
+        let desired = Vec2::new(galley.size().x + lead + 2.0 * pad, height);
+        let sense = if self.busy {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let (rect, response) = ui.allocate_exact_size(desired, sense);
         if response.clicked() {
             super::sound::offer(ui.ctx(), super::sound::Cue::Click);
         }
@@ -181,8 +203,21 @@ impl egui::Widget for Btn {
             } else {
                 text
             };
-            let pos = shape.center() - galley.size() * 0.5;
+            let pos = shape.center() - galley.size() * 0.5 + Vec2::new(lead * 0.5, 0.0);
+            if self.busy {
+                let spinner = Rect::from_center_size(
+                    egui::pos2(pos.x - SPINNER_GAP - SPINNER * 0.5, shape.center().y),
+                    Vec2::splat(SPINNER),
+                );
+                egui::Spinner::new()
+                    .size(SPINNER)
+                    .color(text)
+                    .paint_at(ui, spinner);
+            }
             ui.painter().galley(pos, galley, text);
+        }
+        if self.busy {
+            return response;
         }
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     }

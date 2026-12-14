@@ -94,6 +94,36 @@ impl SettingsApp {
         Self::row_end(ui, 18.0);
     }
 
+    /// One slider on its label's line in New View: the label and help at the
+    /// left, the track and its value box at the right, like a dropdown row.
+    /// Old View, or a column too narrow for both, gets [`Self::row_stacked`].
+    pub(super) fn row_slider(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        let control = INLINE_TRACK + SLIDER_VALUE_WIDTH;
+        let roomy = ui.available_width() >= control + 24.0 + INLINE_TEXT_MIN;
+        if !NEW_VIEW.with(|v| v.get()) || !roomy {
+            Self::row_stacked(ui, label, help, add_contents);
+            return;
+        }
+        Self::setting_row(ui, label, help, control, 16.0, |ui| {
+            // The row runs right to left; a left-to-right box keeps the value
+            // box after the track.
+            ui.allocate_ui_with_layout(
+                Vec2::new(control, ui.spacing().interact_size.y),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
+                    ui.spacing_mut().slider_width = INLINE_TRACK;
+                    add_contents(ui);
+                },
+            );
+        });
+    }
+
     /// A round swatch for the accent chooser, ringed when it is the one in use.
     pub(super) fn accent_dot(ui: &mut egui::Ui, rgba: [f32; 4], picked: bool) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(ACCENT_DOT), Sense::click());

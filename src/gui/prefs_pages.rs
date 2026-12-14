@@ -216,7 +216,7 @@ impl SettingsApp {
         if win.theme != SettingsTheme::GlassTint {
             return;
         }
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Glass strength",
             Some("Lower lets more of your desktop show through this window."),
@@ -341,6 +341,122 @@ impl SettingsApp {
                 );
             }
         }
+
+        Self::update_rows(ui, cx);
+    }
+
+    /// Preferences › General: the Updates row, whose one button follows the
+    /// check and install, and the daily-check switch. Every request runs on
+    /// the update worker; this only reads its status.
+    fn update_rows(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        use crate::updates::{self, InstallKind, Status};
+
+        if updates::kind() == InstallKind::Store {
+            Self::setting_row(
+                ui,
+                "Updates",
+                Some("Venu updates through the Microsoft Store."),
+                0.,
+                12.,
+                |_| {},
+            );
+            return;
+        }
+        let current = updates::current_version();
+        let status = updates::status();
+        let offer = match &status {
+            Status::Available(o) | Status::Downloading(o, _) => Some(o),
+            Status::Failed { offer, .. } => offer.as_ref(),
+            _ => None,
+        };
+        // Whether Update can install here, or only point at GitHub.
+        let installs = offer.is_some_and(|o| o.asset.is_some()) && updates::can_self_update();
+        let help = match (&status, offer) {
+            (Status::UpToDate, _) => format!("Venu {current} is the latest version."),
+            (_, Some(o)) if installs => {
+                format!(
+                    "Venu {} is ready to install. Venu restarts to finish.",
+                    o.version
+                )
+            }
+            (_, Some(o)) => format!("Venu {} is out. Get it from GitHub.", o.version),
+            _ => format!("You have Venu {current}."),
+        };
+        let wide = matches!(status, Status::Available(_)) && installs;
+        Self::setting_row(
+            ui,
+            "Updates",
+            Some(&help),
+            if wide { 240. } else { 170. },
+            12.,
+            |ui| match &status {
+                Status::Checking => {
+                    ui.add(controls::Btn::new("Checking…").busy(true));
+                }
+                Status::Downloading(_, pct) => {
+                    ui.add(controls::Btn::new(format!("Downloading… {pct}%")).busy(true));
+                }
+                Status::Restarting => {
+                    ui.add(controls::Btn::new("Restarting…").busy(true));
+                }
+                Status::Available(o) if installs => {
+                    if ui
+                        .add(controls::Btn::new(format!("Update to {}", o.version)).primary())
+                        .clicked()
+                    {
+                        updates::install();
+                    }
+                    if ui
+                        .add(controls::Btn::new("Release notes").ghost().small())
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&o.page));
+                    }
+                }
+                Status::Available(o) | Status::Failed { offer: Some(o), .. } if !installs => {
+                    if ui
+                        .add(controls::Btn::new(format!("Get {}", o.version)).primary())
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&o.page));
+                    }
+                }
+                Status::Failed { offer, .. } => {
+                    if controls::button(ui, "Try again").clicked() {
+                        if offer.is_some() {
+                            updates::install();
+                        } else {
+                            updates::check_now();
+                        }
+                    }
+                }
+                _ => {
+                    if controls::button(ui, "Check for updates").clicked() {
+                        updates::check_now();
+                    }
+                }
+            },
+        );
+        if let Status::Failed { message, .. } = &status {
+            ui.label(
+                RichText::new(message)
+                    .font(theme::help_font())
+                    .color(Color32::from_rgb(244, 160, 92)),
+            );
+        }
+
+        Self::setting_row(
+            ui,
+            "Check automatically",
+            Some("Looks for a new version once a day. Nothing installs until you press Update."),
+            40.,
+            12.,
+            |ui| {
+                if ui.toggle(&mut cx.cfg.check_for_updates, "").changed() {
+                    *cx.changed = true;
+                }
+            },
+        );
     }
 
     pub(super) fn tab_prefs_storage(ui: &mut egui::Ui, _cx: &mut PageCtx<'_>) {
@@ -374,5 +490,70 @@ impl SettingsApp {
                     .font(egui::FontId::proportional(theme::SIZE_HELP)),
             );
         });
+    }
+}
+
+impl SettingsApp {
+    /// How smoothly the overlays animate: match the screen (the default), a
+    /// custom rate up to the screen's, and a 60 fps battery cap over both.
+    pub(super) fn tab_settings_animation(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        use crate::config::{FrameRateConfig, FrameRateMode};
+
+        let screen =
+            FrameRateConfig::screen_fps(crate::frame_rate::screen_hz(cx.cfg.notch.monitor_index));
+        let rate = &mut cx.cfg.frame_rate;
+
+        let match_label = format!("Match screen ({screen} Hz)");
+        let options = [
+            (FrameRateMode::MatchScreen, match_label.as_str()),
+            (FrameRateMode::Custom, "Custom"),
+        ];
+        let help = format!(
+            "How often the notch, banner and flash redraw while they move. Now {} fps.",
+            rate.target_fps(screen)
+        );
+        Self::row_select(ui, "Frame rate", Some(&help), |ui| {
+            if let Some(mode) = controls::choice(ui, "frame_rate_mode", rate.mode, &options) {
+                if mode != rate.mode {
+                    rate.mode = mode;
+                    *cx.changed = true;
+                }
+            }
+        });
+
+        if rate.mode == FrameRateMode::Custom {
+            let help = format!(
+                "From {} fps up to your screen's {screen} Hz. Higher looks smoother and uses more power.",
+                FrameRateConfig::MIN_FPS
+            );
+            Self::row_slider(ui, "Custom rate", Some(&help), |ui| {
+                // Shown within this screen's range. The saved value is kept
+                // as chosen, so a faster screen later gets it back.
+                let mut fps = rate.custom_fps.clamp(FrameRateConfig::MIN_FPS, screen);
+                if ui
+                    .add(
+                        controls::Slider::new(&mut fps, FrameRateConfig::MIN_FPS..=screen)
+                            .suffix(" fps"),
+                    )
+                    .changed()
+                {
+                    rate.custom_fps = fps;
+                    *cx.changed = true;
+                }
+            });
+        }
+
+        Self::setting_row(
+            ui,
+            "Save battery",
+            Some("Limits animation to 60 fps, whichever rate is chosen above."),
+            40.,
+            12.,
+            |ui| {
+                if ui.toggle(&mut rate.save_battery, "").changed() {
+                    *cx.changed = true;
+                }
+            },
+        );
     }
 }

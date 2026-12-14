@@ -2367,3 +2367,276 @@ fn whats_new_scrollbar_sits_beside_the_cards_not_on_them() {
         "the bar stays inside the panel"
     );
 }
+
+/// Every text drawn by one frame of `draw` in a plain window.
+fn texts_of(cfg: &mut AppConfig, draw: fn(&mut egui::Ui, &mut PageCtx<'_>)) -> Vec<String> {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut changed = false;
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut recording = None;
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                draw(
+                    ui,
+                    &mut PageCtx {
+                        cfg,
+                        changed: &mut changed,
+                        preview: &mut preview,
+                        native_notification_action: &mut action,
+                        recording_hotkey: &mut recording,
+                    },
+                );
+            });
+        });
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+    }
+    assert!(!changed, "drawing alone never edits the config");
+    texts
+}
+
+#[test]
+fn frame_rate_section_matches_the_screen_and_offers_custom_and_battery() {
+    let mut cfg = AppConfig::default();
+    let texts = texts_of(&mut cfg, SettingsApp::tab_settings_animation);
+    let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+    assert!(has("Frame rate") && has("Save battery"), "{texts:?}");
+    assert!(has("Match screen ("), "the default names the screen's rate");
+    assert!(!has("Custom rate"), "no slider until Custom is picked");
+
+    cfg.frame_rate.mode = crate::config::FrameRateMode::Custom;
+    let texts = texts_of(&mut cfg, SettingsApp::tab_settings_animation);
+    assert!(texts.iter().any(|t| t == "Custom rate"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains(" fps")), "{texts:?}");
+}
+
+#[test]
+fn frame_rate_section_is_found_by_fps_and_shows_the_live_rate() {
+    let cfg = AppConfig::default();
+    for view in [SettingsView::Old, SettingsView::New] {
+        let pages = pages_for(view);
+        for query in ["fps", "refresh rate", "battery", "smooth"] {
+            let hits = finder::search_in(view, query, &cfg);
+            assert!(
+                hits.iter()
+                    .any(|&(p, s)| pages[p].sections[s].id == SectionId::Animation),
+                "{view:?} {query}"
+            );
+        }
+    }
+    let section = sections::PREFERENCES
+        .iter()
+        .find(|s| s.id == SectionId::Animation)
+        .unwrap();
+    let value = finder_value(section, &cfg).unwrap();
+    assert!(value.ends_with(" fps"), "{value}");
+}
+
+/// Every text drawn by one section in New View at `width`, with where it sits.
+fn new_view_texts_at(
+    cfg: &mut AppConfig,
+    width: f32,
+    draw: fn(&mut egui::Ui, &mut PageCtx<'_>),
+) -> Vec<(String, Rect)> {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut changed = false;
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut recording = None;
+    let mut texts = Vec::new();
+    NEW_VIEW.with(|v| v.set(true));
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(width, 900.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                draw(
+                    ui,
+                    &mut PageCtx {
+                        cfg,
+                        changed: &mut changed,
+                        preview: &mut preview,
+                        native_notification_action: &mut action,
+                        recording_hotkey: &mut recording,
+                    },
+                );
+            });
+        });
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect();
+    }
+    NEW_VIEW.with(|v| v.set(false));
+    assert!(!changed, "drawing alone never edits the config");
+    texts
+}
+
+fn text_rect(texts: &[(String, Rect)], needle: &str) -> Rect {
+    texts
+        .iter()
+        .find(|(t, _)| t == needle)
+        .unwrap_or_else(|| panic!("{needle:?} not drawn in {texts:?}"))
+        .1
+}
+
+#[test]
+fn glass_strength_slider_shares_its_label_line_in_new_view() {
+    let mut cfg = AppConfig::default();
+    cfg.settings_window.theme = SettingsTheme::GlassTint;
+    cfg.settings_window.glass = 0.93;
+    let help = "Lower lets more of your desktop show through this window.";
+
+    // The width of the Preferences page in the reported screenshot.
+    let texts = new_view_texts_at(&mut cfg, 860.0, SettingsApp::tab_settings_appearance);
+    let label = text_rect(&texts, "Glass strength");
+    let help_at = text_rect(&texts, help);
+    let value = text_rect(&texts, "93%");
+    assert!(
+        value.center().y > label.top() && value.center().y < help_at.bottom(),
+        "the value sits beside the label and help, not under them: \
+         label {label:?}, help {help_at:?}, value {value:?}"
+    );
+    assert!(value.left() > help_at.right(), "value right of the help");
+
+    // Too narrow for both, the slider takes a line of its own again.
+    let texts = new_view_texts_at(&mut cfg, 520.0, SettingsApp::tab_settings_appearance);
+    let help_at = text_rect(&texts, help);
+    let value = text_rect(&texts, "93%");
+    assert!(value.top() > help_at.bottom(), "stacked under the help");
+}
+
+#[test]
+fn custom_frame_rate_slider_shares_its_label_line_in_new_view() {
+    let mut cfg = AppConfig::default();
+    cfg.frame_rate.mode = crate::config::FrameRateMode::Custom;
+    let texts = new_view_texts_at(&mut cfg, 860.0, SettingsApp::tab_settings_animation);
+    let label = text_rect(&texts, "Custom rate");
+    let value = texts
+        .iter()
+        .find(|(t, _)| t.ends_with(" fps") && t.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .expect("the rate's value box")
+        .1;
+    assert!(
+        (value.center().y - label.center().y).abs() < 40.0,
+        "label {label:?}, value {value:?}"
+    );
+}
+
+/// The notch is a window of this process with "Venu" in its title. Only the
+/// handle eframe gives Settings may ever be taken for the Settings window —
+/// a decoy like this one once got the Settings glass and a frame.
+#[test]
+fn settings_window_is_never_guessed_from_other_venu_windows() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    let decoy = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Venu Notch"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("decoy window");
+    let found = find_settings_hwnd();
+    unsafe {
+        let _ = DestroyWindow(decoy);
+    }
+    assert_eq!(found, None, "nothing recorded yet, so nothing is found");
+}
+
+#[test]
+fn general_tab_shows_the_update_row_for_each_state() {
+    use crate::updates::{self, Asset, InstallKind, Offer, Status};
+    let current = updates::current_version();
+    let offer = |asset: bool| Offer {
+        version: "9.9.9".into(),
+        page: updates::RELEASES_PAGE.into(),
+        asset: asset.then(|| Asset {
+            name: "venu-9.9.9.exe".into(),
+            url: "x".into(),
+            size: 1,
+            sha256: [0; 32],
+        }),
+    };
+    let draw = |status: Status, kind: InstallKind| {
+        updates::set_for_test(status, Some(kind));
+        let mut cfg = AppConfig::default();
+        let texts = new_view_texts_at(&mut cfg, 860.0, SettingsApp::tab_settings_general);
+        updates::set_for_test(Status::Idle, None);
+        texts
+    };
+    let has = |texts: &[(String, Rect)], needle: &str| texts.iter().any(|(t, _)| t == needle);
+
+    let idle = draw(Status::Idle, InstallKind::Portable);
+    text_rect(&idle, &format!("You have Venu {current}."));
+    text_rect(&idle, "Check for updates");
+    text_rect(&idle, "Check automatically");
+
+    let checking = draw(Status::Checking, InstallKind::Portable);
+    text_rect(&checking, "Checking…");
+    assert!(!has(&checking, "Check for updates"));
+
+    let latest = draw(Status::UpToDate, InstallKind::Installer);
+    text_rect(&latest, &format!("Venu {current} is the latest version."));
+
+    // Tests run from Cargo's target folder, which never replaces itself, so
+    // an installable offer still points at GitHub here.
+    let available = draw(Status::Available(offer(true)), InstallKind::Portable);
+    text_rect(&available, "Get 9.9.9");
+    text_rect(&available, "Venu 9.9.9 is out. Get it from GitHub.");
+    let no_asset = draw(Status::Available(offer(false)), InstallKind::Installer);
+    text_rect(&no_asset, "Get 9.9.9");
+
+    let downloading = draw(Status::Downloading(offer(true), 42), InstallKind::Portable);
+    text_rect(&downloading, "Downloading… 42%");
+
+    let failed = draw(
+        Status::Failed {
+            message: updates::MSG_OFFLINE.into(),
+            offer: None,
+        },
+        InstallKind::Portable,
+    );
+    text_rect(&failed, "Try again");
+    text_rect(&failed, updates::MSG_OFFLINE);
+
+    let store = draw(Status::Idle, InstallKind::Store);
+    text_rect(&store, "Venu updates through the Microsoft Store.");
+    assert!(!has(&store, "Check for updates"));
+    assert!(!has(&store, "Check automatically"));
+}

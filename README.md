@@ -333,6 +333,10 @@ Download `venu-x.y.z.exe` from the Releases page and run it directly. No install
 
 Either way, **Launch on startup** can be toggled any time from **Settings > App > Preferences**. The setting lives under your user profile (`HKCU\...\CurrentVersion\Run`), keeps pointing at the copy of Venu you last ran, and a sign-in start stays quiet in the tray instead of opening the settings window. `--startup` and `--minimized` also keep the launch quiet; an explicit `--settings` opens the window even when one of those flags is present. Only one Venu runs at a time.
 
+### Updates
+
+**Preferences > General** shows your version and a **Check for updates** button. When a new release is out, press **Update**: Venu downloads it from GitHub, checks it against the checksum GitHub publishes, and restarts on the new version. The installed copy updates through the installer; the portable copy replaces its own file in place, keeping its name and folder. Venu also checks once a day on its own and puts a dot on **Preferences** when an update is ready. Nothing installs until you press Update, and **Check automatically** turns the daily check off.
+
 ### Build from Source
 
 Venu is built with Rust and targets Windows 10 and Windows 11.

@@ -20,6 +20,24 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "update-check",
+        version: "0.9.0",
+        date: "14 Dec 2026",
+        title: "Updates in one click",
+        body: "Venu now looks for new versions once a day and installs them when you press Update. Find it in Preferences › General.",
+        action: "Open update settings",
+        target: ControlId("settings.updates"),
+    },
+    Announcement {
+        id: "smooth-frame-rate",
+        version: "0.9.0",
+        date: "14 Dec 2026",
+        title: "Smoother on fast screens",
+        body: "Animation now matches your screen's refresh rate, up to 240 fps. Pick your own rate, or turn on Save battery to hold it at 60.",
+        action: "Open animation settings",
+        target: ControlId("settings.frame_rate"),
+    },
+    Announcement {
         id: "settings-new-view",
         version: "0.8.0",
         date: "14 Dec 2026",
@@ -174,7 +192,7 @@ mod tests {
     #[test]
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
-        assert_eq!(RELEASES.len(), 9);
+        assert_eq!(RELEASES.len(), 11);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));
@@ -211,7 +229,7 @@ mod tests {
 
         // A newer release with one new id yields exactly one unread.
         let newer = Announcement {
-            id: "0.9.0-new",
+            id: "0.10.0-new",
             ..RELEASES[0]
         };
         let catalogue = [newer, RELEASES[0], RELEASES[1], RELEASES[2]];

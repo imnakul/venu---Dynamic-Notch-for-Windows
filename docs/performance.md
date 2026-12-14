@@ -172,3 +172,24 @@ possible while they are on.
   a move), so the menu works with click-through on.
 - **The menu's glass** reuses the notch's backdrop capture and glass
   painter for the card's rectangle, only while the menu is on screen.
+
+## Frame pacing (issue #21)
+
+- **The old loop ran at 30–60 fps, never more.** It waited 16 ms with a
+  millisecond timeout, and Windows' default timer only wakes every ~15.6 ms,
+  so many waits lasted 31 ms. Measured on a dev PC: 38 fps.
+- **Frames now wait on a high-resolution waitable timer**
+  (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, Windows 10 1803+). It wakes within
+  about half a millisecond and does not raise the system-wide timer
+  resolution the way `timeBeginPeriod` would. Deadlines advance on a fixed
+  grid, so wake-up lateness does not drag the rate down. Measured: 60, 144
+  and 240 fps hit exactly (`frame_rate_measured_pacing_reaches_the_target`,
+  ignored by default).
+- **The rate comes from Preferences › Animation.** Match screen (default)
+  reads the notch monitor's refresh rate every 2 s via
+  `EnumDisplaySettingsW`; Custom is capped at that rate; Save battery caps
+  both at 60. Range 30–240.
+- **Idle cost is unchanged.** The rate only applies while something moves;
+  a still overlay keeps the 32 ms idle poll and paints nothing. Long-running
+  motion (Moving text, banner strips, continuous border effects) does paint
+  at the chosen rate, which is what Save battery is for.
