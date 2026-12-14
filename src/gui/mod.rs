@@ -673,9 +673,9 @@ const NEW_PAGES: &[Page] = &[
     },
     Page {
         tabs: &[
-            ("Features", 0),
-            ("Theme", 1),
-            ("General", 2),
+            ("General", 0),
+            ("Features", 1),
+            ("Theme", 2),
             ("Animation", 3),
             ("Storage", 4),
         ],
@@ -683,7 +683,13 @@ const NEW_PAGES: &[Page] = &[
             PageId::Preferences,
             Feature::Settings,
             "Preferences",
-            sections::PREFERENCES,
+            &[
+                sections::GENERAL,
+                sections::FEATURES,
+                sections::THEME,
+                sections::ANIMATION,
+                sections::STORAGE,
+            ],
         )
     },
 ];

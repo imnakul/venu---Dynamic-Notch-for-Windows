@@ -11,6 +11,10 @@ What's new in each version of Venu, written for the people who use it.
   **Save battery**, which limits animation to 60 fps. A still notch costs
   nothing extra. (#21)
 
+### Changed
+- Preferences opens on **General** first in New View. Old View keeps its
+  order.
+
 ### Fixed
 - Animation no longer drops to about 30 fps on PCs where Windows' timer is
   coarse; frames are now timed with a precise timer.

@@ -241,37 +241,43 @@ pub const FLASH: &[Section] = &[
     ),
 ];
 
-pub const PREFERENCES: &[Section] = &[
-    section(
-        SectionId::Features,
-        "Features",
-        "enable disable on off notch banner edge marquee flash flashscreen show hide",
-        SettingsApp::tab_settings_features,
-    ),
-    section(
-        SectionId::Theme,
-        "Theme",
-        "accent colour color theme glass blur transparency strength frosted opacity \
-         background",
-        SettingsApp::tab_settings_appearance,
-    ),
-    section(
-        SectionId::General,
-        "General",
-        "pin always on top float floating window launch on startup sign in autostart boot",
-        SettingsApp::tab_settings_general,
-    ),
-    section(
-        SectionId::Animation,
-        "Animation",
-        "frame rate fps refresh rate hz smooth smoothness fluid choppy laggy stutter 60 90 120 \
-         144 165 240 monitor screen match custom save battery power laptop",
-        SettingsApp::tab_settings_animation,
-    ),
-    section(
-        SectionId::Storage,
-        "Storage",
-        "settings file path config json copy",
-        SettingsApp::tab_prefs_storage,
-    ),
-];
+pub const FEATURES: Section = section(
+    SectionId::Features,
+    "Features",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide",
+    SettingsApp::tab_settings_features,
+);
+
+pub const THEME: Section = section(
+    SectionId::Theme,
+    "Theme",
+    "accent colour color theme glass blur transparency strength frosted opacity \
+     background",
+    SettingsApp::tab_settings_appearance,
+);
+
+pub const GENERAL: Section = section(
+    SectionId::General,
+    "General",
+    "pin always on top float floating window launch on startup sign in autostart boot",
+    SettingsApp::tab_settings_general,
+);
+
+pub const ANIMATION: Section = section(
+    SectionId::Animation,
+    "Animation",
+    "frame rate fps refresh rate hz smooth smoothness fluid choppy laggy stutter 60 90 120 \
+     144 165 240 monitor screen match custom save battery power laptop",
+    SettingsApp::tab_settings_animation,
+);
+
+pub const STORAGE: Section = section(
+    SectionId::Storage,
+    "Storage",
+    "settings file path config json copy",
+    SettingsApp::tab_prefs_storage,
+);
+
+/// Old View's Settings page, in its original order. New View's Preferences
+/// page puts General first.
+pub const PREFERENCES: &[Section] = &[FEATURES, THEME, GENERAL, ANIMATION, STORAGE];
