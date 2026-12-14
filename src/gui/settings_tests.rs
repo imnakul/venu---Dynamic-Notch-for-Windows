@@ -2287,3 +2287,80 @@ fn new_view_draws_settings_flat_and_old_view_keeps_its_cards() {
         }
     }
 }
+
+#[test]
+fn whats_new_scrollbar_sits_beside_the_cards_not_on_them() {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let cfg = Arc::new(RwLock::new(AppConfig::default()));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
+    let mut time = 0.0;
+    let mut shapes = Vec::new();
+    for i in 0..40 {
+        time += 0.05;
+        // Hover the cards' right edge so the floating bar shows.
+        let events = if i > 20 {
+            vec![egui::Event::PointerMoved(egui::pos2(
+                WINDOW_SIZE[0] - 40.0,
+                300.0,
+            ))]
+        } else {
+            vec![]
+        };
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(WINDOW_SIZE[0], 520.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |c| {
+                let mut guard = cfg.write();
+                let _ = app.draw_news(c, &mut guard);
+            },
+        );
+        shapes = out.shapes;
+    }
+    let panel = ctx
+        .memory(|m| m.area_rect(egui::Id::new("whats_new")))
+        .expect("panel shown");
+    let mut rects = Vec::new();
+    fn walk(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(*r),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    for clipped in &shapes {
+        walk(&clipped.shape, &mut rects);
+    }
+    let card_right = rects
+        .iter()
+        .filter(|r| r.fill == theme::card() && panel.contains_rect(r.rect))
+        .map(|r| r.rect.right())
+        .fold(f32::NAN, f32::max);
+    assert!(card_right.is_finite(), "cards drawn");
+    let bar = rects
+        .iter()
+        .filter(|r| {
+            r.rect.width() <= 10.0
+                && r.rect.height() > 20.0
+                && r.rect.left() > panel.center().x
+                && panel.contains_rect(r.rect)
+        })
+        .map(|r| r.rect)
+        .reduce(|a, b| a.union(b))
+        .expect("scrollbar drawn");
+    assert!(
+        bar.left() >= card_right + 6.0,
+        "a clear gap between the cards ({card_right}) and the bar ({bar:?})"
+    );
+    assert!(
+        bar.right() <= panel.right() - 2.0,
+        "the bar stays inside the panel"
+    );
+}

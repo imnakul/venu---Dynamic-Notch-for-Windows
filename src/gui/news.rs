@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Room right of the cards for the What's new scrollbar.
+const SCROLL_GUTTER: f32 = 12.;
+
 /// What the What's new panel asked for this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NewsAction {
@@ -44,54 +47,65 @@ impl SettingsApp {
                     .fill(theme::popup())
                     .stroke(Stroke::new(1.0, theme::outline()))
                     .rounding(9.)
-                    .inner_margin(Margin::same(16.))
+                    // The right padding holds the scrollbar, so it never
+                    // sits on the cards: card, gap, bar, edge.
+                    .inner_margin(Margin {
+                        left: 16.,
+                        right: 16. - SCROLL_GUTTER,
+                        top: 16.,
+                        bottom: 16.,
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("What’s new").font(theme::semibold(20.)));
-                            if unread > 0 {
-                                let (badge, _) =
-                                    ui.allocate_exact_size(Vec2::new(34., 19.), Sense::hover());
-                                ui.painter().rect_filled(badge, 9., theme::accent());
-                                ui.painter().text(
-                                    badge.center(),
-                                    Align2::CENTER_CENTER,
-                                    "New",
-                                    theme::semibold(11.),
-                                    theme::on_accent(),
-                                );
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(controls::Btn::new("Close").small().ghost())
-                                    .clicked()
-                                {
-                                    action = NewsAction::Close;
+                        ui.set_width(width + SCROLL_GUTTER);
+                        ui.spacing_mut().scroll.bar_width = 6.;
+                        let header = ui.max_rect().with_max_x(ui.max_rect().left() + width);
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(header), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("What’s new").font(theme::semibold(20.)));
+                                if unread > 0 {
+                                    let (badge, _) =
+                                        ui.allocate_exact_size(Vec2::new(34., 19.), Sense::hover());
+                                    ui.painter().rect_filled(badge, 9., theme::accent());
+                                    ui.painter().text(
+                                        badge.center(),
+                                        Align2::CENTER_CENTER,
+                                        "New",
+                                        theme::semibold(11.),
+                                        theme::on_accent(),
+                                    );
                                 }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(controls::Btn::new("Close").small().ghost())
+                                        .clicked()
+                                    {
+                                        action = NewsAction::Close;
+                                    }
+                                });
                             });
-                        });
-                        ui.horizontal(|ui| {
-                            let count = if unread == 0 {
-                                "You’re all caught up".to_owned()
-                            } else {
-                                format!("{unread} unread")
-                            };
-                            ui.label(
-                                RichText::new(count)
-                                    .size(13.)
-                                    .color(theme::text_secondary()),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_enabled(
-                                        unread > 0,
-                                        controls::Btn::new("Mark all as read").small().ghost(),
-                                    )
-                                    .clicked()
-                                    && announcements::mark_all_read(read, cards)
-                                {
-                                    action = NewsAction::Changed;
-                                }
+                            ui.horizontal(|ui| {
+                                let count = if unread == 0 {
+                                    "You’re all caught up".to_owned()
+                                } else {
+                                    format!("{unread} unread")
+                                };
+                                ui.label(
+                                    RichText::new(count)
+                                        .size(13.)
+                                        .color(theme::text_secondary()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            unread > 0,
+                                            controls::Btn::new("Mark all as read").small().ghost(),
+                                        )
+                                        .clicked()
+                                        && announcements::mark_all_read(read, cards)
+                                    {
+                                        action = NewsAction::Changed;
+                                    }
+                                });
                             });
                         });
                         ui.add_space(4.);
@@ -99,6 +113,7 @@ impl SettingsApp {
                             .max_height(max_height - 126.)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                ui.set_width(width);
                                 for card in cards {
                                     let is_new = !announcements::is_read(card, read);
                                     Frame::none()
