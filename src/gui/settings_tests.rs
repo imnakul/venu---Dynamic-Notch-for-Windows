@@ -2578,3 +2578,65 @@ fn settings_window_is_never_guessed_from_other_venu_windows() {
     }
     assert_eq!(found, None, "nothing recorded yet, so nothing is found");
 }
+
+#[test]
+fn general_tab_shows_the_update_row_for_each_state() {
+    use crate::updates::{self, Asset, InstallKind, Offer, Status};
+    let current = updates::current_version();
+    let offer = |asset: bool| Offer {
+        version: "9.9.9".into(),
+        page: updates::RELEASES_PAGE.into(),
+        asset: asset.then(|| Asset {
+            name: "venu-9.9.9.exe".into(),
+            url: "x".into(),
+            size: 1,
+            sha256: [0; 32],
+        }),
+    };
+    let draw = |status: Status, kind: InstallKind| {
+        updates::set_for_test(status, Some(kind));
+        let mut cfg = AppConfig::default();
+        let texts = new_view_texts_at(&mut cfg, 860.0, SettingsApp::tab_settings_general);
+        updates::set_for_test(Status::Idle, None);
+        texts
+    };
+    let has = |texts: &[(String, Rect)], needle: &str| texts.iter().any(|(t, _)| t == needle);
+
+    let idle = draw(Status::Idle, InstallKind::Portable);
+    text_rect(&idle, &format!("You have Venu {current}."));
+    text_rect(&idle, "Check for updates");
+    text_rect(&idle, "Check automatically");
+
+    let checking = draw(Status::Checking, InstallKind::Portable);
+    text_rect(&checking, "Checking…");
+    assert!(!has(&checking, "Check for updates"));
+
+    let latest = draw(Status::UpToDate, InstallKind::Installer);
+    text_rect(&latest, &format!("Venu {current} is the latest version."));
+
+    // Tests run from Cargo's target folder, which never replaces itself, so
+    // an installable offer still points at GitHub here.
+    let available = draw(Status::Available(offer(true)), InstallKind::Portable);
+    text_rect(&available, "Get 9.9.9");
+    text_rect(&available, "Venu 9.9.9 is out. Get it from GitHub.");
+    let no_asset = draw(Status::Available(offer(false)), InstallKind::Installer);
+    text_rect(&no_asset, "Get 9.9.9");
+
+    let downloading = draw(Status::Downloading(offer(true), 42), InstallKind::Portable);
+    text_rect(&downloading, "Downloading… 42%");
+
+    let failed = draw(
+        Status::Failed {
+            message: updates::MSG_OFFLINE.into(),
+            offer: None,
+        },
+        InstallKind::Portable,
+    );
+    text_rect(&failed, "Try again");
+    text_rect(&failed, updates::MSG_OFFLINE);
+
+    let store = draw(Status::Idle, InstallKind::Store);
+    text_rect(&store, "Venu updates through the Microsoft Store.");
+    assert!(!has(&store, "Check for updates"));
+    assert!(!has(&store, "Check automatically"));
+}

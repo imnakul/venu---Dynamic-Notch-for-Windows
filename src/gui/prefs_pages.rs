@@ -341,6 +341,122 @@ impl SettingsApp {
                 );
             }
         }
+
+        Self::update_rows(ui, cx);
+    }
+
+    /// Preferences › General: the Updates row, whose one button follows the
+    /// check and install, and the daily-check switch. Every request runs on
+    /// the update worker; this only reads its status.
+    fn update_rows(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        use crate::updates::{self, InstallKind, Status};
+
+        if updates::kind() == InstallKind::Store {
+            Self::setting_row(
+                ui,
+                "Updates",
+                Some("Venu updates through the Microsoft Store."),
+                0.,
+                12.,
+                |_| {},
+            );
+            return;
+        }
+        let current = updates::current_version();
+        let status = updates::status();
+        let offer = match &status {
+            Status::Available(o) | Status::Downloading(o, _) => Some(o),
+            Status::Failed { offer, .. } => offer.as_ref(),
+            _ => None,
+        };
+        // Whether Update can install here, or only point at GitHub.
+        let installs = offer.is_some_and(|o| o.asset.is_some()) && updates::can_self_update();
+        let help = match (&status, offer) {
+            (Status::UpToDate, _) => format!("Venu {current} is the latest version."),
+            (_, Some(o)) if installs => {
+                format!(
+                    "Venu {} is ready to install. Venu restarts to finish.",
+                    o.version
+                )
+            }
+            (_, Some(o)) => format!("Venu {} is out. Get it from GitHub.", o.version),
+            _ => format!("You have Venu {current}."),
+        };
+        let wide = matches!(status, Status::Available(_)) && installs;
+        Self::setting_row(
+            ui,
+            "Updates",
+            Some(&help),
+            if wide { 240. } else { 170. },
+            12.,
+            |ui| match &status {
+                Status::Checking => {
+                    ui.add(controls::Btn::new("Checking…").busy(true));
+                }
+                Status::Downloading(_, pct) => {
+                    ui.add(controls::Btn::new(format!("Downloading… {pct}%")).busy(true));
+                }
+                Status::Restarting => {
+                    ui.add(controls::Btn::new("Restarting…").busy(true));
+                }
+                Status::Available(o) if installs => {
+                    if ui
+                        .add(controls::Btn::new(format!("Update to {}", o.version)).primary())
+                        .clicked()
+                    {
+                        updates::install();
+                    }
+                    if ui
+                        .add(controls::Btn::new("Release notes").ghost().small())
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&o.page));
+                    }
+                }
+                Status::Available(o) | Status::Failed { offer: Some(o), .. } if !installs => {
+                    if ui
+                        .add(controls::Btn::new(format!("Get {}", o.version)).primary())
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&o.page));
+                    }
+                }
+                Status::Failed { offer, .. } => {
+                    if controls::button(ui, "Try again").clicked() {
+                        if offer.is_some() {
+                            updates::install();
+                        } else {
+                            updates::check_now();
+                        }
+                    }
+                }
+                _ => {
+                    if controls::button(ui, "Check for updates").clicked() {
+                        updates::check_now();
+                    }
+                }
+            },
+        );
+        if let Status::Failed { message, .. } = &status {
+            ui.label(
+                RichText::new(message)
+                    .font(theme::help_font())
+                    .color(Color32::from_rgb(244, 160, 92)),
+            );
+        }
+
+        Self::setting_row(
+            ui,
+            "Check automatically",
+            Some("Looks for a new version once a day. Nothing installs until you press Update."),
+            40.,
+            12.,
+            |ui| {
+                if ui.toggle(&mut cx.cfg.check_for_updates, "").changed() {
+                    *cx.changed = true;
+                }
+            },
+        );
     }
 
     pub(super) fn tab_prefs_storage(ui: &mut egui::Ui, _cx: &mut PageCtx<'_>) {

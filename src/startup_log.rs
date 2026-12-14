@@ -38,6 +38,15 @@ pub fn record_event(event: &'static str) {
     write_record(event);
 }
 
+/// A fixed marker plus the Windows error number behind it, which carries no
+/// user data and is what tells a blocked file from a missing one.
+pub fn record_os_error(event: &'static str, error: &std::io::Error) {
+    match error.raw_os_error() {
+        Some(code) => write_record(&format!("{event} os_error={code}")),
+        None => write_record(&format!("{event} kind={:?}", error.kind())),
+    }
+}
+
 fn record_panic(info: &PanicHookInfo<'_>) {
     let site = info.location().map_or_else(
         || "unknown".to_owned(),

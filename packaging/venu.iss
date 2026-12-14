@@ -71,8 +71,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Filename: "{app}\{#MyAppExeName}"; \
     Description: "{cm:LaunchProgram,{#MyAppName}}"; \
     Flags: nowait postinstall skipifsilent
+; Venu's own Update runs this installer silently with /VENURELAUNCH=1 and
+; exits; this brings the new version back with Settings open.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--settings --updated"; \
+    Flags: nowait; Check: RelaunchAfterUpdate
 
 [Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:VENURELAUNCH|0}') = '1';
+end;
+
 // The app manages the Run value itself once it runs; remove it here as well
 // so an app-created entry never survives an uninstall either.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

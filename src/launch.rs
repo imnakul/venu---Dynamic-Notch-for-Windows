@@ -9,9 +9,25 @@ where
     args.into_iter().any(|arg| arg.as_ref() == "--settings")
 }
 
+/// `--updated`: started by an update, so the old copy may still be exiting.
+pub fn waits_for_previous_copy<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| arg.as_ref() == "--updated")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::settings_visible_from_args;
+    use super::{settings_visible_from_args, waits_for_previous_copy};
+
+    #[test]
+    fn only_an_update_launch_waits_for_the_previous_copy() {
+        assert!(waits_for_previous_copy(["--settings", "--updated"]));
+        assert!(!waits_for_previous_copy(["--settings"]));
+        assert!(!waits_for_previous_copy(std::iter::empty::<&str>()));
+    }
 
     #[test]
     fn ordinary_launch_starts_quiet_and_settings_flag_opens_window() {

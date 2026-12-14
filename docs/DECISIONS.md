@@ -1,0 +1,13 @@
+# Decisions
+
+Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
+
+## 2026-12-14 — Check for updates (spec: `docs/specs/update-check.md`)
+
+- **Venu checks on its own, on by default, with a switch.** It checks 30 seconds after launch and then once a day; Preferences › General › Check automatically turns it off. A new version shows in the Updates row and as a dot on the Preferences rail item. Nothing installs until the user presses Update. Rejected: manual checks only (most users would never find new versions).
+- **The portable copy swaps itself in place.** It downloads the new exe, renames the running file to `<name>.old`, moves the new file to the same path and restarts; the next launch deletes `.old`. The file keeps its name, so shortcuts and the startup entry keep working. Rejected: opening the GitHub page and leaving the swap to the user.
+- **The installed copy runs the installer silently.** `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /VENURELAUNCH=1`; `venu.iss` starts Venu again only when `VENURELAUNCH=1`, so normal installs behave as before. Needs the updated `venu.iss` in a published release before it works end to end.
+- **Every download is checked against the SHA-256 digest GitHub publishes for the asset.** Assets without a digest, or from outside the repo's release download path, are never installed; the row offers the GitHub page instead.
+- **Store builds never self-update.** The row says the Store handles updates and shows no buttons.
+- **Restart order:** save settings, let go of the single-instance lock, start the new copy with no inherited standard handles, then exit. The new copy, launched with `--updated`, waits up to 15 seconds for the lock.
+- **No new crates.** Uses WinRT `HttpClient` and `BCryptHash`, already reachable through `windows` 0.58.

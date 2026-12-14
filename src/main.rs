@@ -13,12 +13,13 @@ mod startup_log;
 mod stats;
 mod stats_math;
 mod tray;
+mod updates;
 
 use parking_lot::RwLock;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Console::FreeConsole;
 use windows::Win32::System::Threading::CreateMutexW;
 
@@ -37,7 +38,7 @@ const IDLE_POLL: Duration = Duration::from_millis(32);
 use config::AppConfig;
 use flash::FlashManager;
 use gui::SettingsApp;
-use launch::settings_visible_from_args;
+use launch::{settings_visible_from_args, waits_for_previous_copy};
 use notch::NotchManager;
 use overlay::OverlayManager;
 use tray::SystemTray;
@@ -61,22 +62,42 @@ fn create_app_icon_data() -> Option<egui::IconData> {
     })
 }
 
+/// The single-instance mutex, while this copy holds it.
+static SINGLE_INSTANCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 /// Named mutex held for the life of the process. A second launch — say, the
 /// user double-clicking the exe while the tray copy is already running —
 /// finds it taken and quietly exits instead of fighting over the notch.
-fn acquire_single_instance() -> bool {
+pub(crate) fn acquire_single_instance() -> bool {
     unsafe {
         let name = HSTRING::from("Local\\Venu.SingleInstance");
         match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
             Ok(handle) => {
-                // Bound but never closed: the mutex must outlive `main`, and
-                // HANDLE carries no destructor of its own.
-                let _ = handle;
-                GetLastError() != ERROR_ALREADY_EXISTS
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    // Let go at once: a handle kept here would keep the
+                    // mutex alive after the other copy exits, and a copy
+                    // waiting for it (`--updated`) would wait forever.
+                    let _ = CloseHandle(handle);
+                    return false;
+                }
+                // Kept for the life of the process; only an update lets go
+                // early, see [`release_single_instance`].
+                SINGLE_INSTANCE.store(handle.0 as isize, std::sync::atomic::Ordering::SeqCst);
+                true
             }
             // If the mutex cannot be created, assume we are alone rather than
             // refusing to start for everyone.
             Err(_) => true,
+        }
+    }
+}
+
+/// Hand the notch to the updated copy just started, right before exiting.
+pub(crate) fn release_single_instance() {
+    let raw = SINGLE_INSTANCE.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = CloseHandle(HANDLE(raw as *mut core::ffi::c_void));
         }
     }
 }
@@ -222,8 +243,17 @@ fn main() {
     let show_settings = settings_visible_from_args(args.iter());
     startup_log::record_event("process_starting");
 
-    // A second copy would draw a second notch in the same place.
-    if !acquire_single_instance() {
+    // A second copy would draw a second notch in the same place. A copy
+    // started by an update waits for the old one to exit first.
+    let mut alone = acquire_single_instance();
+    if !alone && waits_for_previous_copy(args.iter()) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !alone && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+            alone = acquire_single_instance();
+        }
+    }
+    if !alone {
         if show_settings {
             tray::request_existing_settings();
         }
@@ -232,6 +262,8 @@ fn main() {
     }
 
     let config = Arc::new(RwLock::new(AppConfig::load()));
+    updates::clean_up_after_update();
+    updates::start(Arc::clone(&config));
 
     // The autostart entry is owned by the saved preference (the toggle under
     // Settings > App > Preferences); reconcile before anything renders.

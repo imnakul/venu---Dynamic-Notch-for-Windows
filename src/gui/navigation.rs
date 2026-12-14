@@ -136,6 +136,8 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.sounds", S::General),
     both("settings.reduce_motion", S::General),
     both("settings.whats_new", S::General),
+    both("settings.updates", S::General),
+    both("settings.update_auto", S::General),
     both("settings.frame_rate", S::Animation),
     both("settings.save_battery", S::Animation),
     both("settings.storage", S::Storage),

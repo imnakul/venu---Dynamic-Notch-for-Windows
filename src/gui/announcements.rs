@@ -104,7 +104,16 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[Announcement {
+pub const UNRELEASED: &[Announcement] = &[
+    Announcement {
+        id: "update-check",
+        version: "",
+        date: "",
+        title: "Updates in one click",
+        body: "Venu now looks for new versions once a day and installs them when you press Update. Find it in Preferences › General.",
+        action: "Open update settings",
+        target: ControlId("settings.updates"),
+    },Announcement {
     id: "smooth-frame-rate",
     version: "",
     date: "",

@@ -469,6 +469,16 @@ impl SettingsApp {
             None,
             active == prefs,
         );
+        // A new version waits in Preferences › General.
+        if crate::updates::status().available() {
+            let gear = if RAIL_COMPACT.with(|c| c.get()) {
+                rect.center()
+            } else {
+                egui::pos2(rect.left() + 21., rect.center().y)
+            };
+            ui.painter()
+                .circle_filled(gear + Vec2::new(7., -7.), 3.5, theme::accent());
+        }
         if active == prefs {
             target = Some(rect);
         }

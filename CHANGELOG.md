@@ -10,6 +10,12 @@ What's new in each version of Venu, written for the people who use it.
   of at most 60 fps. Preferences › Animation offers a **Custom** rate and
   **Save battery**, which limits animation to 60 fps. A still notch costs
   nothing extra. (#21)
+- **Updates in one click.** Preferences › General shows your version and
+  checks GitHub for a new one. Press **Update** and Venu downloads it, checks
+  it against GitHub's checksum, installs it and restarts. Venu also checks on
+  its own once a day and marks Preferences with a dot when an update is ready;
+  turn this off with **Check automatically**. Nothing installs until you press
+  Update. The Microsoft Store version keeps updating through the Store.
 
 ### Changed
 - Preferences opens on **General** first in New View. Old View keeps its

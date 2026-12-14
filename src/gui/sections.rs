@@ -259,7 +259,7 @@ pub const THEME: Section = section(
 pub const GENERAL: Section = section(
     SectionId::General,
     "General",
-    "pin always on top float floating window launch on startup sign in autostart boot",
+    "pin always on top float floating window launch on startup sign in autostart boot update updates upgrade version new release download install check",
     SettingsApp::tab_settings_general,
 );
 

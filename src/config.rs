@@ -2275,6 +2275,10 @@ pub struct AppConfig {
     /// refreshed against this flag on every launch.
     #[serde(default)]
     pub launch_on_startup: bool,
+    /// Look for a new Venu once a day (Preferences › General › Updates).
+    /// Nothing installs until the user presses Update.
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
     /// How smoothly the overlays animate. Missing from files written before
     /// it existed, which therefore match the screen.
     #[serde(default)]
@@ -2310,6 +2314,7 @@ impl Default for AppConfig {
             flash: FlashConfig::default(),
             settings_window: SettingsWindowConfig::default(),
             launch_on_startup: false,
+            check_for_updates: true,
             frame_rate: FrameRateConfig::default(),
         }
     }
