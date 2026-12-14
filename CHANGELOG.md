@@ -4,6 +4,8 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### New
 - **Smoother animation on fast screens.** The notch, banner and flash now
   animate at your screen's refresh rate, such as 120, 144 or 240 Hz, instead
