@@ -1155,6 +1155,9 @@ impl<Num: Numeric> egui::Widget for Slider<'_, Num> {
 
 // -- tabs ----------------------------------------------------------------
 
+/// Room either side of a tab's label inside its hover pill.
+const TAB_PILL_PAD_X: f32 = 10.0;
+
 /// A row of text tabs over a hairline, with an accent underline that glides
 /// to the picked tab. Returns the index clicked this frame, if it is a
 /// different one.
@@ -1183,12 +1186,14 @@ pub fn tabs(
             let lit = ctx.animate_bool_with_time(id.with(("lit", index)), index == picked, 0.14);
             let hover =
                 ctx.animate_bool_with_time(id.with(("hover", index)), response.hovered(), 0.1);
-            // A faint pill under the pointer, inside the tab's own cell.
+            // A faint pill under the pointer, with room either side of the
+            // label. It reaches into the gap between tabs but leaves 8 px
+            // of it, so neighbouring pills never touch.
             if hover > 0.0 {
                 ui.painter().rect_filled(
                     Rect::from_center_size(
                         rect.center() - Vec2::new(0.0, 2.0),
-                        Vec2::new(width, 28.0),
+                        Vec2::new(width + 2.0 * TAB_PILL_PAD_X, 28.0),
                     ),
                     Rounding::same(6.0),
                     theme::surface().gamma_multiply(hover * (1.0 - lit)),

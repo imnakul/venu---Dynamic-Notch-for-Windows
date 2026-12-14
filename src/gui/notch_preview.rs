@@ -1112,15 +1112,23 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
     let inner = painter.with_clip_rect(body.intersect(frame));
 
     // -- hover and wheel over the notch --------------------------------------
-    let notch = ui
-        .interact(body, stage_id().with("notch"), Sense::hover())
-        .on_hover_text("Scroll to change widget");
+    let notch = ui.interact(body, stage_id().with("notch"), Sense::hover());
+    // The hint belongs to the resting notch; open, it would sit over the
+    // panel's own content.
+    let notch = if !state.open() && t < 0.01 {
+        notch.on_hover_text("Scroll to change widget")
+    } else {
+        notch
+    };
     notch.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Notch preview"));
-    let over = notch.hovered() && !input.blocked;
+    // Over the notch by position, not by widget. The transport buttons on an
+    // open notch take the pointer's hover, so asking the notch closed it
+    // under them, the buttons went, it opened again, and it stuck halfway.
+    let over = ui.rect_contains_pointer(body.intersect(frame)) && !input.blocked;
     // Resolve the hovered segment before expansion removes its hit area.
     if !state.open() && t < 0.01 && over && cfg.notch.split.open_hovered {
-        state.hover_face = notch
-            .hover_pos()
+        state.hover_face = ctx
+            .pointer_hover_pos()
             .and_then(|pos| {
                 match layout::pill_part(pos.x, body.left(), body.right(), left, right) {
                     layout::PillPart::Left => targets[0],

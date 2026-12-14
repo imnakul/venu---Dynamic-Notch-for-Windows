@@ -31,7 +31,7 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 | Dropdown | `controls::combo`, `controls::choice`, `controls::pick` | Chevron flips when open; selected row shows an accent tick. |
 | Text box | `controls::field`, `controls::area` | Shared margin `FIELD_MARGIN`. |
 | Slider | `controls::Slider` | Thin rail, accent fill, white knob, value box on the right. |
-| Tabs | `controls::tabs` | Underline under the current tab. |
+| Tabs | `controls::tabs` | Underline under the current tab; hover pill reaches 10 px past each side of the label. |
 | Colour | `color_picker::color_picker_button` | Same height, corners and outline as a dropdown. |
 
 ## Sizes
@@ -50,6 +50,9 @@ controls look milky. The window and cards stay glass with the accent tint; cards
   in `text_primary`, the same as Appearance's own headings.
 - A feature not yet tried can carry a small accent **New** pill over
   the top-right corner of its control, until it is first used.
+- **Sidebar:** the pages, then a `divider` hairline and Preferences, which
+  shapes the whole Settings window rather than one feature. The bottom
+  holds only Star on GitHub and the version, greeting and heart line.
 
 ## Motion
 

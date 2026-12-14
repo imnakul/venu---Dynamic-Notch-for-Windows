@@ -9,8 +9,10 @@ What's new in each version of Venu, written for the people who use it.
   even with Banner off. Banner uses the same message when enabled.
 - **New View for Settings.** The notch's settings are split into
   **Appearance** (Shape, Surface, Typography, Effects), **Layout** and
-  **Behaviour**, with Banner and Flash grouped under **On screen** and
-  **Preferences** at the bottom. Every page works like Appearance: one tab
+  **Behaviour**, with Banner and Flash grouped under **On screen**.
+  **Preferences** comes last in the page list, under a thin line, as it
+  applies to the whole Settings window; the bottom of the sidebar keeps
+  only **Star on GitHub**, the greeting and the version. Every page works like Appearance: one tab
   per part, bold headings, and settings laid out flat on the page instead
   of in folds and panels. A small **New** badge marks the view switcher
   centred above the settings content until you first switch views.
@@ -76,6 +78,14 @@ What's new in each version of Venu, written for the people who use it.
   window too, not just the switch.
 - A shape you were hovering on another tab no longer stays stuck on the
   notch preview.
+- The notch opens on hover again while another app keeps an invisible
+  full-screen layer on screen, such as a screen dimmer. Venu now pauses
+  hover only for an exclusive game, presentation mode, or the app you are
+  using filling the notch's screen.
+- Hovering the middle of the notch preview no longer leaves it stuck
+  halfway open with two faces on top of each other, and the
+  "Scroll to change widget" hint no longer covers the open preview.
+- Hovering a tab shows its highlight with room either side of the name.
 - Settings no longer shows the close delay twice, in either view. It lives
   under Controls › Close › **After**, where it applies, and search finds it
   there. New View's Behaviour page calls its first section **General**.

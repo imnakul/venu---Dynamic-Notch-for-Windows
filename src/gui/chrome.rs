@@ -334,7 +334,7 @@ impl SettingsApp {
 
     /// The navigation rail: the notch as a collapsible row with its pages
     /// under it, then the Banner and Flash. Only features that are switched
-    /// on are listed. Settings is drawn on its own, pinned to the bottom.
+    /// on are listed. Preferences comes last, under a hairline.
     pub(super) fn draw_nav(
         ui: &mut egui::Ui,
         active: usize,
@@ -444,6 +444,36 @@ impl SettingsApp {
             if clicked {
                 picked = Some(index);
             }
+        }
+
+        // Preferences shapes the whole Settings window rather than one
+        // feature, so a quiet hairline sets it apart from the pages above.
+        ui.add_space(10.);
+        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
+        let inset = if RAIL_COMPACT.with(|c| c.get()) {
+            8.
+        } else {
+            12.
+        };
+        ui.painter().hline(
+            egui::Rangef::new(line.left() + inset, line.right() - inset),
+            line.center().y,
+            Stroke::new(1., theme::divider()),
+        );
+        ui.add_space(10.);
+        let prefs = prefs_page(view);
+        let (rect, clicked) = Self::rail_row(
+            ui,
+            Some(Icon::Gear),
+            pages_for(view)[prefs].title,
+            None,
+            active == prefs,
+        );
+        if active == prefs {
+            target = Some(rect);
+        }
+        if clicked {
+            picked = Some(prefs);
         }
 
         if let Some(target) = target {
@@ -558,25 +588,6 @@ impl SettingsApp {
                 Color32::from_rgb(255, 118, 147)
             },
         );
-    }
-
-    /// Settings stays above the footer when navigation scrolls.
-    pub(super) fn draw_settings_row(ui: &mut egui::Ui, active: usize, view: SettingsView) -> bool {
-        let hover = ui.painter().add(egui::Shape::Noop);
-        let pill = ui.painter().add(egui::Shape::Noop);
-        let selected = active == prefs_page(view);
-        let (rect, clicked) = Self::rail_row(
-            ui,
-            Some(Icon::Gear),
-            pages_for(view)[prefs_page(view)].title,
-            None,
-            selected,
-        );
-        if selected {
-            Self::paint_rail_pill(ui, pill, rect, "settings_pill");
-        }
-        Self::paint_rail_hover(ui, hover, "settings_hover");
-        clicked
     }
 
     /// A small chevron that turns from pointing right (closed) to pointing

@@ -1785,11 +1785,9 @@ impl SettingsApp {
                 }
                 ui.add_space(if compact { 6. } else { 10. });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    // The bottom holds only Star on GitHub and the sign-off;
+                    // Preferences is the last row of the rail above.
                     Self::sidebar_footer(ui, compact);
-                    if Self::draw_settings_row(ui, self.active, view) {
-                        self.active = prefs_page(view);
-                        self.query.clear();
-                    }
                     ui.add_space(6.);
                     Self::github_card(ui, compact);
                     ui.add_space(10.);

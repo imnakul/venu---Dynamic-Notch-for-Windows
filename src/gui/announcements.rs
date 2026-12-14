@@ -65,7 +65,7 @@ pub const UNRELEASED: &[Announcement] = &[
         version: "",
         date: "",
         title: "Three ways to view Settings",
-        body: "The New badge marks the view switcher above your settings. In New View every page has tabs, like Appearance. Experimental puts the preview beside the controls on wide windows. Star on GitHub opens Venu’s project page from the sidebar.",
+        body: "The New badge marks the view switcher above your settings. In New View every page has tabs, like Appearance. Experimental puts the preview beside the controls on wide windows. Preferences now sits with the pages, under a thin line, and Star on GitHub opens Venu’s project page from the bottom of the sidebar.",
         action: "Explore Settings",
         target: ControlId("settings.view"),
     },

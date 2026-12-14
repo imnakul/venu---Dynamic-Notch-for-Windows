@@ -30,20 +30,21 @@ use std::time::{Duration, Instant};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetDC, GetMonitorInfoW, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER,
-    BLENDFUNCTION, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, AC_SRC_ALPHA,
+    AC_SRC_OVER, BLENDFUNCTION, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS, VK_BACK, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, SHQueryUserNotificationState, HDROP, QUNS_BUSY,
+    DragAcceptFiles, DragFinish, DragQueryFileW, SHQueryUserNotificationState, HDROP,
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, LoadCursorW, RegisterClassW,
-    SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetForegroundWindow,
+    GetSystemMetrics, GetWindowRect, IsZoomed, LoadCursorW, RegisterClassW, SetCursor,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
     GWL_EXSTYLE, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CHAR,
     WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_NCHITTEST, WM_SETCURSOR,
@@ -283,6 +284,45 @@ fn override_or(value: u32, base: f32, floor: f32) -> f32 {
 
 /// Height of what a pod draws: one line or an icon.
 const POD_CONTENT_H: f32 = 18.0;
+
+/// Whether the window in front fills the monitor `notch` is on, the way a
+/// full-screen video or game does. The desktop and taskbar never count.
+unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
+    let front = GetForegroundWindow();
+    if front.is_invalid() || front == notch {
+        return false;
+    }
+    let mut class = [0u16; 32];
+    let len = GetClassNameW(front, &mut class).max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..len.min(class.len())]);
+    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+        return false;
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(front, &mut rect).is_err() {
+        return false;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = MonitorFromWindow(notch, MONITOR_DEFAULTTONEAREST);
+    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+        return false;
+    }
+    fills_monitor(rect, info.rcMonitor, IsZoomed(front).as_bool())
+}
+
+/// A window fills a monitor when it covers all of it. A maximised window
+/// never does: it keeps its title bar, and it reaches the screen's edges
+/// only when the taskbar hides itself.
+fn fills_monitor(window: RECT, monitor: RECT, maximised: bool) -> bool {
+    !maximised
+        && window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
 
 /// Height of what a slide draws on the resting pill, in pixels, so padding
 /// can be kept above and below it. Zero for a picture, which fills the pill.
@@ -972,18 +1012,21 @@ impl NotchWindow {
     }
 
     /// Re-read whether a full-screen app is in front, at most once a second.
+    ///
+    /// Windows' own "busy" answer is not used: any invisible overlay that
+    /// covers the screen (a screen dimmer, a game bar, another app's
+    /// click-through layer) sets it, which switched hover off for good.
+    /// Only an exclusive game, presentation mode, or the app you are using
+    /// filling the notch's screen counts.
     fn refresh_fullscreen(&mut self) {
         if self.fullscreen_read_at.elapsed() < FULLSCREEN_REFRESH {
             return;
         }
         self.fullscreen_read_at = Instant::now();
-        self.fullscreen = unsafe { SHQueryUserNotificationState() }
-            .map(|state| {
-                state == QUNS_BUSY
-                    || state == QUNS_RUNNING_D3D_FULL_SCREEN
-                    || state == QUNS_PRESENTATION_MODE
-            })
-            .unwrap_or(false);
+        let exclusive = unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| {
+            state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
+        });
+        self.fullscreen = exclusive || unsafe { foreground_fills_monitor(self.hwnd) };
     }
 
     /// Whether a slide of `kind` is on screen as the resting face (or a split
@@ -2580,6 +2623,27 @@ impl Drop for NotchWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_covering_the_whole_monitor_is_full_screen() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let screen = rect(0, 0, 2560, 1440);
+        // A borderless video or game.
+        assert!(fills_monitor(rect(0, 0, 2560, 1440), screen, false));
+        // A maximised browser stops at the taskbar...
+        assert!(!fills_monitor(rect(-8, 20, 2568, 1382), screen, true));
+        // ...and does not count even when the taskbar hides itself.
+        assert!(!fills_monitor(rect(-8, -8, 2568, 1448), screen, true));
+        // A full-screen app on the other monitor.
+        assert!(!fills_monitor(rect(2560, 0, 5120, 1440), screen, false));
+        // An ordinary window.
+        assert!(!fills_monitor(rect(200, 100, 1400, 900), screen, false));
+    }
 
     #[test]
     fn pill_padding_grows_only_slides_that_need_it() {
