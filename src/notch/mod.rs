@@ -8,6 +8,7 @@
 //! * [`battery`]  — charging and low-battery toasts
 //! * [`calendar`] — the iCal feed behind the Calendar slide
 //! * [`effects`]  — the periodic border effects
+//! * [`frame`]    — the silhouette, segments and pods for one frame
 //! * [`state`]   — what is shown, how open it is, what is being typed
 //! * [`geom`]    — the silhouette and its path
 //! * [`hook`]    — the wheel hook, parked on its own thread
@@ -27,6 +28,7 @@ pub mod battery;
 pub mod calendar;
 pub mod clipboard;
 pub mod effects;
+pub mod frame;
 pub mod geom;
 pub mod hook;
 pub mod keys;

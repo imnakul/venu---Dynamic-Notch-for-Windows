@@ -53,17 +53,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{
-    AppConfig, BorderEffectConfig, InputConfig, MediaConfig, MouseTrigger, NotchAlign, NotchTheme,
-    SlideKind,
+    AppConfig, BorderEffectConfig, InputConfig, MouseTrigger, NotchAlign, NotchTheme, SlideKind,
 };
-use crate::notch::anim::{lerp, smoothstep};
+use crate::notch::anim::smoothstep;
 use crate::notch::audio::{self, AudioMeter};
 use crate::notch::backdrop;
+use crate::notch::frame::{self, slide_collapsed_size, slide_expanded_size};
 use crate::notch::geom::NotchShape;
 use crate::notch::hook;
 use crate::notch::layout::{self, Hit, PillPart, PodCandidates, PodKind, Target};
 use crate::notch::menu::{glyph, Half, MenuCommand, MenuRow, MenuView};
-use crate::notch::paint::{clock_key, Motion, Painter, PodDraw, Scene, SegmentDraw};
+use crate::notch::paint::{clock_key, Motion, Painter, Scene};
 use crate::notch::state::{Badge, NotchState};
 use crate::notch::surface::D2DSurface;
 use crate::notch::theme;
@@ -133,10 +133,6 @@ const PAUSE_UNTIL_RESUMED: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 
 /// "Pause hover" from the menu.
 const PAUSE_FOR_AN_HOUR: Duration = Duration::from_secs(60 * 60);
-
-/// How much the closed pill grows under the cursor, in pixels.
-const PEEK_GROW_W: f32 = 10.0;
-const PEEK_GROW_H: f32 = 2.0;
 
 /// How often full-screen state is re-read for the hover rule.
 const FULLSCREEN_REFRESH: Duration = Duration::from_secs(1);
@@ -271,20 +267,6 @@ pub fn monitor_rects() -> Vec<RECT> {
 // Window
 // ---------------------------------------------------------------------------
 
-/// Where the window sits on screen and where the slab sits inside it.
-/// Resolve one override against the value it falls back to. Zero means
-/// "inherit", which is what every per-slide size field stores when untouched.
-fn override_or(value: u32, base: f32, floor: f32) -> f32 {
-    if value > 0 {
-        (value as f32).max(floor)
-    } else {
-        base
-    }
-}
-
-/// Height of what a pod draws: one line or an icon.
-const POD_CONTENT_H: f32 = 18.0;
-
 /// Whether the window in front fills the monitor `notch` is on, the way a
 /// full-screen video or game does. The desktop and taskbar never count.
 unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
@@ -324,91 +306,7 @@ fn fills_monitor(window: RECT, monitor: RECT, maximised: bool) -> bool {
         && window.bottom >= monitor.bottom
 }
 
-/// Height of what a slide draws on the resting pill, in pixels, so padding
-/// can be kept above and below it. Zero for a picture, which fills the pill.
-pub(crate) fn pill_content_height(cfg: &AppConfig, slide: SlideKind) -> f32 {
-    match slide {
-        SlideKind::Wallpaper => 0.0,
-        // A small label over a large value.
-        SlideKind::Stats => 28.0,
-        // Moving text has its own font size.
-        SlideKind::Marquee => (cfg.marquee.pill_font(theme::SIZE_PILL) * 1.35).ceil(),
-        // One line of pill text.
-        _ => 18.0,
-    }
-}
-
-/// Collapsed size a single slide wants, in pixels.
-///
-/// The moving-text slide can ask for its own: a scrolling line needs width to
-/// be readable in a way a clock does not. Because this is blended across the
-/// carousel, scrolling between slides while the notch is open resizes it
-/// smoothly rather than snapping when it finally closes. The height is never
-/// less than the slide's content plus the pill padding.
-fn slide_collapsed_size(cfg: &AppConfig, slide: SlideKind) -> (f32, f32) {
-    let base_w = cfg.notch.collapsed_width as f32;
-    let base_h = cfg.notch.collapsed_height as f32;
-    let padded = cfg
-        .notch
-        .padded_pill_height(pill_content_height(cfg, slide));
-
-    let (w, h) = match slide {
-        SlideKind::Marquee => (
-            override_or(cfg.marquee.collapsed_width, base_w, 40.0),
-            override_or(cfg.marquee.collapsed_height, base_h, 16.0),
-        ),
-        // Three metrics need enough room to breathe even when the ordinary
-        // collapsed pill is configured for a clock or a short status line.
-        SlideKind::Stats => (base_w.max(260.0), base_h.max(30.0)),
-        // Room for the wave, the title and three music controls.
-        SlideKind::Media => (base_w.max(300.0), base_h),
-        _ => (base_w, base_h),
-    };
-    (w, h.max(padded))
-}
-
-/// Expanded size a single slide wants, in pixels.
-///
-/// A photo wants a different aspect ratio than a line of text does, and a long
-/// line of text wants a different one again. `0` means "inherit". The floor is
-/// the slide's own collapsed size, so an override can never ask the panel to
-/// open smaller than the pill it grew out of.
-fn slide_expanded_size(cfg: &AppConfig, slide: SlideKind) -> (f32, f32) {
-    let (min_w, min_h) = slide_collapsed_size(cfg, slide);
-    let base_w = (cfg.notch.expanded_width as f32).max(min_w);
-    let base_h = (cfg.notch.expanded_height as f32).max(min_h);
-
-    match slide {
-        SlideKind::Wallpaper => (
-            override_or(cfg.wallpaper.panel_width, base_w, min_w),
-            override_or(cfg.wallpaper.panel_height, base_h, min_h),
-        ),
-        SlideKind::Marquee => (
-            override_or(cfg.marquee.panel_width, base_w, min_w),
-            override_or(cfg.marquee.panel_height, base_h, min_h),
-        ),
-        // Leave enough height for the overview heading, three values and the
-        // power/memory footer, while still allowing the width to follow the
-        // user's chosen notch size.
-        SlideKind::Stats => (base_w.max(min_w), base_h.max(164.0)),
-        // The player is centred and stacked: narrower and taller than the
-        // other pages unless the user sized it themselves.
-        SlideKind::Media => (
-            override_or(
-                cfg.notch.media.panel_width,
-                MediaConfig::AUTO_WIDTH.max(min_w),
-                min_w,
-            ),
-            override_or(
-                cfg.notch.media.panel_height,
-                MediaConfig::AUTO_HEIGHT.max(min_h),
-                min_h,
-            ),
-        ),
-        _ => (base_w, base_h),
-    }
-}
-
+/// Where the window sits on screen and where the slab sits inside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placement {
     x: i32,
@@ -747,91 +645,14 @@ impl NotchWindow {
         }
     }
 
-    /// Footprint for the slide currently under the carousel, blended across the
-    /// two it sits between so per-slide sizes animate with the slide rather
-    /// than snapping when the spring settles.
-    fn blended_size(
-        &self,
-        cfg: &AppConfig,
-        of: fn(&AppConfig, SlideKind) -> (f32, f32),
-    ) -> (f32, f32) {
-        let slides = cfg.notch.effective_slides();
-        let last = slides.len().saturating_sub(1) as f32;
-        let pos = self.state.carousel.value.clamp(0.0, last);
-
-        let i0 = pos.floor() as usize;
-        let i1 = (i0 + 1).min(slides.len() - 1);
-        let f = pos - i0 as f32;
-
-        let (w0, h0) = of(cfg, slides[i0]);
-        let (w1, h1) = of(cfg, slides[i1]);
-
-        (lerp(w0, w1, f), lerp(h0, h1, f))
-    }
-
     /// The silhouette for the current expansion, in window-local coordinates.
     fn current_shape(&self, cfg: &AppConfig) -> NotchShape {
-        let t = self.state.expand.value.clamp(0.0, 1.0);
-
-        let (open_w, open_h) = self.blended_size(cfg, slide_expanded_size);
-        let (shut_w, shut_h) = self.blended_size(cfg, slide_collapsed_size);
-
-        // Split segments widen the resting pill either side of its face, and
-        // the panel never opens narrower than the pill it grows out of.
-        let (split_l, split_r) = self.state.split_widths();
-        let shut_w = shut_w + split_l + split_r;
-        // A side segment shares the pill's height, so its content gets the
-        // same padding, growing in as the segment does.
-        let shut_h = self.state.split.iter().fold(shut_h, |h, slot| {
-            slot.shown.map_or(h, |kind| {
-                let want = cfg.notch.padded_pill_height(pill_content_height(cfg, kind));
-                h.max(lerp(h, want, slot.amount()))
-            })
-        });
-        let open_w = open_w.max(shut_w);
-
-        let tp = self.state.toast_progress.value.clamp(0.0, 1.0);
-        let toast_w = 380.0;
-        let toast_h = 44.0;
-        let base_w = lerp(shut_w, toast_w, tp);
-        let base_h = lerp(shut_h, toast_h, tp);
-
-        // The closed pill grows a touch under the cursor (see `peek`).
-        let peek = self.state.peek.value.clamp(0.0, 1.2) * (1.0 - t);
-        let base_w = base_w + PEEK_GROW_W * peek;
-        let base_h = base_h + PEEK_GROW_H * peek;
-
-        let w = lerp(base_w, open_w, t);
-        let h = lerp(base_h, open_h, t);
-
-        // Roundness and shoulders come from Appearance > Shape; the defaults
-        // are the original constants.
-        let look = &cfg.notch.shape;
-        let radius_bottom = look.radius_at(base_h, t);
-
-        // Fused to the bezel: square top with concave shoulders, open or shut.
-        // The shoulders grow with the panel so they stay in proportion;
-        // rounding the top corners off instead would leave two slivers of
-        // desktop between the panel and the screen edge. Detached: a plain
-        // floating panel rounded on all four corners.
-        let attached = cfg.notch.offset_y <= 0;
-        let (flare, radius_top) = if attached {
-            (look.shoulder_at(t), 0.0)
-        } else {
-            (0.0, radius_bottom)
-        };
-
-        NotchShape {
-            left: self.placement.center_x - w * 0.5,
-            top: self.placement.top,
-            right: self.placement.center_x + w * 0.5,
-            bottom: self.placement.top + h,
-            radius_top,
-            radius_bottom,
-            flare,
-            ..NotchShape::default()
-        }
-        .styled(look, t)
+        frame::shape(
+            cfg,
+            &self.state,
+            self.placement.center_x,
+            self.placement.top,
+        )
     }
 
     /// The part of the layout frame the painter actually touches: the
@@ -844,11 +665,7 @@ impl NotchWindow {
     /// largest panel any slide could open put a black slab the size of the
     /// open panel into every screenshot, even while the notch sat collapsed.
     fn visible_rect(&self, shape: &NotchShape, scene: &Scene) -> RECT {
-        // +2 for the rounding either side of the fractional shape edges, with safety margin for neon bloom.
-        // The shoulders stick out past the sides by their own reach.
-        let reach = (theme::shadow_spread(self.state.expand.value) * 1.25 + 2.0)
-            .max(shape.flare + 2.0)
-            .max(18.0);
+        let reach = frame::reach(self.state.expand.value, shape);
 
         // Pods sit beside the slab, so the window takes them in too.
         let (mut l, mut r) = (shape.left, shape.right);
@@ -881,66 +698,7 @@ impl NotchWindow {
 
     /// Split segments and pods for this frame, laid out against `shape`.
     fn build_scene(&self, cfg: &AppConfig, shape: &NotchShape) -> Scene {
-        let mut scene = Scene::default();
-
-        let (split_l, split_r) = self.state.split_widths();
-        if let Some(kind) = self.state.split[0].visible() {
-            scene.segments[0] = Some(SegmentDraw {
-                kind,
-                left: shape.left,
-                right: shape.left + split_l,
-                alpha: self.state.split[0].amount(),
-            });
-        }
-        if let Some(kind) = self.state.split[1].visible() {
-            scene.segments[1] = Some(SegmentDraw {
-                kind,
-                left: shape.right - split_r,
-                right: shape.right,
-                alpha: self.state.split[1].amount(),
-            });
-        }
-
-        let pod_shoulder = layout::pod_shoulder(shape.flare);
-        for (i, slot) in self.state.pods.iter().enumerate() {
-            let Some(kind) = slot.visible() else {
-                continue;
-            };
-            let amount = slot.amount();
-            let (left, right) = layout::pod_span(
-                i,
-                amount,
-                shape.left,
-                shape.right,
-                shape.flare,
-                kind.width(),
-                pod_shoulder,
-            );
-            // A pod is the pill's satellite: same height and corners as the
-            // resting pill, its own smaller shoulders.
-            // Pods hold one line or an icon, padded like the pill.
-            let pill_h = (cfg.notch.collapsed_height as f32)
-                .max(cfg.notch.padded_pill_height(POD_CONTENT_H));
-            let radius = cfg.notch.shape.radius_at(pill_h, 0.0);
-            let floating = shape.flare <= 0.5;
-            scene.pods[i] = Some(PodDraw {
-                kind,
-                // Pods share the corners and slant, never the tab.
-                shape: NotchShape {
-                    left,
-                    top: shape.top,
-                    right,
-                    bottom: shape.top + pill_h,
-                    radius_top: if floating { radius } else { 0.0 },
-                    radius_bottom: radius,
-                    flare: if floating { 0.0 } else { pod_shoulder },
-                    ..NotchShape::default()
-                }
-                .styled(&cfg.notch.shape, 1.0),
-                alpha: amount,
-            });
-        }
-        scene
+        frame::scene(cfg, &self.state, shape)
     }
 
     /// Re-read what pods could show, at most every [`POD_POLL`].
@@ -1032,36 +790,13 @@ impl NotchWindow {
     /// Whether a slide of `kind` is on screen as the resting face (or a split
     /// segment) and as part of the open panel, matching the painter's fades.
     fn slide_shows(&self, cfg: &AppConfig, kind: SlideKind) -> (bool, bool) {
-        let slides = cfg.notch.effective_slides();
-        let position = self.state.carousel.value;
-        let expand = self.state.expand.value;
-        let collapsed_visible = 1.0 - smoothstep(0.02, 0.30, expand) > 0.004;
-        let expanded_alpha = smoothstep(0.42, 0.96, expand);
-        let collapsed = collapsed_visible
-            && (slides.get(self.state.active) == Some(&kind) || self.state.split_shows(kind));
-        let expanded = expanded_alpha > 0.004
-            && slides.iter().enumerate().any(|(index, slide)| {
-                *slide == kind
-                    && (index as f32 - position).abs() <= 1.05
-                    && expanded_alpha
-                        * (1.0 - (index as f32 - position).abs())
-                            .clamp(0.0, 1.0)
-                            .powf(1.4)
-                        > 0.006
-            });
-        (collapsed, expanded)
+        frame::slide_shows(cfg, &self.state, kind)
     }
 
     /// Whether any music wave is on screen: the media pod, the Now Playing
     /// face on the pill, or the open player.
     fn wave_on_screen(&self, cfg: &AppConfig, scene: &Scene) -> bool {
-        let pod = scene
-            .pods
-            .iter()
-            .flatten()
-            .any(|pod| pod.kind == PodKind::Media && pod.alpha > 0.01);
-        let (collapsed, expanded) = self.slide_shows(cfg, SlideKind::Media);
-        pod || collapsed || expanded
+        frame::wave_on_screen(cfg, &self.state, scene)
     }
 
     /// Keep the shortcuts registered with Windows in step with the settings.
