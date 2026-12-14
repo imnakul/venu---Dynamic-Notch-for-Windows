@@ -376,3 +376,68 @@ impl SettingsApp {
         });
     }
 }
+
+impl SettingsApp {
+    /// How smoothly the overlays animate: match the screen (the default), a
+    /// custom rate up to the screen's, and a 60 fps battery cap over both.
+    pub(super) fn tab_settings_animation(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        use crate::config::{FrameRateConfig, FrameRateMode};
+
+        let screen =
+            FrameRateConfig::screen_fps(crate::frame_rate::screen_hz(cx.cfg.notch.monitor_index));
+        let rate = &mut cx.cfg.frame_rate;
+
+        let match_label = format!("Match screen ({screen} Hz)");
+        let options = [
+            (FrameRateMode::MatchScreen, match_label.as_str()),
+            (FrameRateMode::Custom, "Custom"),
+        ];
+        let help = format!(
+            "How often the notch, banner and flash redraw while they move. Now {} fps.",
+            rate.target_fps(screen)
+        );
+        Self::row_select(ui, "Frame rate", Some(&help), |ui| {
+            if let Some(mode) = controls::choice(ui, "frame_rate_mode", rate.mode, &options) {
+                if mode != rate.mode {
+                    rate.mode = mode;
+                    *cx.changed = true;
+                }
+            }
+        });
+
+        if rate.mode == FrameRateMode::Custom {
+            let help = format!(
+                "From {} fps up to your screen's {screen} Hz. Higher looks smoother and uses more power.",
+                FrameRateConfig::MIN_FPS
+            );
+            Self::row_stacked(ui, "Custom rate", Some(&help), |ui| {
+                // Shown within this screen's range. The saved value is kept
+                // as chosen, so a faster screen later gets it back.
+                let mut fps = rate.custom_fps.clamp(FrameRateConfig::MIN_FPS, screen);
+                if ui
+                    .add(
+                        controls::Slider::new(&mut fps, FrameRateConfig::MIN_FPS..=screen)
+                            .suffix(" fps"),
+                    )
+                    .changed()
+                {
+                    rate.custom_fps = fps;
+                    *cx.changed = true;
+                }
+            });
+        }
+
+        Self::setting_row(
+            ui,
+            "Save battery",
+            Some("Limits animation to 60 fps, whichever rate is chosen above."),
+            40.,
+            12.,
+            |ui| {
+                if ui.toggle(&mut rate.save_battery, "").changed() {
+                    *cx.changed = true;
+                }
+            },
+        );
+    }
+}

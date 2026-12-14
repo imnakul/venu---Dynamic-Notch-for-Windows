@@ -2367,3 +2367,77 @@ fn whats_new_scrollbar_sits_beside_the_cards_not_on_them() {
         "the bar stays inside the panel"
     );
 }
+
+/// Every text drawn by one frame of `draw` in a plain window.
+fn texts_of(cfg: &mut AppConfig, draw: fn(&mut egui::Ui, &mut PageCtx<'_>)) -> Vec<String> {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut changed = false;
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut recording = None;
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                draw(
+                    ui,
+                    &mut PageCtx {
+                        cfg,
+                        changed: &mut changed,
+                        preview: &mut preview,
+                        native_notification_action: &mut action,
+                        recording_hotkey: &mut recording,
+                    },
+                );
+            });
+        });
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+    }
+    assert!(!changed, "drawing alone never edits the config");
+    texts
+}
+
+#[test]
+fn frame_rate_section_matches_the_screen_and_offers_custom_and_battery() {
+    let mut cfg = AppConfig::default();
+    let texts = texts_of(&mut cfg, SettingsApp::tab_settings_animation);
+    let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+    assert!(has("Frame rate") && has("Save battery"), "{texts:?}");
+    assert!(has("Match screen ("), "the default names the screen's rate");
+    assert!(!has("Custom rate"), "no slider until Custom is picked");
+
+    cfg.frame_rate.mode = crate::config::FrameRateMode::Custom;
+    let texts = texts_of(&mut cfg, SettingsApp::tab_settings_animation);
+    assert!(texts.iter().any(|t| t == "Custom rate"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains(" fps")), "{texts:?}");
+}
+
+#[test]
+fn frame_rate_section_is_found_by_fps_and_shows_the_live_rate() {
+    let cfg = AppConfig::default();
+    for view in [SettingsView::Old, SettingsView::New] {
+        let pages = pages_for(view);
+        for query in ["fps", "refresh rate", "battery", "smooth"] {
+            let hits = finder::search_in(view, query, &cfg);
+            assert!(
+                hits.iter()
+                    .any(|&(p, s)| pages[p].sections[s].id == SectionId::Animation),
+                "{view:?} {query}"
+            );
+        }
+    }
+    let section = sections::PREFERENCES
+        .iter()
+        .find(|s| s.id == SectionId::Animation)
+        .unwrap();
+    let value = finder_value(section, &cfg).unwrap();
+    assert!(value.ends_with(" fps"), "{value}");
+}

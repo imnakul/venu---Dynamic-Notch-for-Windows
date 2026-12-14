@@ -447,6 +447,7 @@ pub(super) enum SectionId {
     Features,
     Theme,
     General,
+    Animation,
     Storage,
 }
 
@@ -698,7 +699,8 @@ const NEW_PAGES: &[Page] = &[
             ("Features", 0),
             ("Theme", 1),
             ("General", 2),
-            ("Storage", 3),
+            ("Animation", 3),
+            ("Storage", 4),
         ],
         ..page(
             PageId::Preferences,

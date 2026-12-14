@@ -262,6 +262,13 @@ pub const PREFERENCES: &[Section] = &[
         SettingsApp::tab_settings_general,
     ),
     section(
+        SectionId::Animation,
+        "Animation",
+        "frame rate fps refresh rate hz smooth smoothness fluid choppy laggy stutter 60 90 120 \
+         144 165 240 monitor screen match custom save battery power laptop",
+        SettingsApp::tab_settings_animation,
+    ),
+    section(
         SectionId::Storage,
         "Storage",
         "settings file path config json copy",

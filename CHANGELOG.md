@@ -4,6 +4,17 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+### New
+- **Smoother animation on fast screens.** The notch, banner and flash now
+  animate at your screen's refresh rate, such as 120, 144 or 240 Hz, instead
+  of at most 60 fps. Preferences › Animation offers a **Custom** rate and
+  **Save battery**, which limits animation to 60 fps. A still notch costs
+  nothing extra. (#21)
+
+### Fixed
+- Animation no longer drops to about 30 fps on PCs where Windows' timer is
+  coarse; frames are now timed with a precise timer.
+
 ## [0.8.0] - 2026-12-14
 
 ### New

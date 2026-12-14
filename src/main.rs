@@ -3,6 +3,7 @@ mod config;
 mod flash;
 mod font_families;
 mod fonts;
+mod frame_rate;
 mod gui;
 mod launch;
 mod native_notifications;
@@ -20,12 +21,6 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::FreeConsole;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
-};
-
-/// Frame interval for the overlay thread while something is actually moving.
-const FRAME_MS: u32 = 16;
 
 /// Interval the overlay thread falls back to once nothing is animating.
 ///
@@ -33,9 +28,11 @@ const FRAME_MS: u32 = 16;
 /// same thing it showed a second ago. A tick at this rate reads the cursor,
 /// drains the input bus and advances the springs — all of it arithmetic and a
 /// syscall or two — and paints nothing, so the notch still opens the instant
-/// the cursor reaches it without the process drawing sixty identical frames a
-/// second to sit still.
-const IDLE_POLL_MS: u32 = 32;
+/// the cursor reaches it without the process drawing identical frames at the
+/// screen's refresh rate to sit still. While something moves, the thread
+/// runs at the rate from Preferences › Animation instead (see
+/// [`frame_rate`]).
+const IDLE_POLL: Duration = Duration::from_millis(32);
 
 use config::AppConfig;
 use flash::FlashManager;
@@ -159,6 +156,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
     let mut manager = OverlayManager::new();
     let mut notch = NotchManager::new(Arc::clone(&overlay_config));
     let mut flash = FlashManager::new();
+    let timer = frame_rate::FrameTimer::new();
     let mut last_instant = Instant::now();
     let mut next_tick = last_instant;
 
@@ -185,10 +183,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // every wake lets mouse traffic (or our own window messages) run
         // the animation faster than the intended frame rate.
         if now < next_tick {
-            let wait = (next_tick - now).as_millis() as u32 + 1;
-            unsafe {
-                MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            }
+            timer.wait_until(next_tick);
             continue;
         }
         let dt = now.duration_since(last_instant).as_secs_f32();
@@ -197,18 +192,21 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Each of these reports whether it still has something in flight.
         // None of them do while Venu sits in the tray with the notch shut,
         // which is the state it is in almost all of the time.
-        let mut animating = {
+        let (mut animating, fps) = {
             let cfg = overlay_config.read();
             let overlays = manager.render_tick(&cfg, dt);
             let flashing = flash.tick(&cfg, dt);
-            overlays || flashing
+            (overlays || flashing, frame_rate::target_fps(&cfg))
         };
 
         // Takes its own lock: inline editing writes back into the config.
         animating |= notch.tick(dt);
 
-        let budget = if animating { FRAME_MS } else { IDLE_POLL_MS };
-        next_tick = now + Duration::from_millis(budget as u64);
+        next_tick = if animating {
+            frame_rate::next_deadline(next_tick, now, frame_rate::frame_interval(fps))
+        } else {
+            now + IDLE_POLL
+        };
     }
 }
 

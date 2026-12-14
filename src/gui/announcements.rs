@@ -104,7 +104,15 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[];
+pub const UNRELEASED: &[Announcement] = &[Announcement {
+    id: "smooth-frame-rate",
+    version: "",
+    date: "",
+    title: "Smoother on fast screens",
+    body: "Animation now matches your screen's refresh rate, up to 240 fps. Pick your own rate, or turn on Save battery to hold it at 60.",
+    action: "Open animation settings",
+    target: ControlId("settings.frame_rate"),
+}];
 
 /// How many of `cards` are not in `read`.
 pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {

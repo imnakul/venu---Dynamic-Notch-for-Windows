@@ -191,6 +191,79 @@ impl SettingsTheme {
     }
 }
 
+/// Where the animation frame rate comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FrameRateMode {
+    /// As many frames a second as the notch's screen refreshes.
+    #[default]
+    MatchScreen,
+    /// [`FrameRateConfig::custom_fps`], never above the screen's own rate.
+    Custom,
+}
+
+/// How often the notch, banner and flash redraw while something on them
+/// moves. A still overlay does not redraw at this rate: the overlay thread
+/// drops to a slow poll whenever nothing is in flight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameRateConfig {
+    #[serde(deserialize_with = "or_default")]
+    pub mode: FrameRateMode,
+    /// Frames a second in Custom mode.
+    pub custom_fps: u32,
+    /// Hold animation at [`Self::BATTERY_FPS`] or less, whatever the mode.
+    pub save_battery: bool,
+}
+
+impl FrameRateConfig {
+    pub const MIN_FPS: u32 = 30;
+    /// Painting costs grow with the rate; past this, few eyes or screens
+    /// can tell the difference.
+    pub const MAX_FPS: u32 = 240;
+    pub const BATTERY_FPS: u32 = 60;
+    /// What a screen reporting no rate (`0` or `1`, "hardware default") is
+    /// assumed to run at.
+    pub const FALLBACK_HZ: u32 = 60;
+
+    /// `screen_hz` as a usable rate: a screen that does not report one is
+    /// taken to be 60 Hz, and anything outside the supported range is held
+    /// to it.
+    pub fn screen_fps(screen_hz: u32) -> u32 {
+        let hz = if screen_hz <= 1 {
+            Self::FALLBACK_HZ
+        } else {
+            screen_hz
+        };
+        hz.clamp(Self::MIN_FPS, Self::MAX_FPS)
+    }
+
+    /// Frames a second to animate at on a screen refreshing `screen_hz`
+    /// times a second. Never above the screen: frames it cannot show cost
+    /// power and change nothing.
+    pub fn target_fps(&self, screen_hz: u32) -> u32 {
+        let screen = Self::screen_fps(screen_hz);
+        let fps = match self.mode {
+            FrameRateMode::MatchScreen => screen,
+            FrameRateMode::Custom => self.custom_fps.clamp(Self::MIN_FPS, screen),
+        };
+        if self.save_battery {
+            fps.min(Self::BATTERY_FPS)
+        } else {
+            fps
+        }
+    }
+}
+
+impl Default for FrameRateConfig {
+    fn default() -> Self {
+        Self {
+            mode: FrameRateMode::MatchScreen,
+            custom_fps: 120,
+            save_battery: false,
+        }
+    }
+}
+
 /// Reads a field, falling back to its default for any value this build does
 /// not understand (a file written by a newer Venu, or hand-edited), so one
 /// unfamiliar value never throws the rest of the saved settings away.
@@ -2202,6 +2275,10 @@ pub struct AppConfig {
     /// refreshed against this flag on every launch.
     #[serde(default)]
     pub launch_on_startup: bool,
+    /// How smoothly the overlays animate. Missing from files written before
+    /// it existed, which therefore match the screen.
+    #[serde(default)]
+    pub frame_rate: FrameRateConfig,
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2233,6 +2310,7 @@ impl Default for AppConfig {
             flash: FlashConfig::default(),
             settings_window: SettingsWindowConfig::default(),
             launch_on_startup: false,
+            frame_rate: FrameRateConfig::default(),
         }
     }
 }
