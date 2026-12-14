@@ -8,7 +8,7 @@
 
 use crate::config::{AppConfig, MediaConfig, SlideKind};
 use crate::notch::anim::{lerp, smoothstep};
-use crate::notch::geom::NotchShape;
+use crate::notch::geom::{self, NotchShape};
 use crate::notch::layout::{self, PodKind};
 use crate::notch::paint::{PodDraw, Scene, SegmentDraw};
 use crate::notch::state::NotchState;
@@ -313,9 +313,43 @@ pub fn wave_on_screen(cfg: &AppConfig, state: &NotchState, scene: &Scene) -> boo
     pod || collapsed || expanded
 }
 
+/// Whether Now Playing shows the stacked player, from the size it opens
+/// to. The painter and the click targets both ask here, so they agree at
+/// every point of the opening.
+pub fn media_stacked(cfg: &AppConfig) -> bool {
+    geom::media_stacked(slide_expanded_size(cfg, SlideKind::Media).1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_player_keeps_its_open_layout_while_the_panel_grows() {
+        use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+        let mut cfg = AppConfig::default();
+        assert!(media_stacked(&cfg), "the default player opens stacked");
+        // Partway open the body is still shorter than the stacked minimum.
+        let growing = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 300.0,
+            bottom: 120.0,
+        };
+        assert!(growing.bottom - growing.top < geom::MEDIA_STACKED_MIN_H);
+        let stacked = media_stacked(&cfg);
+        let art = geom::media_art(growing, 1.0, stacked);
+        assert_eq!(
+            (art.left + art.right) * 0.5,
+            150.0,
+            "the art stays centred, not on the left"
+        );
+        let [_, play, _] = geom::media_transport_buttons(growing, stacked);
+        assert_eq!(play.0, 150.0, "the buttons stay centred under it");
+
+        cfg.notch.media.panel_height = 150;
+        assert!(!media_stacked(&cfg), "a short player opens side by side");
+    }
 
     #[test]
     fn shape_spans_the_collapsed_size_at_rest_and_the_expanded_size_open() {

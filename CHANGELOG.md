@@ -70,6 +70,8 @@ What's new in each version of Venu, written for the people who use it.
 - On narrow windows the Settings menu folds to icons, with names on hover.
 
 ### Fixed
+- Opening the music player no longer flashes the album art on the left for
+  a moment before it settles in the centre.
 - Picking a wallpaper image that can't be opened now keeps your current
   picture and says so, instead of showing a blank preview.
 - If Venu can't save your settings, Settings now says so and offers

@@ -559,6 +559,15 @@ pub fn status_list_column(body: D2D_RECT_F) -> crate::notch::layout::Rect {
 /// a shorter one lays art and text out side by side.
 pub const MEDIA_STACKED_MIN_H: f32 = 200.0;
 
+/// Whether Now Playing uses the stacked player, decided by the height of
+/// the fully open panel (see [`slide_body`]). Never by the panel's height
+/// while it grows: that would show the side-by-side player for a moment
+/// on the way to the stacked one.
+pub fn media_stacked(open_panel_height: f32) -> bool {
+    let g = super::theme::GUTTER;
+    open_panel_height - g * 0.72 * 2.0 - 12.0 >= MEDIA_STACKED_MIN_H
+}
+
 /// Previous / play-pause / next centred along the bottom of `area`.
 fn centred_buttons(area: D2D_RECT_F) -> [(f32, f32, f32); 3] {
     let r = 15.0;
@@ -576,10 +585,10 @@ fn centred_buttons(area: D2D_RECT_F) -> [(f32, f32, f32); 3] {
 /// sized to leave room for the text, timeline and buttons below; the width
 /// is the art's own (`aspect` = width / height, 1 for album covers, 16:9 for
 /// videos). Side by side: a square the height of the body.
-pub fn media_art(body: D2D_RECT_F, aspect: f32) -> D2D_RECT_F {
+pub fn media_art(body: D2D_RECT_F, aspect: f32, stacked: bool) -> D2D_RECT_F {
     let w = body.right - body.left;
     let h = body.bottom - body.top;
-    if h >= MEDIA_STACKED_MIN_H {
+    if stacked {
         let art_h = (h - 118.0).clamp(64.0, 320.0);
         let art_w = (art_h * aspect.clamp(0.5, 2.0)).min(w);
         let art_h = art_w / aspect.clamp(0.5, 2.0);
@@ -603,11 +612,11 @@ pub fn media_art(body: D2D_RECT_F, aspect: f32) -> D2D_RECT_F {
 
 /// Where the text, timeline and buttons go beside the art in the side by
 /// side layout; the whole body when stacked.
-pub fn media_text_column(body: D2D_RECT_F) -> D2D_RECT_F {
-    if body.bottom - body.top >= MEDIA_STACKED_MIN_H {
+pub fn media_text_column(body: D2D_RECT_F, stacked: bool) -> D2D_RECT_F {
+    if stacked {
         body
     } else {
-        let art = media_art(body, 1.0);
+        let art = media_art(body, 1.0, false);
         D2D_RECT_F {
             left: art.right + 18.0,
             ..body
@@ -619,8 +628,8 @@ pub fn media_text_column(body: D2D_RECT_F) -> D2D_RECT_F {
 /// (previous / play-pause / next), along the bottom of the text column.
 /// Shared by the painter and the window for the same draw/hit-test reason as
 /// [`NotchShape::pin_button`].
-pub fn media_transport_buttons(body: D2D_RECT_F) -> [(f32, f32, f32); 3] {
-    centred_buttons(media_text_column(body))
+pub fn media_transport_buttons(body: D2D_RECT_F, stacked: bool) -> [(f32, f32, f32); 3] {
+    centred_buttons(media_text_column(body, stacked))
 }
 
 /// The focus timer's reset / start-pause / skip buttons.

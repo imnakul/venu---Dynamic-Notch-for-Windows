@@ -1860,7 +1860,11 @@ impl NotchWindow {
         let body = layout_rect(raw);
         match slide {
             SlideKind::Media => {
-                for (i, button) in geom::media_transport_buttons(raw).into_iter().enumerate() {
+                for (i, button) in
+                    geom::media_transport_buttons(raw, crate::notch::frame::media_stacked(cfg))
+                        .into_iter()
+                        .enumerate()
+                {
                     out.push(Target::round(Hit::Media(i as u8), button));
                 }
             }

@@ -4348,7 +4348,10 @@ impl Painter {
         playing: bool,
         alpha: f32,
     ) {
-        let [prev, toggle, next] = crate::notch::geom::media_transport_buttons(body);
+        let [prev, toggle, next] = crate::notch::geom::media_transport_buttons(
+            body,
+            crate::notch::frame::media_stacked(cfg),
+        );
 
         for (cx, cy, r) in [prev, toggle, next] {
             self.dot(t, cx, cy, r, theme::fade(self.pal.well, alpha * 1.6));
