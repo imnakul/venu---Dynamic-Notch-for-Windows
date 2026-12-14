@@ -4,6 +4,8 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### New
 - **Edit Moving text in Widgets.** Enter your message directly above Motion,
   even with Banner off. Banner uses the same message when enabled.

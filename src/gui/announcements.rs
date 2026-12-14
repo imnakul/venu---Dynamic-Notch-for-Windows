@@ -20,6 +20,60 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "settings-new-view",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "Three ways to view Settings",
+        body: "The New badge marks the view switcher above your settings. In New View every page has tabs, like Appearance. Experimental puts the preview beside the controls on wide windows. Preferences now sits with the pages, under a thin line, and Star on GitHub opens Venu’s project page from the bottom of the sidebar.",
+        action: "Explore Settings",
+        target: ControlId("settings.view"),
+    },
+    Announcement {
+        id: "settings-stage",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "See your notch on a desktop",
+        body: "The preview is drawn by the notch itself, so every widget, shape and movement matches your desktop, with your real song and stats. Split widgets, activity pods and border effects show there too. Even spacing keeps labels aligned with controls.",
+        action: "Open the preview",
+        target: ControlId("notch.shape.preset"),
+    },
+    Announcement {
+        id: "settings-theme",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "Light, dark or glass Settings",
+        body: "Choose Glass + tint, Dark or Light for the Settings window. The notch keeps its own colours.",
+        action: "Choose a theme",
+        target: ControlId("settings.theme"),
+    },
+    Announcement {
+        id: "settings-sounds-motion",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "Soft sounds and calmer motion",
+        body: "Turn on short, quiet sounds as you change settings, or Reduce motion to swap movement for quick fades.",
+        action: "Open preferences",
+        target: ControlId("settings.sounds"),
+    },
+    Announcement {
+        id: "settings-click-through-way-out",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "A way back from click-through",
+        body: "While clicks pass through the notch, a line under the title bar turns it off or resets your controls in one click, on every page. Both can be undone.",
+        action: "Open controls",
+        target: ControlId("notch.controls.click_through"),
+    },
+    Announcement {
+        id: "widgets-moving-text-message",
+        version: "0.8.0",
+        date: "14 Dec 2026",
+        title: "Edit your notch message in Widgets",
+        body: "Type directly in Moving text without turning on Banner. Both use the same message.",
+        action: "Edit message",
+        target: ControlId("widgets.marquee.options"),
+    },
+    Announcement {
         id: "0.7.0-shapes",
         version: "0.7.0",
         date: "28 Nov 2026",
@@ -50,44 +104,7 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[
-    Announcement {
-        id: "widgets-moving-text-message",
-        version: "",
-        date: "",
-        title: "Edit your notch message in Widgets",
-        body: "Type directly in Moving text without turning on Banner. Both use the same message.",
-        action: "Edit message",
-        target: ControlId("widgets.marquee.options"),
-    },
-    Announcement {
-        id: "settings-new-view",
-        version: "",
-        date: "",
-        title: "Three ways to view Settings",
-        body: "The New badge marks the view switcher above your settings. In New View every page has tabs, like Appearance. Experimental puts the preview beside the controls on wide windows. Preferences now sits with the pages, under a thin line, and Star on GitHub opens Venu’s project page from the bottom of the sidebar.",
-        action: "Explore Settings",
-        target: ControlId("settings.view"),
-    },
-    Announcement {
-        id: "settings-stage",
-        version: "",
-        date: "",
-        title: "See your notch on a desktop",
-        body: "The preview is drawn by the notch itself, so every widget, shape and movement matches your desktop, with your real song and stats. Split widgets, activity pods and border effects show there too. Even spacing keeps labels aligned with controls.",
-        action: "Open the preview",
-        target: ControlId("notch.shape.preset"),
-    },
-    Announcement {
-        id: "settings-click-through-way-out",
-        version: "",
-        date: "",
-        title: "A way back from click-through",
-        body: "While clicks pass through the notch, a line under the title bar turns it off or resets your controls in one click, on every page. Both can be undone.",
-        action: "Open controls",
-        target: ControlId("notch.controls.click_through"),
-    },
-];
+pub const UNRELEASED: &[Announcement] = &[];
 
 /// How many of `cards` are not in `read`.
 pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {
@@ -157,7 +174,7 @@ mod tests {
     #[test]
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
-        assert_eq!(RELEASES.len(), 3);
+        assert_eq!(RELEASES.len(), 9);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));
@@ -170,8 +187,9 @@ mod tests {
         let mut bad = RELEASES[0];
         bad.target = ControlId("nowhere.at.all");
         assert!(validate(&[bad], &[]).is_err());
-        let mut guessed = UNRELEASED[0];
-        guessed.version = "0.8.0";
+        let mut guessed = RELEASES[0];
+        guessed.date = "";
+        guessed.version = "0.9.0";
         assert!(validate(&[], &[guessed]).is_err());
         let mut undated = RELEASES[1];
         undated.date = "";
@@ -181,18 +199,19 @@ mod tests {
     #[test]
     fn release_read_state_counts_marks_once_and_keeps_unknown_ids() {
         let mut read = vec!["from-a-newer-venu".to_owned()];
-        assert_eq!(unread_count(RELEASES, &read), 3);
+        let n = RELEASES.len();
+        assert_eq!(unread_count(RELEASES, &read), n);
         assert!(mark_read(&mut read, "0.7.0-spacing"));
         assert!(!mark_read(&mut read, "0.7.0-spacing"));
-        assert_eq!(unread_count(RELEASES, &read), 2);
+        assert_eq!(unread_count(RELEASES, &read), n - 1);
         assert!(mark_all_read(&mut read, RELEASES));
         assert_eq!(unread_count(RELEASES, &read), 0);
         assert!(read.contains(&"from-a-newer-venu".to_owned()));
-        assert_eq!(read.len(), 4, "each id appended at most once");
+        assert_eq!(read.len(), n + 1, "each id appended at most once");
 
         // A newer release with one new id yields exactly one unread.
         let newer = Announcement {
-            id: "0.8.0-new",
+            id: "0.9.0-new",
             ..RELEASES[0]
         };
         let catalogue = [newer, RELEASES[0], RELEASES[1], RELEASES[2]];

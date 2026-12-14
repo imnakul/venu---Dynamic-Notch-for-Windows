@@ -244,7 +244,7 @@ fn release_read_state_card_targets_land_in_both_views() {
     announcements::mark_read(&mut read, spacing.id);
     assert_eq!(
         announcements::unread_count(announcements::RELEASES, &read),
-        2
+        announcements::RELEASES.len() - 1
     );
 }
 
@@ -252,7 +252,10 @@ fn release_read_state_card_targets_land_in_both_views() {
 fn release_read_state_disabled_feature_card_opens_its_switch_without_enabling() {
     let mut cfg = AppConfig::default();
     cfg.notch.enabled = false;
-    let card = &announcements::RELEASES[0];
+    let card = announcements::RELEASES
+        .iter()
+        .find(|c| c.id == "0.7.0-shapes")
+        .unwrap();
     let dest = navigation::resolve(SettingsView::New, card.target, &cfg).unwrap();
     let (p, _) = navigation::locate(SettingsView::New, &dest).unwrap();
     assert_eq!(NEW_PAGES[p].id, PageId::Preferences);
