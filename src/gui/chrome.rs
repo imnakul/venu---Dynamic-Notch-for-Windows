@@ -663,9 +663,17 @@ impl SettingsApp {
             HEADING.with(|h| h.set(""));
             return;
         }
-        // The section's settings sit on a card, inset from its edges.
         let left = ui.cursor().left();
         let right = left + ui.available_width();
+        if NEW_VIEW.with(|v| v.get()) {
+            // New View matches Appearance: rows edge to edge, no panel.
+            Self::card_begin_flat(ui, left, right);
+            (section.draw)(ui, cx);
+            Self::card_end(ui);
+            HEADING.with(|h| h.set(""));
+            return;
+        }
+        // The section's settings sit on a card, inset from its edges.
         Frame::none()
             .inner_margin(Margin::symmetric(CARD_PAD_X, 0.0))
             .show(ui, |ui| {
@@ -781,6 +789,7 @@ impl SettingsApp {
         page: &Page,
         view: SettingsView,
         unread: usize,
+        new_badge: bool,
     ) -> TitleAction {
         let (bar, _) = ui.allocate_exact_size(
             Vec2::new(
@@ -988,11 +997,30 @@ impl SettingsApp {
                 action = TitleAction::SwitchView(option);
             }
         }
-        Self::gold_star(
-            ui.painter(),
-            egui::pos2(switch.right(), switch.top().max(12.)),
-            10.5,
-        );
+        if new_badge {
+            Self::new_badge(ui.painter(), switch.right_top());
+        }
         action
+    }
+
+    /// A small "New" pill in the accent colour, centred on `corner`, the
+    /// way apps mark a feature that has not been tried yet.
+    fn new_badge(painter: &egui::Painter, corner: egui::Pos2) {
+        let fill = theme::accent();
+        // Dark text on a light accent, white on everything else.
+        let [r, g, b, _] = fill.to_array().map(f32::from);
+        let text = if 0.299 * r + 0.587 * g + 0.114 * b > 160. {
+            Color32::from_rgb(20, 20, 24)
+        } else {
+            Color32::WHITE
+        };
+        let galley = painter.layout_no_wrap("New".to_owned(), theme::semibold(10.), text);
+        let size = galley.size() + Vec2::new(12., 4.);
+        // Pulled in from the corner so it overlaps the switcher's edge and
+        // stays clear of the window's top.
+        let center = corner + Vec2::new(-size.x * 0.25, 2.);
+        let pill = Rect::from_center_size(center, size);
+        painter.rect_filled(pill, Rounding::same(size.y / 2.), fill);
+        painter.galley(pill.center() - galley.size() / 2., galley, text);
     }
 }

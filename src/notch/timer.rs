@@ -206,7 +206,7 @@ pub fn tick(cfg: &TimerConfig, toast_secs: f32) {
     // An empty allow-list lets Venu's own alerts through whatever the user's
     // app filter says.
     notify::global_store().write().push(
-        "Focus Timer",
+        "Focus timer",
         title,
         &body,
         NotificationLevel::Success,

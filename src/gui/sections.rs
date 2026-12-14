@@ -23,7 +23,7 @@ pub const NOTCH_STYLE: Section = section(
     SectionId::NotchStyle,
     "Style",
     "theme surface dark light frosted transparent blurred acrylic glass accent panel \
-     colour color font typeface 24-hour clock collapse delay",
+     colour color font typeface 24-hour clock",
     SettingsApp::tab_notch_style,
 );
 pub const SHAPE: Section = section(
@@ -31,7 +31,8 @@ pub const SHAPE: Section = section(
     "Shape",
     "shape roundness rounded corners radius shoulders curve fused bezel outline border \
      hairline sheen highlight shadow depth pill soft sharp classic preset look tech cut \
-     chamfer ticks slanted slant trapezoid squircle hud brackets bevel tab handle",
+     chamfer ticks slanted slant trapezoid squircle hud brackets bevel tab handle float \
+     floating gap lower down top edge",
     SettingsApp::tab_notch_shape,
 );
 pub const SURFACE: Section = section(
@@ -106,7 +107,7 @@ pub const WIDGETS: &[Section] = &[
     ),
     section(
         SectionId::Widget(SlideKind::Media),
-        "Now Playing",
+        "Now playing",
         "media music player song video youtube spotify wave equaliser equalizer bars \
          album cover thumbnail timeline size",
         SettingsApp::tab_slides_media,
@@ -144,7 +145,7 @@ pub const WIDGETS: &[Section] = &[
     ),
     section(
         SectionId::Widget(SlideKind::Timer),
-        "Focus Timer",
+        "Focus timer",
         "pomodoro focus timer break rounds countdown",
         SettingsApp::tab_slides_timer,
     ),

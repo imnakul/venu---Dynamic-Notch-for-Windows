@@ -132,6 +132,26 @@ impl SettingsApp {
             }
         });
 
+        // New View keeps the float gap in Appearance › Shape, beside the
+        // shoulder curve it switches off, so only Sideways stays here.
+        if cfg.settings_window.view != SettingsView::Old {
+            Self::row_stacked(
+                ui,
+                "Offset",
+                Some(
+                    "Moves the notch sideways from where Align puts it. To lower it, turn on \
+                     Float below the top edge in Appearance › Shape.",
+                ),
+                |ui| {
+                    *changed |= Self::slider_line(
+                        ui,
+                        "Sideways",
+                        controls::Slider::new(&mut cfg.notch.offset_x, -2000..=2000).suffix(" px"),
+                    );
+                },
+            );
+            return;
+        }
         Self::row_stacked(
             ui,
             "Offset",
@@ -151,13 +171,12 @@ impl SettingsApp {
         );
     }
 
-    /// Old View's Style section: finish, colours, type and the collapse
-    /// delay, in that order. New View shows the first three on separate tabs
-    /// and the delay once, under Behaviour › Controls › Close.
+    /// Old View's Style section: finish, colours and type, in that order.
+    /// New View shows them on separate tabs. The collapse delay lives once,
+    /// in both views, under Controls › Close.
     pub(super) fn sec_notch_look(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::sec_notch_surface(ui, cfg, changed);
         Self::sec_notch_type(ui, cfg, changed);
-        Self::sec_notch_delay(ui, cfg, changed);
     }
 
     pub(super) fn sec_notch_surface(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -311,25 +330,6 @@ impl SettingsApp {
                 *changed = true;
             }
         });
-    }
-
-    pub(super) fn sec_notch_delay(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::row_stacked(
-            ui,
-            "Collapse delay",
-            Some("Grace period after the cursor leaves, so brushing past does not slam it shut."),
-            |ui| {
-                if ui
-                    .add(
-                        controls::Slider::new(&mut cfg.notch.collapse_delay_ms, 0..=1500)
-                            .suffix(" ms"),
-                    )
-                    .changed()
-                {
-                    *changed = true;
-                }
-            },
-        );
     }
 
     /// Pill / Open panel switch for a live preview, remembered per tab.

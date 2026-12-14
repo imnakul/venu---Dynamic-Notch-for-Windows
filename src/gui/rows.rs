@@ -8,8 +8,18 @@ impl SettingsApp {
             return;
         }
         // In a card, a title starts a new group: it ends the card above
-        // and sits between the two.
+        // and sits between the two. New View's flat groups take the bold
+        // heading Appearance uses.
+        let flat = Self::in_flat_card();
         let draw = |ui: &mut egui::Ui| {
+            if flat {
+                ui.label(
+                    RichText::new(title)
+                        .font(theme::semibold(theme::SIZE_HEADING))
+                        .color(theme::text_primary()),
+                );
+                return;
+            }
             ui.add_space(4.0);
             ui.label(
                 RichText::new(title)

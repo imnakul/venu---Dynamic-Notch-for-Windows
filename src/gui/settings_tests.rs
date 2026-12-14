@@ -18,7 +18,7 @@ fn title_bar_frame(page: &Page, view: SettingsView, unread: usize) -> (Rect, Rec
     };
     let _ = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            let _ = SettingsApp::draw_title_bar(ui, page, view, unread);
+            let _ = SettingsApp::draw_title_bar(ui, page, view, unread, false);
         });
     });
     (
@@ -2032,6 +2032,13 @@ fn notifications_scroll_to_final_actions_and_keep_sidebar_footer() {
         .iter()
         .position(|p| p.title == "Notifications")
         .unwrap();
+    // The actions sit at the end of the last tab, Integration.
+    let integration = NEW_PAGES[app.active]
+        .tabs
+        .iter()
+        .position(|(label, _)| *label == "Integration")
+        .unwrap();
+    ctx.data_mut(|d| d.insert_temp(tab_memory(SettingsView::New, app.active), integration));
     for (width, height) in [(1140., 820.), (720., 480.)] {
         for step in 0..10 {
             let mut input = egui::RawInput {
@@ -2087,6 +2094,87 @@ fn notifications_scroll_to_final_actions_and_keep_sidebar_footer() {
                         && greeting.right() < heart.left()
                         && heart.right() < SIDEBAR_WIDTH
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn new_view_pages_show_one_section_per_tab_like_appearance() {
+    for page in NEW_PAGES {
+        // Widgets is a list of widgets, not a set of sections.
+        if page.title == "Widgets" {
+            assert!(page.tabs.is_empty());
+            continue;
+        }
+        assert_eq!(page.tabs.len(), page.sections.len(), "{}", page.title);
+        for (i, (label, first)) in page.tabs.iter().enumerate() {
+            assert_eq!(*first, i, "{} › {label}", page.title);
+            // Appearance names its last tab for its contents, the rest
+            // repeat their section's title.
+            if !page.own_cards {
+                assert_eq!(*label, page.sections[i].title, "{}", page.title);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_new_badge_goes_once_the_view_has_been_switched() {
+    let ctx = egui::Context::default();
+    let mut cfg = AppConfig::default();
+    assert!(!cfg.settings_window.view_switch_tried);
+    let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg.clone())), false);
+    assert!(!app.switch_view(&ctx, &mut cfg, SettingsView::New));
+    assert!(!cfg.settings_window.view_switch_tried);
+    assert!(app.switch_view(&ctx, &mut cfg, SettingsView::Old));
+    assert!(cfg.settings_window.view_switch_tried);
+}
+
+/// The rounded panels a frame painted behind groups of settings on the page.
+fn card_panels(app: &mut SettingsApp, ctx: &egui::Context) -> usize {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(1140., 820.),
+        )),
+        ..Default::default()
+    };
+    let out = ctx.run(input, |c| app.render_settings(c, |_| Ok(())));
+    let card = theme::card();
+    out.shapes
+        .iter()
+        // The rail has a panel of its own; only the page counts.
+        .filter(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill == card
+                    && r.rounding == Rounding::same(9.0)
+                    && r.rect.left() > SIDEBAR_WIDTH)
+        })
+        .count()
+}
+
+#[test]
+fn new_view_draws_settings_flat_and_old_view_keeps_its_cards() {
+    for view in [SettingsView::New, SettingsView::Old] {
+        let ctx = egui::Context::default();
+        let mut cfg = AppConfig::default();
+        cfg.settings_window.view = view;
+        cfg.notch.notifications.enabled = true;
+        let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg)), false);
+        for title in ["Layout", "Behaviour", "Notifications", "Preferences"] {
+            let Some(p) = pages_for(view).iter().position(|p| p.title == title) else {
+                continue;
+            };
+            app.active = p;
+            for tab in 0..pages_for(view)[p].tabs.len().max(1) {
+                ctx.data_mut(|d| d.insert_temp(tab_memory(view, p), tab));
+                let panels = card_panels(&mut app, &ctx);
+                if view == SettingsView::New {
+                    assert_eq!(panels, 0, "{title} tab {tab}");
+                } else {
+                    assert!(panels > 0, "Old View {title} lost its cards");
+                }
             }
         }
     }

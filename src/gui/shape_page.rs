@@ -154,22 +154,7 @@ impl SettingsApp {
         reset: f32,
     ) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.set_height(42.);
-            let w = ui.available_width();
-            let (label_rect, _) = ui.allocate_exact_size(
-                Vec2::new((w - COMPACT_TRACK - 116.).max(w * 0.43), 32.),
-                Sense::hover(),
-            );
-            ui.painter().text(
-                label_rect.left_center(),
-                Align2::LEFT_CENTER,
-                label,
-                theme::medium(14.),
-                theme::text_primary(),
-            );
-            ui.spacing_mut().interact_size.x = 70.;
-            ui.spacing_mut().slider_width = ui.available_width() - 116.;
+        Self::fine_track(ui, label, |ui| {
             let slider = match max_px {
                 Some(max) => controls::Slider::new(value, 0.0..=max)
                     .step_by(1.)
@@ -197,8 +182,31 @@ impl SettingsApp {
                 sound::offer(ui.ctx(), sound::Cue::Click);
             }
         });
-        Self::fine_rule(ui);
         changed
+    }
+
+    /// A Fine-tune slider row: the label in a column at the left, then
+    /// `add` lays out a short track, its value and a 28 px button cell.
+    fn fine_track(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+        ui.horizontal(|ui| {
+            ui.set_height(42.);
+            let w = ui.available_width();
+            let (label_rect, _) = ui.allocate_exact_size(
+                Vec2::new((w - COMPACT_TRACK - 116.).max(w * 0.43), 32.),
+                Sense::hover(),
+            );
+            ui.painter().text(
+                label_rect.left_center(),
+                Align2::LEFT_CENTER,
+                label,
+                theme::medium(14.),
+                theme::text_primary(),
+            );
+            ui.spacing_mut().interact_size.x = 70.;
+            ui.spacing_mut().slider_width = ui.available_width() - 116.;
+            add(ui);
+        });
+        Self::fine_rule(ui);
     }
     pub(super) fn sec_notch_shape(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         // A tile under the pointer previews on a copy; nothing is written
@@ -221,6 +229,13 @@ impl SettingsApp {
                 *changed = true;
                 sound::offer(ui.ctx(), sound::Cue::Shape);
             }
+            // Hovering only previews; say so, or a tile looks already applied.
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Hover a shape to preview it above · click to use it")
+                    .font(theme::help_font())
+                    .color(theme::text_tertiary()),
+            );
             ui.add_space(12.0);
         } else {
             Self::section_title(ui, "Style");
@@ -297,14 +312,15 @@ impl SettingsApp {
                     );
                 });
             });
+            // The one place New View sets how far the notch floats: Layout
+            // keeps only the sideways offset.
             let mut floating = cfg.notch.offset_y > 0;
-            let mut outline = look.outline > 0.;
-            for (label, value) in [
-                ("Float below the screen edge", &mut floating),
-                ("Show outline", &mut outline),
-            ] {
-                *changed |= Self::fine_row(ui, label, "", |ui| ui.toggle(value, "").changed());
-            }
+            *changed |= Self::fine_row(
+                ui,
+                "Float below the top edge",
+                "Leaves a gap above the notch. A floating notch has no shoulder curve.",
+                |ui| ui.toggle(&mut floating, "").changed(),
+            );
             if floating != (cfg.notch.offset_y > 0) {
                 let id = egui::Id::new("last_floating_offset");
                 cfg.notch.offset_y = if floating {
@@ -314,6 +330,25 @@ impl SettingsApp {
                     0
                 };
             }
+            if cfg.notch.offset_y > 0 {
+                Self::fine_track(ui, "Gap from top", |ui| {
+                    // Logarithmic, so the usual few pixels get most of the
+                    // track and a notch placed far down still fits.
+                    *changed |= ui
+                        .add(
+                            controls::Slider::new(&mut cfg.notch.offset_y, 1..=1200)
+                                .suffix(" px")
+                                .logarithmic(true),
+                        )
+                        .changed();
+                    // The cell the reset button takes on the rows above.
+                    ui.allocate_exact_size(Vec2::splat(28.), Sense::hover());
+                });
+            }
+            let mut outline = look.outline > 0.;
+            *changed |= Self::fine_row(ui, "Show outline", "", |ui| {
+                ui.toggle(&mut outline, "").changed()
+            });
             if outline != (look.outline > 0.) {
                 let id = egui::Id::new("last_outline");
                 look.outline = if outline {

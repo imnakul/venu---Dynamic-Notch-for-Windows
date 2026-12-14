@@ -356,7 +356,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
                         );
                         if ui
                             .small_button("📋")
-                            .on_hover_text("Copy Hex Code")
+                            .on_hover_text("Copy hex code")
                             .clicked()
                         {
                             ui.output_mut(|o| o.copied_text = rgba_to_hex(*color, state.a < 1.0));

@@ -230,6 +230,9 @@ pub struct SettingsWindowConfig {
     pub reduce_motion: bool,
     /// IDs of release cards already read. Unknown IDs are kept untouched.
     pub read_announcement_ids: Vec<String>,
+    /// Whether the layout has ever been switched. Until it has, a small
+    /// "New" badge points at the switcher in the title bar.
+    pub view_switch_tried: bool,
 }
 
 impl SettingsWindowConfig {
@@ -248,6 +251,7 @@ impl Default for SettingsWindowConfig {
             interaction_sounds: true,
             reduce_motion: false,
             read_announcement_ids: Vec::new(),
+            view_switch_tried: false,
         }
     }
 }
@@ -318,13 +322,13 @@ impl SlideKind {
             SlideKind::Clock => "Clock",
             SlideKind::Marquee => "Moving text",
             SlideKind::Wallpaper => "Wallpaper",
-            SlideKind::Media => "Now Playing",
+            SlideKind::Media => "Now playing",
             SlideKind::Notifications => "Notifications",
-            SlideKind::Usage => "Claude Usage",
+            SlideKind::Usage => "Claude usage",
             SlideKind::Stats => "Stats",
-            SlideKind::Timer => "Focus Timer",
+            SlideKind::Timer => "Focus timer",
             SlideKind::Calendar => "Calendar",
-            SlideKind::Controls => "Quick Toggles",
+            SlideKind::Controls => "Quick toggles",
             SlideKind::Shelf => "Shelf",
             SlideKind::Clipboard => "Clipboard",
         }
@@ -384,13 +388,13 @@ impl CollapsedMode {
             CollapsedMode::Clock => "Clock",
             CollapsedMode::Marquee => "Moving text",
             CollapsedMode::Wallpaper => "Wallpaper",
-            CollapsedMode::Media => "Now Playing",
+            CollapsedMode::Media => "Now playing",
             CollapsedMode::Notifications => "Notifications",
-            CollapsedMode::Usage => "Claude Usage",
+            CollapsedMode::Usage => "Claude usage",
             CollapsedMode::Stats => "Stats",
-            CollapsedMode::Timer => "Focus Timer",
+            CollapsedMode::Timer => "Focus timer",
             CollapsedMode::Calendar => "Calendar",
-            CollapsedMode::Auto => "Dynamic / Auto",
+            CollapsedMode::Auto => "Automatic",
         }
     }
 }
@@ -414,10 +418,10 @@ impl NotificationGlowStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::CountdownDrain => "Countdown Drain (3-Sided Border)",
-            Self::RgbBorderMoving => "Moving RGB Perimeter",
-            Self::WavyRgbMoving => "Wavy Moving RGB Wave",
-            Self::NeonGlow => "Neon Ambient Bloom",
+            Self::CountdownDrain => "Countdown border",
+            Self::RgbBorderMoving => "Rainbow edge",
+            Self::WavyRgbMoving => "Rainbow wave",
+            Self::NeonGlow => "Neon glow",
         }
     }
 }

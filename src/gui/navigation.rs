@@ -70,15 +70,16 @@ pub const BINDINGS: &[Binding] = &[
     both("notch.position.monitor", S::Position),
     both("notch.position.align", S::Position),
     both("notch.position.offset_x", S::Position),
-    both("notch.position.offset_y", S::Position),
+    // New View keeps the float gap beside the shape it changes.
+    b("notch.position.offset_y", S::Position, S::Shape),
     // Notch behaviour
     both("notch.behaviour.keep_above", S::NotchBehaviour),
     both("notch.behaviour.resting_face", S::NotchBehaviour),
     both("notch.controls.opening", S::Controls),
     both("notch.controls.closing", S::Controls),
-    // New View draws the delay once, under Close › After, where it applies.
-    // Kept after the Controls rows so a layout switch lands on Open first.
-    b("notch.behaviour.collapse_delay", S::NotchStyle, S::Controls),
+    // Drawn once, under Close › After, where it applies. Kept after the
+    // Controls rows so a layout switch lands on Open first.
+    both("notch.behaviour.collapse_delay", S::Controls),
     both("notch.controls.click_through", S::Controls),
     both("notch.controls.menu_pages", S::Controls),
     both("notch.controls.shortcuts", S::Controls),
@@ -214,13 +215,13 @@ mod tests {
         ("Appearance", "Controls"),
         ("Widgets", "Your widgets"),
         ("Widgets", "Status"),
-        ("Widgets", "Now Playing"),
+        ("Widgets", "Now playing"),
         ("Widgets", "Shelf"),
         ("Widgets", "Clipboard"),
         ("Widgets", "Wallpaper"),
         ("Widgets", "Moving text"),
         ("Widgets", "Stats"),
-        ("Widgets", "Focus Timer"),
+        ("Widgets", "Focus timer"),
         ("Widgets", "Calendar"),
         ("Notifications", "General"),
         ("Notifications", "Apps"),
@@ -347,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn collapse_delay_has_one_home_in_new_view_and_controls_open_first() {
+    fn collapse_delay_has_one_home_and_controls_open_first() {
         let cfg = all_on();
         let (p, page) = pages_for(SettingsView::New)
             .iter()
@@ -372,5 +373,23 @@ mod tests {
             control_at(SettingsView::New, p, 1),
             Some(ControlId("notch.controls.opening"))
         );
+        // Old View has one home for it too: Controls, not Style.
+        let old = resolve(
+            SettingsView::Old,
+            ControlId("notch.behaviour.collapse_delay"),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(old.section, SectionId::Controls);
+    }
+
+    #[test]
+    fn float_gap_lives_in_shape_in_new_view_and_position_in_old() {
+        let cfg = all_on();
+        let gap = ControlId("notch.position.offset_y");
+        let new = resolve(SettingsView::New, gap, &cfg).unwrap();
+        assert_eq!(new.section, SectionId::Shape);
+        let old = resolve(SettingsView::Old, gap, &cfg).unwrap();
+        assert_eq!(old.section, SectionId::Position);
     }
 }

@@ -202,7 +202,7 @@ impl SettingsApp {
         });
 
         ui.add_space(16.0);
-        Self::row_stacked(ui, "Strip Thickness", None, |ui| {
+        Self::row_stacked(ui, "Strip thickness", None, |ui| {
             if ui
                 .add(controls::Slider::new(&mut cfg.thickness, 16..=100).suffix(" px"))
                 .changed()
@@ -239,7 +239,7 @@ impl SettingsApp {
     pub(super) fn sec_edge_type(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Typography");
 
-        Self::row_inline(ui, "Font Family", |ui| {
+        Self::row_inline(ui, "Font family", |ui| {
             let fonts = [
                 "Geist",
                 "Geist Mono",
@@ -307,7 +307,7 @@ impl SettingsApp {
     pub(super) fn sec_edge_motion(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Motion");
 
-        Self::row_stacked(ui, "Scroll Speed", None, |ui| {
+        Self::row_stacked(ui, "Scroll speed", None, |ui| {
             if ui
                 .add(controls::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).suffix(" px/s"))
                 .changed()
@@ -316,7 +316,7 @@ impl SettingsApp {
             }
         });
 
-        Self::row_inline(ui, "Reverse Direction", |ui| {
+        Self::row_inline(ui, "Reverse direction", |ui| {
             if ui.toggle(&mut cfg.animation.reverse, "").changed() {
                 *changed = true;
             }
@@ -326,7 +326,7 @@ impl SettingsApp {
     pub(super) fn sec_edge_window(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Overlay behaviour");
 
-        Self::row_inline(ui, "Always On Top", |ui| {
+        Self::row_inline(ui, "Always on top", |ui| {
             if ui
                 .toggle(&mut cfg.always_on_top, "")
                 .on_hover_text("Keep the text border above all open windows")
@@ -607,7 +607,7 @@ impl SettingsApp {
     pub(super) fn sec_flash_type(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Type");
 
-        Self::row_inline(ui, "Font Family", |ui| {
+        Self::row_inline(ui, "Font family", |ui| {
             let fonts = [
                 "Geist",
                 "Geist Mono",
@@ -932,7 +932,7 @@ impl SettingsApp {
                 });
         });
 
-        Self::row_inline(ui, "Always On Top", |ui| {
+        Self::row_inline(ui, "Always on top", |ui| {
             if ui
                 .toggle(&mut cfg.flash.always_on_top, "")
                 .on_hover_text("Keep the flash above all open windows")

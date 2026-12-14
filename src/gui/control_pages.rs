@@ -894,7 +894,9 @@ impl SettingsApp {
                 }
             }
             if let Some(screens) = screenshots_folder() {
-                if shelf.folder != screens && controls::button(ui, "Use Screenshots").clicked() {
+                if shelf.folder != screens
+                    && controls::button(ui, "Use Screenshots folder").clicked()
+                {
                     shelf.folder = screens;
                     *cx.changed = true;
                 }

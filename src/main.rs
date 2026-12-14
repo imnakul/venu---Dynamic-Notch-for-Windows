@@ -91,11 +91,15 @@ fn acquire_single_instance() -> bool {
 /// Settings › Apps › Startup. Nothing is ever switched on from here.
 ///
 /// Registry build:
-/// - Preference on: rewrite the entry every run, so an updated or moved
-///   `venu.exe` never leaves a stale path registered for sign-in.
+/// - Preference on: rewrite the entry, so an updated or moved `venu.exe`
+///   never leaves a stale path registered for sign-in.
 /// - Preference off but an entry exists: the installer wrote it, or the
 ///   config file was reset. Adopt it, so the toggle in Preferences matches
 ///   what actually happens at sign-in.
+/// - Either way, an entry that starts another copy which still exists is
+///   left alone: running a second copy from a download or build folder must
+///   not quietly move sign-in to it. Switching the toggle on in that copy
+///   still does, on purpose.
 fn reconcile_autostart(config: &RwLock<AppConfig>) {
     if autostart::managed_by_windows() {
         match autostart::store_state() {
@@ -111,12 +115,16 @@ fn reconcile_autostart(config: &RwLock<AppConfig>) {
         return;
     }
 
+    let owner = autostart::entry_owner();
+    if owner == autostart::EntryOwner::OtherCopy {
+        return;
+    }
     let mut cfg = config.write();
     if cfg.launch_on_startup {
         if let Err(e) = autostart::enable() {
             eprintln!("[startup] could not refresh the autostart entry: {e}");
         }
-    } else if autostart::is_registered() {
+    } else if owner != autostart::EntryOwner::Nobody {
         match autostart::enable() {
             Ok(_) => {
                 cfg.launch_on_startup = true;

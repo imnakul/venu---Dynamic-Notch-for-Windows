@@ -635,43 +635,78 @@ const NEW_PAGES: &[Page] = &[
             ],
         )
     },
-    page(
-        PageId::Layout,
-        Feature::Notch,
-        "Layout",
-        &[
-            sections::SIZE,
-            sections::POSITION,
-            Section {
-                title: "Split layout",
-                ..sections::SPLIT_LAYOUT
-            },
-        ],
-    ),
-    page(
-        PageId::Behaviour,
-        Feature::Notch,
-        "Behaviour",
-        &[
-            // The page is already called Behaviour, so its first section
-            // takes the name Notifications uses for the same job.
-            Section {
-                title: "General",
-                ..sections::NOTCH_BEHAVIOUR
-            },
-            sections::CONTROLS,
-        ],
-    ),
+    // Every other page follows Appearance: one tab per section, so a page
+    // shows one part at a time, with no folds and no cards.
+    Page {
+        tabs: &[("Size", 0), ("Position", 1), ("Split layout", 2)],
+        ..page(
+            PageId::Layout,
+            Feature::Notch,
+            "Layout",
+            &[
+                sections::SIZE,
+                sections::POSITION,
+                Section {
+                    title: "Split layout",
+                    ..sections::SPLIT_LAYOUT
+                },
+            ],
+        )
+    },
+    Page {
+        tabs: &[("General", 0), ("Controls", 1)],
+        ..page(
+            PageId::Behaviour,
+            Feature::Notch,
+            "Behaviour",
+            &[
+                // The page is already called Behaviour, so its first section
+                // takes the name Notifications uses for the same job.
+                Section {
+                    title: "General",
+                    ..sections::NOTCH_BEHAVIOUR
+                },
+                sections::CONTROLS,
+            ],
+        )
+    },
     WIDGETS_PAGE,
-    NOTIFICATIONS_PAGE,
-    BANNER_PAGE,
-    FLASH_PAGE,
-    page(
-        PageId::Preferences,
-        Feature::Settings,
-        "Preferences",
-        sections::PREFERENCES,
-    ),
+    Page {
+        tabs: &[
+            ("General", 0),
+            ("Apps", 1),
+            ("Alerts", 2),
+            ("Integration", 3),
+        ],
+        ..NOTIFICATIONS_PAGE
+    },
+    Page {
+        tabs: &[("Edges", 0), ("Message", 1), ("Style", 2), ("Motion", 3)],
+        ..BANNER_PAGE
+    },
+    Page {
+        tabs: &[
+            ("Schedule", 0),
+            ("Content", 1),
+            ("Style", 2),
+            ("Animation", 3),
+        ],
+        ..FLASH_PAGE
+    },
+    Page {
+        tabs: &[
+            ("Features", 0),
+            ("Theme", 1),
+            ("General", 2),
+            ("Storage", 3),
+        ],
+        ..page(
+            PageId::Preferences,
+            Feature::Settings,
+            "Preferences",
+            sections::PREFERENCES,
+        )
+    },
 ];
 
 /// Shared order for the header and Preferences.
@@ -802,11 +837,26 @@ thread_local! {
 const CARD_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 16.0;
 
+/// Space above a group's first setting. A flat group sits right under its
+/// heading, so it needs less than a panel does inside its edge.
+const fn card_pad_top(flat: bool) -> f32 {
+    if flat {
+        6.0
+    } else {
+        ROW_PAD_Y
+    }
+}
+
 /// A rounded panel behind a group of settings, one setting to a row with a
 /// hairline between rows. Its background is painted when the group ends,
 /// into a slot kept for it beneath the rows, since its height is only known
 /// once they are drawn.
+///
+/// New View draws its groups flat, the way Appearance lays out its own:
+/// the same rows and hairlines, edge to edge, with no panel behind them
+/// and a bold heading over each group.
 struct Card {
+    flat: bool,
     painter: egui::Painter,
     slot: egui::layers::ShapeIdx,
     left: f32,
@@ -824,13 +874,23 @@ struct Card {
 
 impl SettingsApp {
     fn card_begin(ui: &mut egui::Ui, left: f32, right: f32) {
+        Self::card_open(ui, left, right, false);
+    }
+
+    /// Starts a flat group: see [`Card`].
+    fn card_begin_flat(ui: &mut egui::Ui, left: f32, right: f32) {
+        Self::card_open(ui, left, right, true);
+    }
+
+    fn card_open(ui: &mut egui::Ui, left: f32, right: f32, flat: bool) {
         let painter = ui.painter().clone();
         let slot = painter.add(egui::Shape::Noop);
         let top = ui.cursor().top();
         // Padding at the top whatever comes first: a row, a note, a list.
-        ui.add_space(ROW_PAD_Y);
+        ui.add_space(card_pad_top(flat));
         CARD.with(|c| {
             *c.borrow_mut() = Some(Card {
+                flat,
                 painter,
                 slot,
                 left,
@@ -848,15 +908,19 @@ impl SettingsApp {
         let Some(card) = CARD.with(|c| c.borrow_mut().take()) else {
             return false;
         };
-        if ui.cursor().top() - card.top <= ROW_PAD_Y + 1.0 {
+        let pad_top = card_pad_top(card.flat);
+        if ui.cursor().top() - card.top <= pad_top + 1.0 {
             // Nothing was drawn: take back the top padding.
-            ui.add_space(-ROW_PAD_Y);
+            ui.add_space(-pad_top);
             return true;
         }
         // A card that ends on loose content rather than a row still gets
         // the padding a row would have left under itself.
         if card.rows == 0 || (ui.cursor().top() - card.row_end).abs() > 0.5 {
             ui.add_space(ROW_PAD_Y - ui.spacing().item_spacing.y);
+        }
+        if card.flat {
+            return true;
         }
         let rect = Rect::from_min_max(
             egui::pos2(card.left, card.top),
@@ -875,23 +939,28 @@ impl SettingsApp {
     /// settings into groups. `between` is drawn in the gap, or in place
     /// when there is no card. Returns whether there was one.
     fn card_break(ui: &mut egui::Ui, between: impl FnOnce(&mut egui::Ui)) -> bool {
-        let Some((left, right, top)) = CARD.with(|c| {
+        let Some((left, right, top, flat)) = CARD.with(|c| {
             c.borrow()
                 .as_ref()
                 .filter(|card| card.depth == 0)
-                .map(|card| (card.left, card.right, card.top))
+                .map(|card| (card.left, card.right, card.top, card.flat))
         }) else {
             between(ui);
             return false;
         };
-        let empty = ui.cursor().top() - top <= ROW_PAD_Y + 1.0;
+        let empty = ui.cursor().top() - top <= card_pad_top(flat) + 1.0;
         Self::card_end(ui);
         if !empty {
             ui.add_space(18.0);
         }
         between(ui);
-        Self::card_begin(ui, left, right);
+        Self::card_open(ui, left, right, flat);
         true
+    }
+
+    /// Whether settings are being drawn into a flat group: see [`Card`].
+    fn in_flat_card() -> bool {
+        CARD.with(|c| c.borrow().as_ref().is_some_and(|card| card.flat))
     }
 
     /// Starts a row: a line above it unless it is the card's first.
@@ -903,12 +972,14 @@ impl SettingsApp {
             if card.depth > 1 {
                 return;
             }
-            if card.rows == 0 && (ui.cursor().top() - card.top) <= ROW_PAD_Y + 0.5 {
+            if card.rows == 0 && (ui.cursor().top() - card.top) <= card_pad_top(card.flat) + 0.5 {
                 // The card's own top padding is already there.
             } else {
                 let y = ui.cursor().top();
+                // A flat group's hairlines run edge to edge, as Appearance's do.
+                let inset = if card.flat { 0.0 } else { CARD_PAD_X };
                 card.painter.hline(
-                    card.left + CARD_PAD_X..=card.right - CARD_PAD_X,
+                    card.left + inset..=card.right - inset,
                     y,
                     Stroke::new(1.0, theme::divider()),
                 );
@@ -1488,6 +1559,7 @@ impl SettingsApp {
         let section = page.tabs.get(tab).map_or(0, |(_, first)| *first);
         let place = map_place(from, to, self.active, section, cfg);
         cfg.settings_window.view = to;
+        cfg.settings_window.view_switch_tried = true;
         match place {
             Some((p, s)) => {
                 self.active = p;
@@ -1798,7 +1870,8 @@ impl SettingsApp {
                     announcements::RELEASES,
                     &cfg_guard.settings_window.read_announcement_ids,
                 );
-                match Self::draw_title_bar(ui, page, view, unread) {
+                let badge = !cfg_guard.settings_window.view_switch_tried;
+                match Self::draw_title_bar(ui, page, view, unread, badge) {
                     TitleAction::None => {}
                     TitleAction::SwitchView(to) => {
                         // Applied at the start of the next frame, so the
