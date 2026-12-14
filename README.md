@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0A0A0D.svg?style=flat-square" alt="Platform: Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust-orange.svg?style=flat-square" alt="Built with Rust">
   <img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License: MIT">
+  <a href="https://discord.gg/tfhY2H5HC3"><img src="https://img.shields.io/badge/chat-on%20Discord-5865F2.svg?style=flat-square&logo=discord&logoColor=white" alt="Chat on Discord"></a>
 </p>
 
 <p align="center">
@@ -436,6 +437,8 @@ Venu is actively evolving. Planned and experimental areas include improvements t
 ## Contributing
 
 Contributions, ideas, and bug reports are welcome.
+
+Questions, ideas, or help with a bug? Join the [Discord server](https://discord.gg/tfhY2H5HC3) and pick **Venu** under **Channels & Roles** to see the Venu channels.
 
 Before submitting changes, run:
 
