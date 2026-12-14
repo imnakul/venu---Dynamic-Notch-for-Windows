@@ -72,6 +72,7 @@ What's new in each version of Venu, written for the people who use it.
 ### Fixed
 - Opening the music player no longer flashes the album art on the left for
   a moment before it settles in the centre.
+- The What's new panel's scrollbar no longer sits on top of the cards.
 - Picking a wallpaper image that can't be opened now keeps your current
   picture and says so, instead of showing a blank preview.
 - If Venu can't save your settings, Settings now says so and offers
