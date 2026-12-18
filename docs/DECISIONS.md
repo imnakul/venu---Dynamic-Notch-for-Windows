@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-18 — Genie opening and resizing (docs/specs/dock.md)
+
+- Opening starts at the matching icon for launches from Venu. Restoring also works from outside Venu where supported. Switching between visible windows stays immediate.
+- Maximizing and leaving maximized view use the window’s current position so a visible window never jumps to the Dock. Both follow the existing Genie switch.
+
 ## 2026-12-18 — Dock integration (docs/specs/dock.md)
 
 - Mirror Windows pins live alongside independently saved Venu pins. A taskbar change must leave local pins and separators intact.

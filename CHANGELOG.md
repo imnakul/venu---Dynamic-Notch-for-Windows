@@ -5,7 +5,7 @@ What's new in each version of Venu, written for the people who use it.
 ## [Unreleased]
 
 ### New
-- **Dock.** Turn it on in Preferences › Features, then open the Dock tab. Maximized windows leave space for the Dock. Windows pins update automatically alongside Venu pins, folders and separators. Right-click a Windows pin and choose Keep in Venu to save it independently. Unpinned open apps follow the divider. Optional Genie animations follow Dock clicks and supported window buttons and keyboard shortcuts. The glass tray frame leaves Windows controls in place.
+- **Dock.** Turn it on in Preferences › Features, then open the Dock tab. Maximized windows leave space for the Dock. Windows pins update automatically alongside Venu pins, folders and separators. Right-click a Windows pin and choose Keep in Venu to save it independently. Unpinned open apps follow the divider. With Genie on, supported apps grow from their Dock icons when launched through Venu or restored, bend back into the Dock when minimized and expand or contract in place when you toggle maximize. The glass tray frame leaves Windows controls in place.
 - **AI usage without hooks.** Turn on local reading in Widgets › AI usage to see Claude Code and Codex in the resting notch. Expand for rolling 24-hour and seven-day counts, reported limits and reset times. Add a separate history folder for a second profile per tool. Optionally refresh primary limits through Codex.
 
 ## [0.9.0] - 2026-12-14

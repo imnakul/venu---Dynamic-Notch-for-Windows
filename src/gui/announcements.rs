@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"The Dock follows your Windows pins and leaves room for maximized windows. Open Dock settings to organize your own pins and folders or try Genie when minimizing.",
+    body:"The Dock follows your Windows pins and makes room for maximized windows. Try Genie to see apps grow from their icons and expand in place when maximized.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {

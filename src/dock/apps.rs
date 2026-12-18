@@ -23,6 +23,7 @@ use windows::{
 #[derive(Clone)]
 pub struct Item {
     pub path: String,
+    pub target: String,
     pub name: String,
     pub icon: Option<Arc<Icon>>,
     pub system: bool,
@@ -37,6 +38,7 @@ impl Item {
         self.system == b.system
             && self.pin == b.pin
             && self.path == b.path
+            && self.target == b.target
             && self.windows == b.windows
     }
 }
@@ -146,6 +148,7 @@ impl Roster {
             };
             items.push(Item {
                 path: path.into(),
+                target: links.get(path).cloned().unwrap_or_default(),
                 name: names
                     .entry(path.to_owned())
                     .or_insert_with(|| {
@@ -216,7 +219,7 @@ unsafe extern "system" fn enumerate(h: HWND, data: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-unsafe fn app_path(h: HWND) -> Option<(String, Option<String>)> {
+pub(super) unsafe fn app_path(h: HWND) -> Option<(String, Option<String>)> {
     let mut pid = 0;
     GetWindowThreadProcessId(h, Some(&mut pid));
     if pid == std::process::id() || pid == 0 {

@@ -193,7 +193,7 @@ impl SettingsApp {
         changed |= Self::feature_switch(
                 ui,
                 "Genie",
-                Some("Minimize into the Dock from a Dock icon, window button or shortcut where supported. Keeps the active and last minimized window images in memory for up to a minute."),
+                Some("Animate supported apps as they open, minimize, restore and maximize. Window images stay in memory for up to a minute."),
                 &mut d.genie,
             );
         changed |= Self::slider_line(

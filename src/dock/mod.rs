@@ -4,7 +4,9 @@ mod genie;
 mod gpu;
 mod pins;
 mod render;
+mod watch;
 mod work_area;
+pub(crate) use watch::note_open;
 
 pub fn prepare_exit() {
     work_area::release();
@@ -144,6 +146,7 @@ impl Manager {
     pub fn tick(&mut self, shared: &RwLock<AppConfig>, dt: f32) -> Option<u32> {
         let cfg = shared.read();
         if !cfg.dock.enabled {
+            watch::discard_open();
             if self.dock.take().is_some() {
                 WINDOWS_PINS.write().clear();
             }
@@ -197,6 +200,7 @@ struct Dock {
     press: Option<(usize, POINT)>,
     selected: Option<usize>,
     genie: genie::Genie,
+    watch: watch::Watch,
 }
 
 unsafe fn tray_bounds() -> Option<RECT> {
@@ -249,6 +253,7 @@ impl Dock {
             press: None,
             selected: None,
             genie: Default::default(),
+            watch: Default::default(),
         })
     }
 
@@ -299,7 +304,19 @@ impl Dock {
         if self.refresh.is_none_or(|r| r.elapsed().as_millis() > 850) {
             self.refresh();
         }
-        let mut anim = self.genie.tick(self.cfg.genie && !self.hidden, |hwnd| {
+        let enabled = self.cfg.genie && !self.hidden;
+        let front = if enabled {
+            GetForegroundWindow()
+        } else {
+            HWND::default()
+        };
+        if let Some((hwnd, origin)) =
+            self.watch
+                .poll(enabled, front, &self.items, self.layout.as_ref())
+        {
+            self.genie.reveal(hwnd, origin);
+        }
+        let mut anim = self.genie.tick(enabled, front, |hwnd| {
             let l = self.layout.as_ref()?;
             let i = self
                 .items
@@ -343,6 +360,9 @@ impl Dock {
         if self.press.is_none() {
             if let Ok((pins, items)) = self.worker.result.try_recv() {
                 self.waiting = false;
+                if enabled && pins == self.cfg.pins {
+                    self.watch.sync(&items);
+                }
                 if pins != self.cfg.pins {
                     self.refresh = None;
                 } else if items.len() != self.items.len()
@@ -571,10 +591,17 @@ impl Dock {
             }),
             4 => crate::tray::request_settings_window(),
             n if n >= 10 => {
-                if let Some(h) = hit.and_then(|i| self.items[i].windows.get((n - 10) as usize)) {
-                    let window = HWND(*h as _);
+                if let Some((h, layout, i)) = hit.and_then(|i| {
+                    Some((
+                        *self.items[i].windows.get((n - 10) as usize)?,
+                        self.layout.as_ref()?,
+                        i,
+                    ))
+                }) {
+                    let window = HWND(h as _);
                     if IsWindow(window).as_bool() {
-                        self.genie.click(window, RECT::default(), false);
+                        self.genie
+                            .click(window, Self::icon_rect(layout, i), self.cfg.genie);
                     }
                 }
             }

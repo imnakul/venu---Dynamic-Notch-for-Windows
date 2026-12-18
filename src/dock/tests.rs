@@ -15,6 +15,7 @@ fn sample() -> Vec<Item> {
     .enumerate()
     .map(|(i, p)| Item {
         path: p.to_string(),
+        target: p.to_string(),
         name: p.to_string(),
         icon: None,
         system: false,

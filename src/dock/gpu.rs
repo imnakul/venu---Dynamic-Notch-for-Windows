@@ -20,7 +20,7 @@ const SAMPLES: u32 = 2;
 // shader cuts the rounded corners (antialiased) and draws a soft drop shadow in the margin, so the genie
 // starts and ends looking like the real window instead of a square cut-out without a shadow.
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 size; float alpha; float radius; float2 win; float sigma; float shadow; float drop; float3 pad; };
+cbuffer C : register(b0) { float2 size; float alpha; float radius; float2 win; float sigma; float shadow; float drop; float frost; float2 pad; };
 struct V { float2 pos : POSITION; float2 uv : TEXCOORD; };
 struct P { float4 pos : SV_POSITION; float2 uv : TEXCOORD; };
 P vs(V v) {
@@ -40,6 +40,12 @@ float4 ps(P p) : SV_TARGET {
     float2 half_ = win * 0.5;
     float d = box(px - half_, half_, radius);
     float inside = saturate(0.5 - d / max(fwidth(d), 1e-4));
+    if (frost > 0.0) {
+        // A soft copy of this same window keeps its text from showing twice
+        // underneath an expanding mesh. No desktop pixels are needed.
+        float3 blurred = tex.SampleLevel(smp, saturate(p.uv), 6.0).rgb;
+        return float4(blurred * 0.86, 1.0) * (frost * inside);
+    }
     float3 c = tex.Sample(smp, saturate(p.uv)).rgb;
     float sh = 0.0;
     if (shadow > 0.0) {
@@ -69,6 +75,7 @@ pub struct Look {
     pub sigma: f32,
     pub shadow: f32,
     pub drop: f32,
+    pub frost: f32,
 }
 
 impl Look {
@@ -82,6 +89,7 @@ impl Look {
             sigma: 1.0,
             shadow: 0.0,
             drop: 0.0,
+            frost: 0.,
         }
     }
 }
@@ -477,7 +485,7 @@ impl Gpu {
                     k.sigma.max(0.01),
                     k.shadow,
                     k.drop,
-                    0.0,
+                    k.frost,
                     0.0,
                     0.0,
                 ];

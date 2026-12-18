@@ -445,6 +445,7 @@ fn normalise_alpha(bgra: &mut [u8]) {
 /// Open a path the way a double-click in Explorer would. On its own thread:
 /// the shell can take a moment to start an app, and the notch must not wait.
 pub fn open(path: &str) {
+    crate::dock::note_open(path);
     let path = path.to_owned();
     let _ = std::thread::Builder::new()
         .name("Venu open".to_owned())

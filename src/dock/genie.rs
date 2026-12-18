@@ -1,5 +1,8 @@
 //! A bounded foreground snapshot lets us animate even after Windows hides a window.
-use super::gpu::{Gpu, Look};
+use super::{
+    gpu::{Gpu, Look},
+    watch::Origin,
+};
 use crate::notch::shelf::{read_bitmap_raw, Icon};
 use std::{
     sync::{
@@ -72,10 +75,16 @@ unsafe fn suppress(hwnd: HWND) {
 
 pub(super) const ROWS: usize = 64;
 static BUSY: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Prepare,
+    Minimize(RECT),
+    Reveal(Origin),
+}
 struct Pending {
     hwnd: HWND,
     start: Instant,
-    to: Option<RECT>,
+    action: Action,
     rx: Receiver<Option<(RECT, Icon)>>,
 }
 struct Image {
@@ -84,10 +93,17 @@ struct Image {
     rect: RECT,
     pixels: Arc<Icon>,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Direction {
+    Minimize,
+    // Only a cached Dock restore needs to show the real window at the end.
+    Restore,
+    Reveal(Origin),
+}
 struct Motion {
     start: Instant,
     to: RECT,
-    restore: bool,
+    direction: Direction,
 }
 #[derive(Default)]
 pub struct Genie {
@@ -98,6 +114,8 @@ pub struct Genie {
     image: Option<Image>,
     motion: Option<Motion>,
     last: Option<Instant>,
+    restored: Option<(HWND, Instant)>,
+    retry: Option<(HWND, Origin, Instant, u8)>,
 }
 
 unsafe fn allowed(h: HWND) -> bool {
@@ -190,7 +208,7 @@ unsafe fn restore(h: HWND) {
     let _ = SetForegroundWindow(h);
 }
 impl Genie {
-    unsafe fn request(&mut self, h: HWND, to: Option<RECT>) -> bool {
+    unsafe fn request(&mut self, h: HWND, action: Action) -> bool {
         if BUSY.swap(true, Ordering::AcqRel) {
             return false;
         }
@@ -211,30 +229,62 @@ impl Genie {
         self.pending = Some(Pending {
             hwnd: h,
             start: Instant::now(),
-            to,
+            action,
             rx,
         });
         true
     }
 
-    unsafe fn play(&mut self, to: RECT, reverse: bool) {
+    // A real window already exists for an app launch, a system restore or a resize.
+    // Take one fresh image asynchronously. Never show, hide or refocus it on completion.
+    pub unsafe fn reveal(&mut self, h: HWND, origin: Origin) {
+        // A cached reverse animation calls SW_RESTORE on completion. Its resulting
+        // foreground event must not start a second, fresh animation.
+        if matches!(origin, Origin::Icon(_))
+            && self
+                .restored
+                .take()
+                .is_some_and(|(window, at)| window == h && at.elapsed().as_millis() < 700)
+        {
+            return;
+        }
+        if !animations_allowed() || !allowed(h) || !IsWindowVisible(h).as_bool() {
+            return;
+        }
+        if self.motion.is_some() {
+            if self
+                .motion
+                .as_ref()
+                .is_some_and(|m| m.direction == Direction::Restore)
+            {
+                return;
+            }
+            self.stop();
+        }
+        self.clear_front();
+        self.retry = Some((h, origin, Instant::now(), 0));
+    }
+
+    unsafe fn play(&mut self, to: RECT, direction: Direction) {
         if self.gpu.is_none() {
             self.gpu = Gpu::new().ok();
         }
         let Some(image) = &self.image else { return };
         if self.gpu.is_none() {
-            if reverse {
+            if direction == Direction::Restore {
                 restore(image.hwnd);
             }
             reset_transition();
             self.image = None;
             return;
         }
-        suppress(image.hwnd);
+        if !matches!(direction, Direction::Reveal(_)) {
+            suppress(image.hwnd);
+        }
         self.motion = Some(Motion {
             start: Instant::now(),
             to,
-            restore: reverse,
+            direction,
         });
     }
 
@@ -245,7 +295,7 @@ impl Genie {
             .filter(|im| im.hwnd == h && im.start.elapsed().as_secs() < 60 && allowed(h))
         {
             self.image = Some(image);
-            self.play(to, false);
+            self.play(to, Direction::Minimize);
         } else {
             reset_transition();
         }
@@ -257,6 +307,7 @@ impl Genie {
     }
 
     pub unsafe fn click(&mut self, h: HWND, to: RECT, enabled: bool) {
+        self.retry = None;
         let minimize_now = GetForegroundWindow() == h && !IsIconic(h).as_bool();
         self.stop();
         if !enabled || !animations_allowed() {
@@ -268,12 +319,12 @@ impl Genie {
             }
         } else if minimize_now {
             if let Some(req) = self.pending.as_mut().filter(|req| req.hwnd == h) {
-                req.to = Some(to);
+                req.action = Action::Minimize(to);
             } else if self
                 .ready
                 .as_ref()
                 .is_some_and(|im| im.hwnd == h && im.start.elapsed().as_millis() < 500)
-                || !self.request(h, Some(to))
+                || !self.request(h, Action::Minimize(to))
             {
                 self.finish_minimize(h, to);
             }
@@ -285,7 +336,7 @@ impl Genie {
                     .as_ref()
                     .is_some_and(|i| i.hwnd == h && allowed(h) && i.start.elapsed().as_secs() < 60)
             {
-                self.play(to, true);
+                self.play(to, Direction::Restore);
             } else {
                 restore(h)
             }
@@ -296,35 +347,69 @@ impl Genie {
         self.front = None;
         self.ready = None;
         self.pending = None;
+        self.retry = None;
         reset_transition();
     }
 
     // External minimizes have already hidden the real window when IsIconic changes.
     // Prepare only the active app, never a stream of desktop frames.
     unsafe fn observe(&mut self, h: HWND, target: impl Fn(HWND) -> Option<RECT>) {
+        if let Some((window, origin, started, attempts)) = self.retry {
+            if window != h
+                || started.elapsed().as_millis() > 240
+                || IsIconic(h).as_bool()
+                || attempts >= 3
+            {
+                self.retry = None;
+            } else if self.pending.is_none() {
+                if self.request(h, Action::Reveal(origin)) {
+                    self.retry = Some((window, origin, started, attempts + 1));
+                }
+                return;
+            }
+        }
         if let Some(req) = self.pending.take() {
-            let clicked = req.to.is_some();
+            let clicked = matches!(req.action, Action::Minimize(_));
             if h == req.hwnd || IsIconic(req.hwnd).as_bool() {
                 match req.rx.try_recv() {
                     Ok(Some((rect, pixels))) if allowed(req.hwnd) => {
-                        self.ready = Some(Image {
+                        let image = Image {
                             hwnd: req.hwnd,
                             rect,
                             pixels: Arc::new(pixels),
                             start: req.start,
-                        });
+                        };
+                        if let Action::Reveal(origin) = req.action {
+                            let mut current = RECT::default();
+                            if req.hwnd == h
+                                && !IsIconic(h).as_bool()
+                                && req.start.elapsed().as_millis() < 250
+                                && GetWindowRect(h, &mut current).is_ok()
+                                && current == rect
+                            {
+                                self.retry = None;
+                                self.image = Some(image);
+                                let from = match origin {
+                                    Origin::Icon(r) | Origin::Window(r) => r,
+                                };
+                                self.play(from, Direction::Reveal(origin));
+                            }
+                            return;
+                        }
+                        self.ready = Some(image);
                         suppress(req.hwnd);
                     }
                     Err(mpsc::TryRecvError::Empty) if req.start.elapsed().as_millis() < 250 => {
                         self.pending = Some(req);
                         return;
                     }
+                    _ if matches!(req.action, Action::Reveal(_)) => return,
                     _ => {
                         self.ready = None;
                         reset_transition();
                     }
                 }
-                if let Some(to) = req.to {
+                if let Action::Minimize(to) = req.action {
                     self.finish_minimize(req.hwnd, to);
                     return;
                 }
@@ -366,7 +451,7 @@ impl Genie {
             return;
         }
         if target(h).is_some() && animations_allowed() {
-            self.request(h, None);
+            self.request(h, Action::Prepare);
             // Back off on unsupported or slow windows.
             self.front = Some((h, Instant::now() + std::time::Duration::from_secs(5)));
         }
@@ -374,8 +459,11 @@ impl Genie {
 
     unsafe fn stop(&mut self) {
         if let Some(m) = self.motion.take() {
-            if m.restore {
+            if matches!(m.direction, Direction::Reveal(_)) {
+                self.image = None;
+            } else if m.direction == Direction::Restore {
                 if let Some(img) = self.image.take() {
+                    self.restored = Some((img.hwnd, Instant::now()));
                     restore(img.hwnd);
                 }
             }
@@ -389,7 +477,12 @@ impl Genie {
         }
     }
 
-    pub unsafe fn tick(&mut self, enabled: bool, target: impl Fn(HWND) -> Option<RECT>) -> bool {
+    pub unsafe fn tick(
+        &mut self,
+        enabled: bool,
+        front: HWND,
+        target: impl Fn(HWND) -> Option<RECT>,
+    ) -> bool {
         if !enabled {
             if self.motion.is_some() {
                 self.stop();
@@ -397,6 +490,8 @@ impl Genie {
             if self.front.is_some() || self.pending.is_some() {
                 self.clear_front();
             }
+            self.retry = None;
+            self.restored = None;
             self.image = None;
             self.gpu = None;
             return false;
@@ -415,12 +510,36 @@ impl Genie {
             self.image = None;
         }
         if self.motion.is_none() {
-            self.observe(GetForegroundWindow(), target)
+            self.observe(front, target)
         }
         let (Some(m), Some(img), Some(g)) = (&self.motion, &self.image, &mut self.gpu) else {
-            return self.pending.as_ref().is_some_and(|p| p.to.is_some());
+            return self.retry.is_some()
+                || self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.action != Action::Prepare);
         };
-        let t = m.start.elapsed().as_secs_f64() / 0.34;
+        let reveal = matches!(m.direction, Direction::Reveal(_));
+        let resize = matches!(m.direction, Direction::Reveal(Origin::Window(_)));
+        let duration = if resize {
+            0.225
+        } else if reveal {
+            0.29
+        } else {
+            0.34
+        };
+        let t = m.start.elapsed().as_secs_f64() / duration;
+        if reveal {
+            let mut current = RECT::default();
+            if front != img.hwnd
+                || IsIconic(img.hwnd).as_bool()
+                || GetWindowRect(img.hwnd, &mut current).is_err()
+                || current != img.rect
+            {
+                self.stop();
+                return false;
+            }
+        }
         if t >= 1. || img.start.elapsed().as_secs() >= 60 || !allowed(img.hwnd) {
             self.stop();
             return false;
@@ -428,17 +547,43 @@ impl Genie {
         let (r, d) = (img.rect, m.to);
         let (x, y) = (r.left.min(d.left), r.top.min(d.top));
         let (w, h) = (r.right.max(d.right) - x, r.bottom.max(d.bottom) - y);
-        let progress = if m.restore { 1. - t } else { t };
-        let rows = mesh(r, d, progress);
+        let progress = if m.direction == Direction::Minimize {
+            t
+        } else {
+            1. - t
+        };
+        let rows = if resize {
+            resize_mesh(d, r, t)
+        } else {
+            mesh(r, d, progress)
+        };
         let look = Look::flat((r.right - r.left) as f64, (r.bottom - r.top) as f64);
+        let backing = [
+            (r.left as f64, r.right as f64, r.top as f64),
+            (r.left as f64, r.right as f64, r.bottom as f64),
+        ];
+        let covers_destination = reveal
+            && (!resize
+                || (d.right - d.left) < (r.right - r.left)
+                || (d.bottom - d.top) < (r.bottom - r.top));
+        let frost = Look {
+            frost: ((1. - t) * 4.).min(1.) as f32,
+            ..look
+        };
+        let layers = [
+            (&img.pixels, &backing[..], frost),
+            (&img.pixels, &rows[..], look),
+        ];
+        let first = usize::from(!covers_destination);
+        let alpha = if reveal {
+            1.
+        } else {
+            ((1. - progress) * 6.).min(1.) as f32
+        };
         if w as i64 * h as i64 > 12_000_000
             || g.set_area(x, y, w as u32, h as u32).is_err()
-            || g.draw_many(
-                &[(&img.pixels, &rows, look)],
-                (x as f64, y as f64),
-                ((1. - progress) * 6.).min(1.) as f32,
-            )
-            .is_err()
+            || g.draw_many(&layers[first..], (x as f64, y as f64), alpha)
+                .is_err()
         {
             self.stop();
             self.gpu = None;
@@ -450,6 +595,27 @@ impl Genie {
         }
         true
     }
+}
+
+// Follow both window bounds exactly, including on monitors with negative origins.
+// A slight delay across the rows bends the sides without reversing their order.
+fn resize_mesh(from: RECT, to: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
+    let mix = |a: i32, b: i32, k: f64| a as f64 + (b - a) as f64 * k;
+    let ease = |k: f64| {
+        let x = k.clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    let y1 = mix(from.top, to.top, ease(t));
+    let y2 = mix(from.bottom, to.bottom, ease(t));
+    std::array::from_fn(|i| {
+        let v = i as f64 / ROWS as f64;
+        let bend = ease((t - 0.13 * v) / 0.87);
+        (
+            mix(from.left, to.left, bend),
+            mix(from.right, to.right, bend),
+            y1 + (y2 - y1) * v,
+        )
+    })
 }
 
 fn mesh(r: RECT, d: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
@@ -469,6 +635,40 @@ fn mesh(r: RECT, d: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
             y1 + (y2 - y1) * v,
         )
     })
+}
+
+#[test]
+fn maximize_and_return_preserve_bounds_and_row_order() {
+    let normal = RECT {
+        left: -1580,
+        top: 250,
+        right: -570,
+        bottom: 900,
+    };
+    let full = RECT {
+        left: -1920,
+        top: -8,
+        right: 8,
+        bottom: 1027,
+    };
+    for (a, b) in [(normal, full), (full, normal)] {
+        for (time, rect) in [(0., a), (1., b)] {
+            let rows = resize_mesh(a, b, time);
+            assert_eq!(
+                rows[0],
+                (rect.left as f64, rect.right as f64, rect.top as f64)
+            );
+            assert_eq!(
+                rows[ROWS],
+                (rect.left as f64, rect.right as f64, rect.bottom as f64)
+            );
+        }
+        for step in 0..=100 {
+            let rows = resize_mesh(a, b, step as f64 / 100.);
+            assert!(rows.windows(2).all(|r| r[0].2 < r[1].2));
+            assert!(rows.iter().all(|(left, right, _)| left < right));
+        }
+    }
 }
 
 #[test]
@@ -503,7 +703,7 @@ fn genie_probe() {
         let title = HSTRING::from(format!("Venu Genie probe {}", std::process::id()));
         if std::env::var_os("VENU_GENIE_TEST_CHILD").is_some() {
             let h = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_NOACTIVATE,
                 w!("STATIC"),
                 &title,
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -548,6 +748,82 @@ fn genie_probe() {
             top: -22500,
             bottom: -22452,
         };
+        // Use a real child process but supply foreground identity here so the probe
+        // never takes focus from the person running it.
+        let item = super::apps::Item {
+            path: "Probe.lnk".into(),
+            target: std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            name: "Probe".into(),
+            system: false,
+            pin: Some(0),
+            icon: None,
+            windows: vec![],
+        };
+        let mut items = [item];
+        let area = RECT {
+            left: -24000,
+            top: -24000,
+            right: -21440,
+            bottom: -22500,
+        };
+        let layout = super::Layout::new(&items, area, 48., 1., &[]);
+        let mut watch = super::watch::Watch::default();
+        super::note_open("Probe.lnk");
+        let (_, icon) = watch
+            .poll(true, h, &items, Some(&layout))
+            .expect("match Venu launch");
+        assert!(matches!(icon, Origin::Icon(_)));
+        items[0].windows.push(h.0 as isize);
+        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
+        super::note_open("Probe.lnk");
+        assert!(
+            watch.poll(true, h, &items, Some(&layout)).is_none(),
+            "no animation switching to an existing app"
+        );
+        let before = RECT {
+            left: -23800,
+            top: -23900,
+            right: -22900,
+            bottom: -23100,
+        };
+        let larger = RECT {
+            left: -24100,
+            top: -24100,
+            right: -21300,
+            bottom: -22400,
+        };
+        for origin in [icon, Origin::Window(before), Origin::Window(larger)] {
+            let start = Instant::now();
+            genie.reveal(h, origin);
+            let mut frames = 0;
+            while genie.tick(true, h, |_| Some(target)) {
+                if let Some(m) = &genie.motion {
+                    assert_eq!(m.direction, Direction::Reveal(origin));
+                    frames += 1;
+                }
+                assert!(start.elapsed().as_secs() < 2);
+                std::thread::sleep(Duration::from_millis(7));
+            }
+            eprintln!("{origin:?}: {frames} frames in {:?}", start.elapsed());
+            assert!(frames > 1);
+            assert!(genie.image.is_none());
+            assert!(!IsIconic(h).as_bool());
+            assert!(IsWindowVisible(h).as_bool());
+        }
+        genie.reveal(h, icon);
+        assert!(genie.tick(true, h, |_| Some(target)));
+        let switched = Instant::now();
+        while genie.motion.is_none() && switched.elapsed().as_secs() < 1 {
+            assert!(genie.tick(true, h, |_| Some(target)));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(genie.motion.is_some());
+        assert!(!genie.tick(true, HWND::default(), |_| None));
+        assert!(genie.image.is_none());
+        assert!(!IsWindowVisible(genie.gpu.as_ref().unwrap().hwnd).as_bool());
         let started = Instant::now();
         genie.front = Some((h, started - Duration::from_secs(1)));
         while genie.ready.is_none() && started.elapsed().as_secs() < 1 {
@@ -568,17 +844,30 @@ fn genie_probe() {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(IsIconic(h).as_bool());
-        assert!(genie.tick(true, |window| (window == h).then_some(target)));
+        watch.sync(&items);
+        assert!(genie.tick(true, h, |window| (window == h).then_some(target)));
         assert_eq!(genie.image.as_ref().unwrap().start, captured);
         assert_eq!(genie.motion.as_ref().unwrap().to, target);
         assert!(IsWindowVisible(genie.gpu.as_ref().unwrap().hwnd).as_bool());
         std::thread::sleep(Duration::from_millis(350));
-        assert!(!genie.tick(true, |_| None));
+        assert!(!genie.tick(true, h, |_| None));
         assert!(SUPPRESSED.lock().is_none());
+        // A Windows restore is detected without a cached image or another Dock click.
+        let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+        let until = Instant::now();
+        while IsIconic(h).as_bool() && until.elapsed().as_secs() < 1 {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(watch.poll(true, h, &items, Some(&layout)), Some((h, icon)));
+        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
+        let _ = ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+        while !IsIconic(h).as_bool() && until.elapsed().as_secs() < 2 {
+            std::thread::sleep(Duration::from_millis(3));
+        }
         genie.gpu = None;
         genie.click(h, target, true);
-        assert!(genie.tick(true, |_| None));
-        assert!(genie.motion.as_ref().unwrap().restore);
+        assert!(genie.tick(true, h, |_| None));
+        assert_eq!(genie.motion.as_ref().unwrap().direction, Direction::Restore);
         let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
         assert!(child.wait().unwrap().success());
     }
