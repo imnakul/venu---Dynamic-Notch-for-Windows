@@ -123,6 +123,14 @@ pub const RELEASES: &[Announcement] = &[
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
 pub const UNRELEASED: &[Announcement] = &[Announcement {
+    id:"glass-dock",
+    version:"",
+    date:"",
+    title:"Keep your apps on the Dock",
+    body:"Pin apps and folders, arrange them with separators and see open apps beside them. Try Genie animations and a glass frame around the Windows tray.",
+    action:"Open Dock settings",
+    target:ControlId("settings.features.dock"),
+},Announcement {
     id: "ai-usage-local",
     version: "",
     date: "",

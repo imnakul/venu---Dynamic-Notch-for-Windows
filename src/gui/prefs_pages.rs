@@ -171,6 +171,94 @@ impl SettingsApp {
         let mut changed = Self::feature_switch(ui, "Notch", None, &mut cfg.notch.enabled);
         changed |= Self::feature_switch(ui, "Banner", Some(BANNER_BLURB), &mut cfg.overlay_enabled);
         changed |= Self::feature_switch(ui, "Flash", Some(FLASH_BLURB), &mut cfg.flash.enabled);
+        let d = &mut cfg.dock;
+        changed |= Self::feature_switch(
+            ui,
+            "Dock",
+            Some("Pinned items and open apps above the Windows taskbar."),
+            &mut d.enabled,
+        );
+        if d.enabled {
+            changed |= Self::feature_switch(
+                ui,
+                "Glass tray",
+                Some("Frame the Windows clock and tray. Their controls stay in place."),
+                &mut d.tray,
+            );
+            changed |= Self::feature_switch(
+                ui,
+                "Genie",
+                Some("Animate windows into their icons. Keeps one window image in memory for up to a minute."),
+                &mut d.genie,
+            );
+            changed |= Self::slider_line(
+                ui,
+                "Icon size",
+                controls::Slider::new(&mut d.size, 32..=72).suffix(" px"),
+            );
+            changed |= Self::slider_line(
+                ui,
+                "Glass opacity",
+                controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if controls::button(ui, "Pin apps or files…").clicked() {
+                    for path in filedlg::pick_files("Pin to Dock") {
+                        changed |= d.pin(path);
+                    }
+                }
+                if controls::button(ui, "Pin folder…").clicked() {
+                    if let Some(path) = filedlg::pick_folder("Pin a folder to the Dock") {
+                        changed |= d.pin(path);
+                    }
+                }
+                if controls::button(ui, "Add separator").clicked() {
+                    d.pins.push(None);
+                    changed = true;
+                }
+            });
+            ui.label(
+                RichText::new("Drop files and folders onto the Dock to pin them. Drag pins to reorder, or right-click a running app to keep it.")
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
+            let mut remove = None;
+            let mut swap = None;
+            for (i, pin) in d.pins.iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.add(controls::Btn::new("Remove").small()).clicked() {
+                            remove = Some(i);
+                        }
+                        if i > 0 && ui.add(controls::Btn::new("Up").small()).clicked() {
+                            swap = Some((i, i - 1));
+                        }
+                        if i + 1 < d.pins.len()
+                            && ui.add(controls::Btn::new("Down").small()).clicked()
+                        {
+                            swap = Some((i, i + 1));
+                        }
+                        ui.label(egui::RichText::new(
+                            pin.as_deref()
+                                .map(crate::notch::shelf::display_name)
+                                .unwrap_or_else(|| "Separator".into()),
+                        ))
+                        .on_hover_text(pin.as_deref().unwrap_or("Separator"));
+                    })
+                });
+            }
+            ui.collapsing("Dock credits", |ui| {
+                ui.label(include_str!("../../THIRD_PARTY_NOTICES.md"));
+            });
+            if let Some(i) = remove {
+                d.pins.remove(i);
+                changed = true;
+            }
+            if let Some((a, b)) = swap {
+                d.pins.swap(a, b);
+                changed = true;
+            }
+        }
         if changed {
             *cx.changed = true;
         }

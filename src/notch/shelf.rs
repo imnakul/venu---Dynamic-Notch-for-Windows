@@ -350,18 +350,16 @@ impl Drop for FolderWatch {
 /// The shell's own picture for a path: a thumbnail for images and videos,
 /// the app's icon for programs and shortcuts, the folder icon for folders.
 fn extract_icon(path: &str) -> Option<Icon> {
+    icon_for(path, ICON_PX)
+}
+
+pub(crate) fn icon_for(path: &str, px: i32) -> Option<Icon> {
     unsafe {
         let wide = HSTRING::from(path);
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
         let bitmap = factory
-            .GetImage(
-                SIZE {
-                    cx: ICON_PX,
-                    cy: ICON_PX,
-                },
-                SIIGBF_RESIZETOFIT,
-            )
+            .GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT)
             .ok()?;
         let icon = read_bitmap(bitmap);
         let _ = DeleteObject(bitmap);
@@ -370,7 +368,7 @@ fn extract_icon(path: &str) -> Option<Icon> {
 }
 
 /// Copy an `HBITMAP` out as premultiplied, top-down BGRA.
-unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Icon> {
+pub(crate) unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Icon> {
     let mut info = BITMAP::default();
     let got = GetObjectW(
         bitmap,

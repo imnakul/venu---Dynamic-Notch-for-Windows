@@ -1,5 +1,6 @@
 mod autostart;
 mod config;
+mod dock;
 mod flash;
 mod font_families;
 mod fonts;
@@ -177,6 +178,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
     let mut manager = OverlayManager::new();
     let mut notch = NotchManager::new(Arc::clone(&overlay_config));
     let mut flash = FlashManager::new();
+    let mut dock = dock::Manager::default();
     let timer = frame_rate::FrameTimer::new();
     let mut last_instant = Instant::now();
     let mut next_tick = last_instant;
@@ -213,7 +215,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Each of these reports whether it still has something in flight.
         // None of them do while Venu sits in the tray with the notch shut,
         // which is the state it is in almost all of the time.
-        let (mut animating, fps) = {
+        let (mut animating, mut fps) = {
             let cfg = overlay_config.read();
             let overlays = manager.render_tick(&cfg, dt);
             let flashing = flash.tick(&cfg, dt);
@@ -222,6 +224,10 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
 
         // Takes its own lock: inline editing writes back into the config.
         animating |= notch.tick(dt);
+        if let Some(rate) = dock.tick(&overlay_config, dt) {
+            fps = if animating { fps.max(rate) } else { rate };
+            animating = true;
+        }
 
         next_tick = if animating {
             frame_rate::next_deadline(next_tick, now, frame_rate::frame_interval(fps))

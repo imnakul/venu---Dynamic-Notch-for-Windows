@@ -5,6 +5,7 @@ What's new in each version of Venu, written for the people who use it.
 ## [Unreleased]
 
 ### New
+- **Dock.** Turn it on in Preferences › Features. Pin files, apps and folders, drag pins into groups and right-click to add a separator. Unpinned open apps follow the divider. Optional Genie animations and a glass frame around the Windows tray leave the taskbar controls in place.
 - **AI usage without hooks.** Turn on local reading in Widgets › AI usage to see Claude Code and Codex in the resting notch. Expand for rolling 24-hour and seven-day counts, reported limits and reset times. Add a separate history folder for a second profile per tool. Optionally refresh primary limits through Codex.
 
 ## [0.9.0] - 2026-12-14

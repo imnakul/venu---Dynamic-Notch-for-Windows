@@ -1,0 +1,522 @@
+//! Standalone, opt-in companion to the Windows taskbar.
+mod apps;
+mod genie;
+mod gpu;
+mod render;
+
+use crate::{
+    config::AppConfig,
+    notch::{shelf, window},
+};
+use apps::{Item, Worker};
+use parking_lot::RwLock;
+use render::{Layer, Layout};
+use serde::{Deserialize, Serialize};
+use std::{cell::RefCell, time::Instant};
+use windows::{
+    core::{w, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub enabled: bool,
+    pub tray: bool,
+    pub genie: bool,
+    pub size: u32,
+    pub opacity: u32,
+    /// None is an editable separator. The running section isn't persisted.
+    pub pins: apps::Pins,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tray: true,
+            genie: true,
+            size: 48,
+            opacity: 44,
+            pins: vec![Some(
+                std::env::var("WINDIR")
+                    .map(|w| format!(r"{w}\explorer.exe"))
+                    .unwrap_or_else(|_| r"C:\Windows\explorer.exe".into()),
+            )],
+        }
+    }
+}
+impl Config {
+    pub fn pin(&mut self, path: String) -> bool {
+        if path.is_empty()
+            || self
+                .pins
+                .iter()
+                .flatten()
+                .any(|s| s.eq_ignore_ascii_case(&path))
+        {
+            return false;
+        }
+        self.pins.push(Some(path));
+        true
+    }
+}
+
+thread_local! {static INPUT:RefCell<Vec<(u32,POINT)>>=const{RefCell::new(Vec::new())};}
+thread_local! {static DROPS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};}
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_DROPFILES => {
+            use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+            let drop = HDROP(w.0 as _);
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let mut path = vec![0; DragQueryFileW(drop, i, None) as usize + 1];
+                let n = DragQueryFileW(drop, i, Some(&mut path)) as usize;
+                if n > 0 {
+                    DROPS.with(|paths| {
+                        paths
+                            .borrow_mut()
+                            .push(String::from_utf16_lossy(&path[..n]))
+                    });
+                }
+            }
+            DragFinish(drop);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_CAPTURECHANGED => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            INPUT.with(|q| q.borrow_mut().push((msg, p)));
+            if msg == WM_LBUTTONDOWN {
+                SetCapture(hwnd);
+            }
+            if msg == WM_LBUTTONUP {
+                let _ = ReleaseCapture();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+#[derive(Default)]
+pub struct Manager {
+    dock: Option<Dock>,
+    retry: Option<Instant>,
+}
+impl Manager {
+    pub fn tick(&mut self, shared: &RwLock<AppConfig>, dt: f32) -> Option<u32> {
+        let cfg = shared.read();
+        if !cfg.dock.enabled {
+            self.dock = None;
+            return None;
+        }
+        if self.dock.is_none() {
+            if self.retry.is_some_and(|t| t.elapsed().as_secs() < 5) {
+                return None;
+            }
+            self.dock = unsafe { Dock::new().ok() };
+            self.retry = self.dock.is_none().then(Instant::now);
+        }
+        let dock = self.dock.as_mut()?;
+        let index = cfg.notch.monitor_index;
+        if dock.cfg != cfg.dock || dock.index != index {
+            dock.dirty = true;
+            dock.cfg = cfg.dock.clone();
+            dock.index = index;
+            dock.refresh = None;
+            dock.press = None;
+            if !dock.cfg.genie {
+                dock.genie = Default::default();
+            }
+        }
+        drop(cfg);
+        let moving = unsafe { dock.tick(shared, dt) };
+        moving.then(|| crate::frame_rate::target_fps(&shared.read()))
+    }
+}
+struct Dock {
+    layer: Layer,
+    tray: Option<(Layer, RECT)>,
+    tray_check: Option<Instant>,
+    last_front: HWND,
+    settled: bool,
+    last_pointer: POINT,
+    applied: apps::Pins,
+    worker: Worker,
+    waiting: bool,
+    cfg: Config,
+    index: usize,
+    area: RECT,
+    scale: f32,
+    items: Vec<Item>,
+    lifts: Vec<f32>,
+    layout: Option<Layout>,
+    dirty: bool,
+    hidden: bool,
+    refresh: Option<Instant>,
+    press: Option<(usize, POINT)>,
+    selected: Option<usize>,
+    genie: genie::Genie,
+}
+
+unsafe fn tray_bounds() -> Option<RECT> {
+    let task = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+    let notify = FindWindowExW(task, None, w!("TrayNotifyWnd"), None).ok()?;
+    if !IsWindowVisible(notify).as_bool() {
+        return None;
+    }
+    let mut r = RECT::default();
+    GetWindowRect(notify, &mut r).ok()?;
+    if r.right - r.left < 32 || r.bottom - r.top < 12 {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(MonitorFromWindow(task, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+        && r.top >= info.rcMonitor.bottom - 3
+    {
+        return None;
+    }
+    Some(r)
+}
+
+impl Dock {
+    unsafe fn new() -> windows::core::Result<Self> {
+        INPUT.with(|q| q.borrow_mut().clear());
+        Ok(Self {
+            layer: Layer::new(false)?,
+            tray: None,
+            tray_check: None,
+            last_front: HWND::default(),
+            settled: false,
+            last_pointer: POINT::default(),
+            applied: Vec::new(),
+            worker: Worker::new(),
+            waiting: false,
+            cfg: Config::default(),
+            index: 0,
+            area: Default::default(),
+            scale: 1.,
+            items: vec![],
+            lifts: vec![],
+            layout: None,
+            dirty: true,
+            hidden: false,
+            refresh: None,
+            press: None,
+            selected: None,
+            genie: Default::default(),
+        })
+    }
+
+    unsafe fn refresh(&mut self) {
+        self.refresh = Some(Instant::now());
+        let monitors = window::monitor_rects();
+        if let Some(r) = monitors.get(self.index).or(monitors.first()) {
+            let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let (mut x, mut y) = (96, 96);
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            if GetMonitorInfoW(monitor, &mut info).as_bool()
+                && (info.rcWork != self.area || self.scale != x as f32 / 96.)
+            {
+                self.area = info.rcWork;
+                self.scale = x as f32 / 96.;
+                self.dirty = true;
+            }
+        }
+        let hide = window::foreground_fills_monitor(self.layer.hwnd);
+        if hide != self.hidden {
+            self.hidden = hide;
+            self.dirty = true;
+            if hide {
+                self.layer.hide();
+                self.press = None;
+            }
+        }
+        let front = GetForegroundWindow();
+        if self.last_front != front {
+            self.last_front = front;
+            self.dirty = true;
+        }
+        self.tray_check = None;
+        if !self.waiting && !hide {
+            self.waiting = self.worker.request.send(self.cfg.pins.clone()).is_ok();
+        }
+    }
+
+    unsafe fn tick(&mut self, shared: &RwLock<AppConfig>, dt: f32) -> bool {
+        if self.refresh.is_none_or(|r| r.elapsed().as_millis() > 850) {
+            self.refresh();
+        }
+        let mut anim = self.genie.tick();
+        if self.cfg.tray && !self.hidden {
+            if self
+                .tray_check
+                .is_none_or(|t| t.elapsed().as_millis() >= 32)
+            {
+                self.tray_check = Some(Instant::now());
+                if let Some(r) = tray_bounds() {
+                    if self.tray.is_none() {
+                        self.tray = Layer::new(true).ok().map(|layer| (layer, RECT::default()));
+                    }
+                    if let Some((layer, prev)) = &mut self.tray {
+                        if *prev != r && layer.tray(r).is_ok() {
+                            *prev = r;
+                            anim = true;
+                            self.tray_check = None;
+                        }
+                    }
+                } else {
+                    self.tray = None;
+                }
+            }
+        } else {
+            self.tray = None;
+        }
+        let paths = DROPS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        if !paths.is_empty() {
+            self.edit(shared, |cfg| {
+                for path in paths {
+                    cfg.pin(path);
+                }
+            });
+        }
+
+        if self.press.is_none() {
+            if let Ok((pins, items)) = self.worker.result.try_recv() {
+                self.waiting = false;
+                if pins != self.cfg.pins {
+                    self.refresh = None;
+                } else if items.len() != self.items.len()
+                    || !items.iter().zip(&self.items).all(|(a, b)| a.same(b))
+                {
+                    self.applied = pins;
+                    self.items = items;
+                    self.lifts = vec![0.; self.items.len()];
+                    self.layout = None;
+                    self.selected = None;
+                    self.layer.invalidate();
+                    self.dirty = true;
+                }
+            }
+        }
+        let input = INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        if self.hidden || self.items.is_empty() || self.area.right <= self.area.left {
+            if self.dirty {
+                self.layer.hide();
+                self.dirty = false;
+            }
+            return anim;
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        for (msg, pos) in input {
+            let Some(layout) = &self.layout else { continue };
+            let hit = layout.hit(pos);
+            self.dirty = true;
+            match msg {
+                WM_LBUTTONDOWN => self.press = hit.map(|i| (i, pos)),
+                WM_LBUTTONUP => {
+                    if let Some((i, from)) = self.press.take() {
+                        if (from.x - pos.x).abs() > 6 || (from.y - pos.y).abs() > 6 {
+                            if let (Some(a), Some(b)) =
+                                (self.items[i].pin, hit.and_then(|j| self.items[j].pin))
+                            {
+                                self.edit(shared, |cfg| {
+                                    let pin = cfg.pins.remove(a);
+                                    cfg.pins.insert(b, pin);
+                                });
+                            }
+                        } else if hit == Some(i) || (from.x == pos.x && from.y == pos.y) {
+                            self.activate(i);
+                        }
+                    }
+                }
+                WM_RBUTTONUP => self.menu(shared, hit, pos),
+                _ => self.press = None,
+            }
+        }
+        if self.settled && !self.dirty && self.last_pointer == p && self.press.is_none() {
+            return anim;
+        }
+        self.last_pointer = p;
+        let hit = self.layout.as_ref().and_then(|l| l.hit(p));
+        if hit.is_none() && self.selected.is_none() && self.settled && !self.dirty {
+            return anim;
+        }
+
+        let base = self.cfg.size.clamp(32, 72) as f32;
+        let resting = Layout::new(&self.items, self.area, base, self.scale, &[]);
+        let mut moving = false;
+        for (i, v) in self.lifts.iter_mut().enumerate() {
+            let r = resting.rects[i];
+            let dist = ((p.x - resting.at.x) as f32 - (r.left + r.right) * 0.5).abs()
+                / ((r.right - r.left) * 3.).max(1.);
+            let target = if hit.is_some() && !self.items[i].divider() && dist < 1. {
+                0.5 + 0.5 * (std::f32::consts::PI * dist).cos()
+            } else {
+                0.
+            };
+            if *v != target {
+                *v += (target - *v) * (1. - (-dt * 32.).exp());
+                if (*v - target).abs() < 0.003 {
+                    *v = target;
+                } else {
+                    moving = true;
+                }
+                self.dirty = true;
+            }
+        }
+        if self.dirty || self.selected != hit {
+            let layout = Layout::new(&self.items, self.area, base, self.scale, &self.lifts);
+            self.selected = layout.hit(p);
+            if self
+                .layer
+                .draw(
+                    &layout,
+                    &self.items,
+                    &self.cfg,
+                    self.selected,
+                    self.press.map(|v| v.0),
+                )
+                .is_ok()
+            {
+                let _ = self.layer.present(layout.at, layout.size);
+                self.layout = Some(layout);
+            }
+            self.dirty = false;
+        }
+        self.settled = !moving;
+        moving || anim || self.press.is_some()
+    }
+
+    fn edit(&mut self, shared: &RwLock<AppConfig>, change: impl FnOnce(&mut Config)) {
+        let mut cfg = shared.write();
+        if cfg.dock.pins == self.applied {
+            change(&mut cfg.dock);
+            cfg.save();
+        }
+    }
+
+    unsafe fn activate(&mut self, i: usize) {
+        let item = &self.items[i];
+        if item.divider() {
+            return;
+        }
+        let front = GetForegroundWindow();
+        let windows = item
+            .windows
+            .iter()
+            .map(|&h| HWND(h as _))
+            .filter(|&h| IsWindow(h).as_bool());
+        let Some(h) = windows.min_by_key(|&h| (h != front, !IsIconic(h).as_bool())) else {
+            shelf::open(&item.path);
+            return;
+        };
+        let l = self.layout.as_ref().unwrap();
+        let r = l.rects[i];
+        let target = RECT {
+            left: l.at.x + r.left as i32,
+            top: l.at.y + r.top as i32,
+            right: l.at.x + r.right as i32,
+            bottom: l.at.y + r.bottom as i32,
+        };
+        self.genie.click(h, target, self.cfg.genie);
+    }
+    unsafe fn menu(&mut self, shared: &RwLock<AppConfig>, hit: Option<usize>, p: POINT) {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let pin = hit.and_then(|i| self.items[i].pin);
+        let add = |id, title: &str| {
+            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(HSTRING::from(title).as_ptr()));
+        };
+        if pin.is_some() {
+            add(
+                1,
+                if self.items[hit.unwrap()].divider() {
+                    "Remove separator"
+                } else {
+                    "Unpin from Dock"
+                },
+            );
+        } else if hit.is_some_and(|i| !self.items[i].divider()) {
+            add(2, "Pin to Dock");
+        }
+        if let Some(item) = hit
+            .map(|i| &self.items[i])
+            .filter(|it| it.windows.len() > 1)
+        {
+            for (i, h) in item.windows.iter().enumerate() {
+                let mut title = [0; 128];
+                let len = GetWindowTextW(HWND(*h as _), &mut title).max(0) as usize;
+                if len > 0 {
+                    add(
+                        i + 10,
+                        &String::from_utf16_lossy(&title[..len]).replace('&', "&&"),
+                    );
+                }
+            }
+        }
+        add(3, "Add separator");
+        add(4, "Venu settings");
+        let _ = SetForegroundWindow(self.layer.hwnd);
+        let action = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            p.x,
+            p.y,
+            0,
+            self.layer.hwnd,
+            None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        match action {
+            1 => {
+                if let Some(i) = pin {
+                    self.edit(shared, |d| {
+                        d.pins.remove(i);
+                    });
+                }
+            }
+            2 => {
+                if let Some(i) = hit {
+                    let path = self.items[i].path.clone();
+                    self.edit(shared, |d| {
+                        d.pin(path);
+                    });
+                }
+            }
+            3 => self.edit(shared, |d| {
+                d.pins.insert(pin.map_or(d.pins.len(), |i| i + 1), None)
+            }),
+            4 => crate::tray::request_settings_window(),
+            n if n >= 10 => {
+                if let Some(h) = hit.and_then(|i| self.items[i].windows.get((n - 10) as usize)) {
+                    let window = HWND(*h as _);
+                    if IsWindow(window).as_bool() {
+                        self.genie.click(window, RECT::default(), false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

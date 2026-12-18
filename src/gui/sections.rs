@@ -250,7 +250,7 @@ pub const FLASH: &[Section] = &[
 pub const FEATURES: Section = section(
     SectionId::Features,
     "Features",
-    "enable disable on off notch banner edge marquee flash flashscreen show hide",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar system tray genie pins folders separators",
     SettingsApp::tab_settings_features,
 );
 

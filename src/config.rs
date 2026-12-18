@@ -2295,6 +2295,8 @@ pub struct AppConfig {
     /// it existed, which therefore match the screen.
     #[serde(default)]
     pub frame_rate: FrameRateConfig,
+    #[serde(default)]
+    pub dock: crate::dock::Config,
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2328,6 +2330,7 @@ impl Default for AppConfig {
             launch_on_startup: false,
             check_for_updates: true,
             frame_rate: FrameRateConfig::default(),
+            dock: Default::default(),
         }
     }
 }

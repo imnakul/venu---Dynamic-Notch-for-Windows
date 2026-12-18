@@ -128,6 +128,7 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.features.notch", S::Features),
     both("settings.features.banner", S::Features),
     both("settings.features.flash", S::Features),
+    both("settings.features.dock", S::Features),
     both("settings.theme", S::Theme),
     both("settings.accent", S::Theme),
     both("settings.glass", S::Theme),

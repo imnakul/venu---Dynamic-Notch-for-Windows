@@ -1,0 +1,247 @@
+use super::*;
+fn sample() -> Vec<Item> {
+    [
+        "Explorer",
+        "Terminal",
+        "Notes",
+        "",
+        "Command Prompt",
+        "Pictures",
+        "",
+        "Browser",
+        "Editor",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, p)| Item {
+        path: p.to_string(),
+        name: p.to_string(),
+        icon: None,
+        pin: (i < 6).then_some(i),
+        windows: if matches!(i, 0 | 2 | 7 | 8) {
+            vec![1]
+        } else {
+            vec![]
+        },
+    })
+    .collect()
+}
+#[test]
+fn every_pixel_between_icons_has_one_owner() {
+    let items = sample();
+    for scale in [1., 1.25, 1.5, 2.] {
+        let area = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        for i in 0..=30 {
+            let lifts = [0.1, i as f32 / 30., 1., 0., 0.2, 0., 0., 0.4, 0.5];
+            let l = Layout::new(&items, area, 48., scale, &lifts);
+            let y = l.at.y + ((l.plate.top + l.plate.bottom) / 2.) as i32;
+            let mut prev = 0;
+            for x in l.plate.left.ceil() as i32..l.plate.right.floor() as i32 {
+                let next = l.hit(POINT { x: x + l.at.x, y }).unwrap();
+                assert!(next == prev || next == prev + 1);
+                prev = next;
+            }
+            assert_eq!(prev, items.len() - 1);
+        }
+    }
+}
+#[test]
+fn persistent_pins_and_separators() {
+    let mut cfg = Config::default();
+    assert!(!cfg.enabled);
+    cfg.pins.clear();
+    assert!(cfg.pin("C:\\Music".into()));
+    assert!(!cfg.pin("c:\\music".into()));
+    cfg.pins.push(None);
+    cfg.pin("C:\\App.lnk".into());
+    let copy: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(copy, cfg);
+    let mut old = serde_json::to_value(AppConfig::default()).unwrap();
+    old.as_object_mut().unwrap().remove("dock");
+    assert!(
+        !AppConfig::from_saved_json(&old.to_string())
+            .unwrap()
+            .0
+            .dock
+            .enabled
+    );
+    let saved = AppConfig {
+        dock: Config {
+            enabled: true,
+            ..cfg
+        },
+        ..Default::default()
+    };
+    let (loaded, _) = AppConfig::from_saved_json(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert_eq!(loaded.dock, saved.dock);
+}
+
+#[test]
+#[ignore = "Local Windows graphics and timing probe"]
+fn dock_probe() {
+    use std::{sync::Arc, time::Duration};
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        eprintln!(
+            "process {} tray {:?} refresh {}",
+            std::process::id(),
+            tray_bounds(),
+            crate::frame_rate::screen_hz(0)
+        );
+        // Match the app with an existing notch renderer before measuring the Dock.
+        let base = AppConfig::default();
+        let mut model = crate::notch::preview::Model::new(&base);
+        model.settle(
+            &base,
+            &crate::notch::preview::Drive {
+                resting: Some(crate::config::SlideKind::Clock),
+                ..Default::default()
+            },
+        );
+        let geo = model.geometry(&base);
+        let mut renderer = crate::notch::preview::Renderer::new().unwrap();
+        renderer.render(&base, &mut model, &geo, 1.).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let mut items = sample();
+        let dir = std::env::var_os("TEMP").unwrap();
+        let out = |file: &str| std::path::PathBuf::from(&dir).join(file);
+        let mut layer = Layer::new(false).unwrap();
+        let mut data = Vec::new();
+        let cfg = Config::default();
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 900,
+        };
+        for (item, path) in items.iter_mut().zip([
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Windows\system32\notepad.exe",
+            "",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\Fonts",
+            "",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Windows\regedit.exe",
+        ]) {
+            if !path.is_empty() {
+                item.icon = shelf::icon_for(path, 96).map(Arc::new);
+            }
+        }
+        let timer = crate::frame_rate::FrameTimer::new();
+        let rate = crate::frame_rate::screen_hz(0).clamp(60, 240);
+        let interval = crate::frame_rate::frame_interval(rate);
+        let mut samples = vec![];
+        let mut next = Instant::now();
+        let mut started = next;
+        for frame in 0..rate * 5 {
+            let pos = 4. + (frame as f32 * 0.024).sin() * 3.8;
+            let lifts: Vec<_> = (0..items.len())
+                .map(|i| (1. - ((i as f32 - pos).abs() / 2.5).min(1.)).powi(2))
+                .collect();
+            let now = Instant::now();
+            let l = Layout::new(&items, area, 48., 1.25, &lifts);
+            layer
+                .draw(&l, &items, &cfg, Some(pos.round() as usize), None)
+                .unwrap();
+            // Exercise the real layered-window upload without covering the user's desktop.
+            layer
+                .present(
+                    POINT {
+                        x: -30000,
+                        y: -30000,
+                    },
+                    l.size,
+                )
+                .unwrap();
+            if frame == 0 {
+                layer
+                    .surface
+                    .read_rgba(l.size.cx as u32, l.size.cy as u32, &mut data);
+                image::save_buffer(
+                    out("venu-dock-hover.png"),
+                    &data,
+                    l.size.cx as u32,
+                    l.size.cy as u32,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                next = Instant::now();
+                started = next;
+            } else {
+                samples.push(now.elapsed().as_micros());
+            }
+            next = crate::frame_rate::next_deadline(next, Instant::now(), interval);
+            while Instant::now() < next {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                timer.wait_until(next);
+            }
+        }
+        samples.sort();
+        eprintln!(
+            "{} draws in {:.3}s median {}us p95 {}us over budget {}",
+            samples.len(),
+            started.elapsed().as_secs_f64(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+            samples
+                .iter()
+                .filter(|&&v| v > interval.as_micros())
+                .count()
+        );
+        let mut tray = Layer::new(true).unwrap();
+        tray.tray(RECT {
+            left: -30000,
+            top: -30000,
+            right: -29780,
+            bottom: -29952,
+        })
+        .unwrap();
+        tray.surface.read_rgba(220, 48, &mut data);
+        image::save_buffer(
+            out("venu-dock-tray.png"),
+            &data,
+            220,
+            48,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        let mut g = gpu::Gpu::new().unwrap();
+        g.set_area(-30000, -30000, 1280, 720).unwrap();
+        let img = items[0].icon.as_ref().unwrap();
+        let rows: Vec<_> = (0..65)
+            .map(|i| (0., 1280., i as f64 * 720. / 64.))
+            .collect();
+        g.draw_many(&[(img, &rows, gpu::Look::flat(1280., 720.))], (0., 0.), 1.)
+            .unwrap();
+        g.release_texture();
+        g.release_buffers();
+        drop(g);
+        eprintln!("idle window begins");
+        let worker = Worker::new();
+        for i in 0..6 {
+            worker.request.send(cfg.pins.clone()).unwrap();
+            let (_, apps) = worker.result.recv_timeout(Duration::from_secs(5)).unwrap();
+            if i == 0 {
+                eprintln!(
+                    "{} slots, {} running",
+                    apps.len(),
+                    apps.iter().filter(|a| !a.windows.is_empty()).count()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(850));
+        }
+    }
+}

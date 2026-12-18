@@ -269,7 +269,7 @@ pub fn monitor_rects() -> Vec<RECT> {
 
 /// Whether the window in front fills the monitor `notch` is on, the way a
 /// full-screen video or game does. The desktop and taskbar never count.
-unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
+pub(crate) unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
     let front = GetForegroundWindow();
     if front.is_invalid() || front == notch {
         return false;
