@@ -1,4 +1,4 @@
-MacDock · Genie graphics renderer (src/dock/gpu.rs) and taskbar pin reader (src/dock/pins.rs)
+MacDock · Genie graphics renderer (src/dock/gpu.rs), funnel geometry and timing (src/dock/genie.rs) and taskbar pin reader (src/dock/pins.rs)
 
 MIT License
 

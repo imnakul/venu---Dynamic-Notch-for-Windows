@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Dock motion and density (docs/specs/dock.md)
+
+- Offer Instant, Quick Genie and MacDock Genie. Keep the fast version for frequent use and match MacDock’s longer timing for the full effect.
+- Use one spacing preference across both panels. Resize tray icons and text together without changing the height of the glass. One 60–120% slider, 90% by default, because the clock read too large at full size.
+
 ## 2026-12-19 — Dock interaction (docs/specs/dock.md)
 
 - Keep Restore and Minimize on left-click only. The context menu follows Settings motion and reduced motion. Keyboard actions skip added transitions.

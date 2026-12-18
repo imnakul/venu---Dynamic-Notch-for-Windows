@@ -40,7 +40,7 @@ fn every_pixel_between_icons_has_one_owner() {
         };
         for i in 0..=30 {
             let lifts = [0.1, i as f32 / 30., 1., 0., 0.2, 0., 0., 0.4, 0.5];
-            let l = Layout::new(&items, area, 48., scale, &lifts);
+            let l = Layout::new(&items, area, 48., scale, Default::default(), &lifts);
             let y = l.at.y + ((l.plate.top + l.plate.bottom) / 2.) as i32;
             let mut prev = 0;
             for x in l.plate.left.ceil() as i32..l.plate.right.floor() as i32 {
@@ -154,7 +154,7 @@ fn dock_probe() {
                 .map(|i| (1. - ((i as f32 - pos).abs() / 2.5).min(1.)).powi(2))
                 .collect();
             let now = Instant::now();
-            let l = Layout::new(&items, area, 48., 1.25, &lifts);
+            let l = Layout::new(&items, area, 48., 1.25, Default::default(), &lifts);
             layer
                 .draw(&l, &items, &cfg, Some(pos.round() as usize), None)
                 .unwrap();
@@ -262,7 +262,7 @@ fn reservation_probe() {
         let area = bar.area(layer.hwnd, before, 32, 1.);
         let during = info();
         let again = bar.area(layer.hwnd, during, 32, 1.);
-        let layout = Layout::new(&sample(), area, 32., 1., &[]);
+        let layout = Layout::new(&sample(), area, 32., 1., Default::default(), &[]);
         drop(bar);
         let after = info();
         eprintln!(
@@ -332,7 +332,7 @@ fn settings_probe() {
         // mouse events to a user's app or taking over the Windows taskbar.
         let shared = RwLock::new(AppConfig::default());
         let mut dock = Dock::new().unwrap();
-        dock.cfg.genie = false;
+        dock.cfg.genie = GenieMode::Instant;
         dock.cfg.tray = false;
         dock.area = RECT {
             left: -32000,
@@ -470,5 +470,32 @@ fn hover_probe() {
                 .count()
         );
         assert!(moving > hz * 3);
+    }
+}
+
+#[test]
+fn dock_modes_load_old_switch_and_preserve_new_choices() {
+    for (flag, mode) in [(true, GenieMode::MacDock), (false, GenieMode::Instant)] {
+        let mut json = serde_json::to_value(AppConfig::default()).unwrap();
+        json["dock"]["genie"] = serde_json::json!(flag);
+        json["dock"]["enabled"] = serde_json::json!(true);
+        for key in ["spacing", "tray_scale"] {
+            json["dock"].as_object_mut().unwrap().remove(key);
+        }
+        let (mut saved, _) = AppConfig::from_saved_json(&json.to_string()).unwrap();
+        assert!(saved.dock.enabled);
+        assert_eq!(saved.dock.genie, mode);
+        assert_eq!(saved.dock.spacing, Spacing::Standard);
+        assert_eq!(saved.dock.tray_scale, 90);
+        saved.dock.genie = GenieMode::Quick;
+        saved.dock.spacing = Spacing::Spacious;
+        saved.dock.tray_scale = 115;
+        assert_eq!(
+            AppConfig::from_saved_json(&serde_json::to_string(&saved).unwrap())
+                .unwrap()
+                .0
+                .dock,
+            saved.dock
+        );
     }
 }

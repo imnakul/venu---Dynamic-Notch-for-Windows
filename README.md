@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/imnakul/venu---Dynamic-Notch-for-Windows/releases"><img src="https://img.shields.io/github/v/release/imnakul/venu---Dynamic-Notch-for-Windows?style=flat-square&label=download" alt="Latest release"></a>
+  <a href="https://github.com/imnakul/venu---Dynamic-Notch-for-Windows/releases"><img src="https://img.shields.io/github/downloads/imnakul/venu---Dynamic-Notch-for-Windows/total?style=flat-square&label=downloads&color=2ea44f" alt="Total downloads"></a>
   <a href="https://github.com/imnakul/venu---Dynamic-Notch-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/imnakul/venu---Dynamic-Notch-for-Windows/ci.yml?branch=main&label=build&style=flat-square" alt="Build status"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0A0A0D.svg?style=flat-square" alt="Platform: Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust-orange.svg?style=flat-square" alt="Built with Rust">

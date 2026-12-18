@@ -60,20 +60,33 @@ pub(super) fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-pub(super) fn plate_metrics(items: &[Item], area: RECT, base: f32, scale: f32) -> (f32, f32) {
+pub(super) fn plate_metrics(
+    items: &[Item],
+    area: RECT,
+    base: f32,
+    scale: f32,
+    spacing: super::Spacing,
+) -> (f32, f32) {
     let units = items
         .iter()
-        .map(|i| if i.divider() { 0.43 } else { 1.22 })
+        .map(|i| (if i.divider() { 0.21 } else { 1. }) + spacing.gap())
         .sum::<f32>();
     let span = (area.right - area.left) as f32;
     let b = (base * scale).min((span - 16.) / (units + 2.8)).max(1.);
     (units, b)
 }
 impl Layout {
-    pub fn new(items: &[Item], area: RECT, base: f32, scale: f32, lifts: &[f32]) -> Self {
+    pub fn new(
+        items: &[Item],
+        area: RECT,
+        base: f32,
+        scale: f32,
+        spacing: super::Spacing,
+        lifts: &[f32],
+    ) -> Self {
         let span = (area.right - area.left) as f32;
-        let (units, b) = plate_metrics(items, area, base, scale);
-        let gap = b * 0.22;
+        let (units, b) = plate_metrics(items, area, base, scale, spacing);
+        let gap = b * spacing.gap();
         let size = SIZE {
             cx: ((units + 2.8) * b + 160. * scale).min(span).ceil() as i32,
             cy: (b * 2.1 + 42. * scale).ceil() as i32,

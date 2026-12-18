@@ -190,12 +190,39 @@ impl SettingsApp {
             Some("Show a separate glass panel for the time, date and system controls."),
             &mut d.tray,
         );
-        changed |= Self::feature_switch(
+        use crate::dock::{GenieMode, Spacing};
+        if d.tray {
+            Self::row_slider(
                 ui,
-                "Genie",
-                Some("Animate supported apps as they open, minimize, restore and maximize. Window images stay in memory for up to a minute."),
-                &mut d.genie,
+                "Clock and tray size",
+                Some("Resize the clock, date, battery text and system icons together."),
+                |ui| {
+                    changed |= ui
+                        .add(controls::Slider::new(&mut d.tray_scale, 60..=120).suffix("%"))
+                        .changed();
+                },
             );
+        }
+        Self::row_select(
+            ui,
+            "Genie",
+            Some("Choose how windows move into and out of the Dock."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "dock_genie",
+                    d.genie,
+                    &[
+                        (GenieMode::Instant, "Instant"),
+                        (GenieMode::Quick, "Quick Genie"),
+                        (GenieMode::MacDock, "MacDock Genie"),
+                    ],
+                ) {
+                    d.genie = value;
+                    changed = true;
+                }
+            },
+        );
         changed |= Self::feature_switch(
             ui,
             "Window previews",
@@ -207,6 +234,26 @@ impl SettingsApp {
                 .add(controls::Slider::new(&mut d.size, 32..=72).suffix(" px"))
                 .changed();
         });
+        Self::row_select(
+            ui,
+            "Icon spacing",
+            Some("Adjust the gaps in both the Dock and the system tray."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "dock_spacing",
+                    d.spacing,
+                    &[
+                        (Spacing::Compact, "Compact"),
+                        (Spacing::Standard, "Standard"),
+                        (Spacing::Spacious, "Spacious"),
+                    ],
+                ) {
+                    d.spacing = value;
+                    changed = true;
+                }
+            },
+        );
         Self::row_slider(ui, "Glass opacity", None, |ui| {
             changed |= ui
                 .add(controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"))

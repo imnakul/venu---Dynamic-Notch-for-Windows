@@ -5,7 +5,7 @@ use super::{
     render::{color, radius, rect, round},
     shelf, Config, Layer,
 };
-use crate::gui::motion::{Policy, Tween, CLOSE_SECS, FEEDBACK, GLIDE, OPEN_SECS, PRESS_SECS};
+use crate::gui::motion::{Policy, Tween, CLOSE_SECS, FEEDBACK, OPEN_SECS, PRESS_SECS};
 use crate::notch::text::TextEngine;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
@@ -385,13 +385,15 @@ impl Popup {
         let now = self.clock.elapsed().as_secs_f64();
         let hover = self.hit(p).filter(|_| super::mouse_hover());
         if self.hover != hover || self.dirty {
-            let travel = self.policy.secs(PRESS_SECS, true);
+            // A slow start on every row leaves the highlight several rows behind.
+            // Start moving on the first frame and retarget from what was drawn.
+            let travel = self.policy.secs(0.10, true);
             if let Some(i) = hover {
                 let y = TOP + (i - self.scroll) as f32 * ROW;
                 if self.strength.value(now) == 0. || travel == 0. {
                     self.highlight = Tween::settled(y);
                 } else {
-                    self.highlight.retarget(y, now, travel, GLIDE);
+                    self.highlight.retarget(y, now, travel, FEEDBACK);
                 }
             }
             self.strength.retarget(
@@ -620,9 +622,11 @@ fn popup_probe() {
         let y0 = menu.highlight.value(menu.clock.elapsed().as_secs_f64());
         menu.update(end, &cfg).unwrap();
         assert!(menu.moving);
-        menu.clock -= std::time::Duration::from_millis(65);
-        let y1 = menu.highlight.value(menu.clock.elapsed().as_secs_f64());
-        assert!(y1 > y0);
+        let start = menu.clock.elapsed().as_secs_f64();
+        let y1 = menu.highlight.value(start + 0.035);
+        let destination = menu.highlight.value(start + 0.100);
+        assert!(y1 > y0 + (destination - y0) * 0.5);
+        menu.clock -= std::time::Duration::from_millis(35);
         menu.update(p, &cfg).unwrap();
         menu.close_menu();
         assert!(!menu.contains(p));

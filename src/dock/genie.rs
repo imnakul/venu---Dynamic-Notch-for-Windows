@@ -2,6 +2,7 @@
 use super::{
     gpu::{Gpu, Look},
     watch::Origin,
+    GenieMode,
 };
 use crate::notch::shelf::{read_bitmap_raw, Icon};
 use std::{
@@ -73,8 +74,41 @@ unsafe fn suppress(hwnd: HWND) {
     }
 }
 
-pub(super) const ROWS: usize = 64;
-const ICON_SECS: f64 = 0.29;
+pub(super) const ROWS: usize = 128;
+impl GenieMode {
+    fn duration(self, dir: Direction) -> f64 {
+        if matches!(dir, Direction::Reveal(Origin::Window(_))) {
+            return 0.225;
+        }
+        match (self, dir) {
+            (Self::Instant, _) => 0.,
+            (Self::Quick, Direction::Minimize) => 0.29,
+            (Self::Quick, _) => 0.26,
+            (Self::MacDock, Direction::Minimize) => 0.56,
+            (Self::MacDock, _) => 0.50,
+        }
+    }
+}
+
+// Sample the compositor's refresh period once per flight. Quantizing the
+// elapsed time keeps scheduling jitter out of the mesh without waiting on DWM.
+fn refresh_period() -> Option<f64> {
+    use windows::Win32::{
+        Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO},
+        System::Performance::QueryPerformanceFrequency,
+    };
+    unsafe {
+        let mut info = DWM_TIMING_INFO {
+            cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+            ..Default::default()
+        };
+        DwmGetCompositionTimingInfo(None, &mut info).ok()?;
+        let mut freq = 0;
+        QueryPerformanceFrequency(&mut freq).ok()?;
+        let period = info.qpcRefreshPeriod as f64 / freq as f64;
+        (period > 0. && period <= 1. / 24.).then_some(period)
+    }
+}
 static BUSY: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
@@ -102,12 +136,43 @@ enum Direction {
     Reveal(Origin),
 }
 struct Motion {
-    start: Instant,
+    start: Option<Instant>,
+    initial: f64,
+    last: f64,
+    period: Option<f64>,
+    minimize_on_present: bool,
     to: RECT,
     direction: Direction,
 }
+impl Motion {
+    fn advance(&mut self, mode: GenieMode) -> f64 {
+        let elapsed = self
+            .start
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs_f64();
+        let elapsed = self
+            .period
+            .map_or(elapsed, |period| (elapsed / period).round() * period);
+        self.last = (self.initial + elapsed / mode.duration(self.direction)).clamp(0., 1.);
+        self.last
+    }
+    fn reverse(&mut self) {
+        self.initial = 1. - self.last;
+        self.last = self.initial;
+        self.start = Some(Instant::now());
+        self.direction = if self.direction == Direction::Restore {
+            Direction::Minimize
+        } else {
+            Direction::Restore
+        };
+    }
+}
+
 #[derive(Default)]
 pub struct Genie {
+    pub(super) mode: GenieMode,
+    instant: Option<(HWND, bool, Instant)>,
     gpu: Option<Gpu>,
     pending: Option<Pending>,
     front: Option<(HWND, Instant)>,
@@ -304,7 +369,12 @@ impl Genie {
             suppress(image.hwnd);
         }
         self.motion = Some(Motion {
-            start: Instant::now(),
+            start: None,
+            initial: 0.,
+            last: 0.,
+            period: refresh_period(),
+            minimize_on_present: direction == Direction::Minimize
+                && !IsIconic(image.hwnd).as_bool(),
             to,
             direction,
         });
@@ -321,7 +391,7 @@ impl Genie {
         } else {
             reset_transition();
         }
-        if !IsIconic(h).as_bool() {
+        if self.motion.is_none() && !IsIconic(h).as_bool() {
             minimize(h);
         }
         self.front = None;
@@ -343,14 +413,7 @@ impl Genie {
                 .as_mut()
                 .filter(|m| !matches!(m.direction, Direction::Reveal(_)))
             {
-                let now = Instant::now();
-                let elapsed = now.duration_since(m.start).as_secs_f64();
-                m.start = now - std::time::Duration::from_secs_f64((ICON_SECS - elapsed).max(0.));
-                m.direction = if m.direction == Direction::Restore {
-                    Direction::Minimize
-                } else {
-                    Direction::Restore
-                };
+                m.reverse();
                 return;
             }
         }
@@ -358,6 +421,10 @@ impl Genie {
         self.stop();
         if !enabled || !animations_allowed() {
             self.clear_front();
+            if self.mode == GenieMode::Instant && (minimize_now || IsIconic(h).as_bool()) {
+                suppress(h);
+                self.instant = Some((h, minimize_now, Instant::now()));
+            }
             if minimize_now {
                 minimize(h)
             } else {
@@ -505,6 +572,11 @@ impl Genie {
 
     unsafe fn stop(&mut self) {
         if let Some(m) = self.motion.take() {
+            if m.minimize_on_present {
+                if let Some(img) = &self.image {
+                    minimize(img.hwnd);
+                }
+            }
             if matches!(m.direction, Direction::Reveal(_)) {
                 self.image = None;
             } else if m.direction == Direction::Restore {
@@ -529,6 +601,15 @@ impl Genie {
         front: HWND,
         target: impl Fn(HWND) -> Option<RECT>,
     ) -> bool {
+        if let Some((h, minimized, started)) = self.instant {
+            if IsIconic(h).as_bool() == minimized
+                || started.elapsed().as_millis() > 250
+                || !IsWindow(h).as_bool()
+            {
+                self.instant = None;
+                reset_transition();
+            }
+        }
         if !enabled {
             if self.motion.is_some() {
                 self.stop();
@@ -558,7 +639,7 @@ impl Genie {
         if self.motion.is_none() {
             self.observe(front, target)
         }
-        let (Some(m), Some(img), Some(g)) = (&self.motion, &self.image, &mut self.gpu) else {
+        let (Some(m), Some(img), Some(g)) = (&mut self.motion, &self.image, &mut self.gpu) else {
             return self.retry.is_some()
                 || self
                     .pending
@@ -567,8 +648,8 @@ impl Genie {
         };
         let reveal = matches!(m.direction, Direction::Reveal(_));
         let resize = matches!(m.direction, Direction::Reveal(Origin::Window(_)));
-        let duration = if resize { 0.225 } else { ICON_SECS };
-        let t = m.start.elapsed().as_secs_f64() / duration;
+        let first_frame = m.start.is_none();
+        let t = m.advance(self.mode);
         if reveal {
             let mut current = RECT::default();
             if front != img.hwnd
@@ -615,11 +696,7 @@ impl Genie {
             (&img.pixels, &rows[..], look),
         ];
         let first = usize::from(!covers_destination);
-        let alpha = if reveal {
-            1.
-        } else {
-            ((1. - progress) * 6.).min(1.) as f32
-        };
+        let alpha = 1.;
         if w as i64 * h as i64 > 12_000_000
             || g.set_area(x, y, w as u32, h as u32).is_err()
             || g.draw_many(&layers[first..], (x as f64, y as f64), alpha)
@@ -632,6 +709,14 @@ impl Genie {
         }
         if !IsWindowVisible(g.hwnd).as_bool() {
             let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if m.minimize_on_present {
+            m.minimize_on_present = false;
+            minimize(img.hwnd);
+        }
+        if first_frame {
+            // Exclude the one-time upload cost from the first movement.
+            m.start = Some(Instant::now());
         }
         true
     }
@@ -658,21 +743,41 @@ fn resize_mesh(from: RECT, to: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
     })
 }
 
+// Two-stage funnel adapted from MacDock 2372501, src/genie.rs (MIT).
+// Move each scan line through the narrowing opening instead of compressing
+// the entire window vertically. Rows disappear at the icon's bottom edge.
 fn mesh(r: RECT, d: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
-    let smooth = |x: f64| {
-        let x = x.clamp(0., 1.);
+    let smooth = |u: f64| {
+        let x = u.clamp(0., 1.);
         x * x * (3. - 2. * x)
     };
-    let mix = |a: i32, b: i32, k: f64| a as f64 + (b - a) as f64 * k;
+    let squeeze = smooth(t / 0.45);
+    let u = ((t - 0.22) / 0.78).clamp(0., 1.);
+    let slide = u * u * u * (10. + u * (6. * u - 15.));
+    // On another display or a partly offscreen window, slide the lower
+    // edge back into view first so the first frame still matches the app.
+    let top = r.top as f64;
+    let travel = (d.bottom - r.top) as f64;
+    let end = d.bottom as f64;
+    let funnel = ((d.top - r.top) as f64).max(1.);
     std::array::from_fn(|i| {
         let v = i as f64 / ROWS as f64;
-        let bend = smooth((t - 0.38 * (1. - v)) / 0.62);
-        let y1 = mix(r.top, d.top, smooth((t - 0.18) / 0.82));
-        let y2 = mix(r.bottom, d.bottom, smooth(t / 0.8));
+        let y0 = top + (r.bottom - r.top) as f64 * v;
+        let y = if r.bottom <= d.bottom {
+            (y0 + slide * travel).min(end)
+        } else {
+            y0 + (end - y0) * slide
+        };
+        let bend = if r.top < d.top {
+            smooth((y - top) / funnel)
+        } else {
+            smooth(v + slide)
+        };
+        let f = bend * squeeze;
         (
-            mix(r.left, d.left, bend),
-            mix(r.right, d.right, bend),
-            y1 + (y2 - y1) * v,
+            r.left as f64 + (d.left - r.left) as f64 * f,
+            r.right as f64 + (d.right - r.right) as f64 * f,
+            y,
         )
     })
 }
@@ -728,7 +833,7 @@ fn strips_stay_ordered_and_end_at_the_icon() {
     for frame in 0..=100 {
         let lines = mesh(r, d, frame as f64 / 100.);
         assert!(lines.iter().all(|(l, r, _)| l < r));
-        assert!(lines.windows(2).all(|pair| pair[0].2 < pair[1].2));
+        assert!(lines.windows(2).all(|pair| pair[0].2 <= pair[1].2));
     }
     assert_eq!(mesh(r, d, 0.)[0], (-1260., 0., 60.));
     assert_eq!(mesh(r, d, 1.)[ROWS], (-380., -328., 982.));
@@ -809,7 +914,7 @@ fn genie_probe() {
             right: -21440,
             bottom: -22500,
         };
-        let layout = super::Layout::new(&items, area, 48., 1., &[]);
+        let layout = super::Layout::new(&items, area, 48., 1., Default::default(), &[]);
         let mut watch = super::watch::Watch::default();
         super::note_open("Probe.lnk");
         let (_, icon) = watch
@@ -889,7 +994,7 @@ fn genie_probe() {
         assert_eq!(genie.image.as_ref().unwrap().start, captured);
         assert_eq!(genie.motion.as_ref().unwrap().to, target);
         assert!(IsWindowVisible(genie.gpu.as_ref().unwrap().hwnd).as_bool());
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(600));
         assert!(!genie.tick(true, h, |_| None));
         assert!(SUPPRESSED.lock().is_none());
         // A Windows restore is detected without a cached image or another Dock click.

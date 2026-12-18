@@ -40,12 +40,58 @@ use windows::{
     },
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GenieMode {
+    Instant,
+    Quick,
+    #[default]
+    MacDock,
+}
+impl GenieMode {
+    fn animated(self) -> bool {
+        self != Self::Instant
+    }
+}
+fn read_genie<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GenieMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Flag(bool),
+        Mode(GenieMode),
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Flag(true) => GenieMode::MacDock,
+        Saved::Flag(false) => GenieMode::Instant,
+        Saved::Mode(mode) => mode,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Spacing {
+    Compact,
+    #[default]
+    Standard,
+    Spacious,
+}
+impl Spacing {
+    fn gap(self) -> f32 {
+        match self {
+            Self::Compact => 0.12,
+            Self::Standard => 0.22,
+            Self::Spacious => 0.34,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub enabled: bool,
     pub tray: bool,
-    pub genie: bool,
+    #[serde(deserialize_with = "read_genie")]
+    pub genie: GenieMode,
+    pub tray_scale: u32,
+    pub spacing: Spacing,
     pub previews: bool,
     pub size: u32,
     pub opacity: u32,
@@ -65,7 +111,9 @@ impl Default for Config {
         Self {
             enabled: false,
             tray: true,
-            genie: true,
+            genie: GenieMode::default(),
+            tray_scale: 90,
+            spacing: Spacing::default(),
             previews: false,
             size: 48,
             opacity: 44,
@@ -208,15 +256,16 @@ impl Manager {
             if dock.cfg.roundness != cfg.dock.roundness || dock.cfg.opacity != cfg.dock.opacity {
                 dock.tray = None;
             }
+            if dock.cfg.genie != cfg.dock.genie {
+                dock.genie = Default::default();
+            }
             dock.cfg = cfg.dock.clone();
             dock.index = index;
             dock.refresh = None;
             dock.press = None;
             dock.popup = None;
             dock.preview.clear();
-            if !dock.cfg.genie {
-                dock.genie = Default::default();
-            }
+            dock.genie.mode = dock.cfg.genie;
         }
         drop(cfg);
         let hz = crate::frame_rate::target_fps(&shared.read());
@@ -388,7 +437,7 @@ impl Dock {
             self.last_input = last.dwTime;
         }
         self.left_down = down;
-        let enabled = self.cfg.genie && !self.hidden && !self.reduced;
+        let enabled = self.cfg.genie.animated() && !self.hidden && !self.reduced;
         let front = if enabled {
             GetForegroundWindow()
         } else {
@@ -423,6 +472,7 @@ impl Dock {
             });
         }
 
+        let mut rebuild = false;
         if self.press.is_none() {
             if let Ok((pins, items, icons)) = self.worker.result.try_recv() {
                 self.icons = icons;
@@ -436,16 +486,26 @@ impl Dock {
                     || !items.iter().zip(&self.items).all(|(a, b)| a.same(b))
                 {
                     self.popup = None;
-                    self.preview.clear();
+                    rebuild = true;
                     self.applied = pins;
                     *WINDOWS_PINS.write() = items
                         .iter()
                         .filter(|it| it.system)
                         .map(|it| (it.path.clone(), it.name.clone()))
                         .collect();
+                    // Keep an unrelated window opening or closing from resetting hover.
+                    self.lifts = items
+                        .iter()
+                        .map(|item| {
+                            self.items
+                                .iter()
+                                .position(|old| old.path == item.path && old.pin == item.pin)
+                                .and_then(|i| self.lifts.get(i))
+                                .copied()
+                                .unwrap_or_default()
+                        })
+                        .collect();
                     self.items = items;
-                    self.lifts = vec![0.; self.items.len()];
-                    self.layout = None;
                     self.selected = None;
                     self.layer.invalidate();
                     self.dirty = true;
@@ -473,15 +533,28 @@ impl Dock {
         }
         if slots != self.slots {
             self.slots = slots;
+            rebuild = true;
             self.dirty = true;
         }
         let input = INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()));
         if self.hidden || self.items.is_empty() || self.area.right <= self.area.left {
+            self.preview.clear();
+            self.layout = None;
             if self.dirty {
                 self.layer.hide();
                 self.dirty = false;
             }
             return anim;
+        }
+        if rebuild || self.layout.is_none() {
+            self.layout = Some(Layout::new(
+                &self.items,
+                self.slots,
+                self.cfg.size.clamp(32, 72) as f32,
+                self.scale,
+                self.cfg.spacing,
+                &self.lifts,
+            ));
         }
         let wheel = WHEEL.with(|v| v.replace(0));
         if let Some(menu) = &mut self.popup {
@@ -573,7 +646,14 @@ impl Dock {
         }
 
         let base = self.cfg.size.clamp(32, 72) as f32;
-        let resting = Layout::new(&self.items, self.slots, base, self.scale, &[]);
+        let resting = Layout::new(
+            &self.items,
+            self.slots,
+            base,
+            self.scale,
+            self.cfg.spacing,
+            &[],
+        );
         let mut moving = false;
         for (i, v) in self.lifts.iter_mut().enumerate() {
             let r = resting.rects[i];
@@ -601,7 +681,14 @@ impl Dock {
             }
         }
         if self.dirty || self.selected != hit {
-            let layout = Layout::new(&self.items, self.slots, base, self.scale, &self.lifts);
+            let layout = Layout::new(
+                &self.items,
+                self.slots,
+                base,
+                self.scale,
+                self.cfg.spacing,
+                &self.lifts,
+            );
             self.selected = layout.hit(p).filter(|_| mouse_hover());
             if self
                 .layer
@@ -651,7 +738,8 @@ impl Dock {
             return;
         };
         let target = Self::icon_rect(self.layout.as_ref().unwrap(), i);
-        self.genie.click(h, target, self.cfg.genie && !self.reduced);
+        self.genie
+            .click(h, target, self.cfg.genie.animated() && !self.reduced);
     }
     fn icon_rect(l: &Layout, i: usize) -> RECT {
         let r = l.rects[i];
@@ -763,7 +851,7 @@ impl Dock {
                         self.genie.click(
                             h,
                             Self::icon_rect(layout, i),
-                            self.cfg.genie && !self.reduced,
+                            self.cfg.genie.animated() && !self.reduced,
                         );
                     }
                 }

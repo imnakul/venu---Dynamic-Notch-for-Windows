@@ -28,17 +28,70 @@ use windows::{
 };
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-struct Request {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Candidate {
     id: isize,
     pid: u32,
+    minimized: bool,
+}
+
+unsafe fn eligible(id: isize, genie: &genie::Genie) -> Option<Candidate> {
+    let h = HWND(id as _);
+    let mut pid = 0;
+    if GetWindowThreadProcessId(h, Some(&mut pid)) == 0
+        || !IsWindowVisible(h).as_bool()
+        || !genie::allowed(h)
+    {
+        return None;
+    }
+    let minimized = IsIconic(h).as_bool();
+    if (minimized && genie.minimized_snapshot(h).is_none())
+        || (!minimized && IsHungAppWindow(h).as_bool())
+    {
+        return None;
+    }
+    Some(Candidate { id, pid, minimized })
+}
+
+fn choose(
+    windows: impl Iterator<Item = Candidate>,
+    front: isize,
+    failed: &[isize],
+) -> Option<Candidate> {
+    windows.min_by_key(|c| {
+        (
+            failed.iter().filter(|&&id| id == c.id).count(),
+            c.minimized,
+            c.id != front,
+        )
+    })
+}
+
+struct Request {
+    path: String,
+    target: Option<Candidate>,
     since: Instant,
     rx: Option<Receiver<Option<Icon>>>,
-    attempted: bool,
+    failed: Vec<isize>,
+}
+impl Request {
+    fn fail(&mut self) {
+        if let Some(c) = self.target.take() {
+            self.failed.push(c.id);
+        }
+        self.rx = None;
+        self.since = Instant::now();
+    }
+    fn ready(&self) -> bool {
+        self.failed.len() < 3
+            && self.since.elapsed().as_millis() >= if self.failed.is_empty() { 200 } else { 100 }
+    }
 }
 #[derive(Default)]
 pub struct Preview {
     request: Option<Request>,
     layer: Option<Layer>,
+    anchor: Option<POINT>,
 }
 impl Preview {
     pub fn visible(&self) -> bool {
@@ -46,6 +99,7 @@ impl Preview {
     }
     pub fn clear(&mut self) -> bool {
         self.request = None;
+        self.anchor = None;
         self.layer.take().is_some()
     }
     pub unsafe fn tick(
@@ -61,73 +115,80 @@ impl Preview {
             return self.clear();
         };
         let app = &dock[i];
-        let Some(&id) = app.windows.first() else {
-            return self.clear();
-        };
-        let hwnd = HWND(id as _);
-        let mut pid = 0;
-        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
-            || !IsWindowVisible(hwnd).as_bool()
-            || !genie::allowed(hwnd)
-        {
+        if app.windows.is_empty() {
             return self.clear();
         }
-        if self
-            .request
-            .as_ref()
-            .is_none_or(|q| q.id != id || q.pid != pid)
-        {
+        if self.request.as_ref().is_none_or(|q| q.path != app.path) {
             let dirty = self.clear();
             self.request = Some(Request {
-                id,
-                pid,
+                path: app.path.clone(),
+                target: None,
                 since: Instant::now(),
                 rx: None,
-                attempted: false,
+                failed: vec![],
             });
             return dirty;
         }
         let q = self.request.as_mut().unwrap();
-        if q.since.elapsed().as_millis() < 200 || self.layer.is_some() {
+        if !q.ready() {
             return false;
         }
-        let mut cached = None;
-        if !q.attempted {
-            if IsIconic(hwnd).as_bool() {
-                cached = genie.minimized_snapshot(hwnd);
-            } else {
-                if BUSY.swap(true, Ordering::AcqRel) {
-                    return false;
-                }
-                let (tx, rx) = mpsc::channel();
-                q.rx = Some(rx);
-                if std::thread::Builder::new()
-                    .name("Dock preview".into())
-                    .spawn(move || {
-                        let h = HWND(id as _);
-                        let mut owner = 0;
-                        GetWindowThreadProcessId(h, Some(&mut owner));
-                        let frame = if owner == pid {
-                            genie::snapshot(h, true).map(|(_, pic)| pic)
-                        } else {
-                            None
-                        };
-                        BUSY.store(false, Ordering::Release);
-                        let _ = tx.send(frame);
-                    })
-                    .is_err()
-                {
-                    BUSY.store(false, Ordering::Release);
-                }
+        if let Some(target) = q.target {
+            if !app.windows.contains(&target.id) || eligible(target.id, genie) != Some(target) {
+                q.target = None;
+                q.rx = None;
+                self.anchor = None;
+                return self.layer.take().is_some();
             }
-            q.attempted = true;
         }
-        let img = if let Some(cached) = cached {
-            cached
-        } else {
-            let Some(rx) = q.rx.as_ref() else {
+        let icon = Dock::icon_rect(l, i);
+        let anchor = POINT {
+            x: (icon.left + icon.right) / 2,
+            y: l.at.y + l.rects.iter().map(|r| r.top).fold(l.plate.top, f32::min) as i32,
+        };
+        if let Some(layer) = &self.layer {
+            if self.anchor != Some(anchor) {
+                let (w, h) = layer.surface.size();
+                let at = position(
+                    anchor,
+                    SIZE {
+                        cx: w as i32,
+                        cy: h as i32,
+                    },
+                    area,
+                    l.scale,
+                );
+                let _ = SetWindowPos(
+                    layer.hwnd,
+                    None,
+                    at.x,
+                    at.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                self.anchor = Some(anchor);
+            }
+            return false;
+        }
+        if q.target.is_none() {
+            let front = GetForegroundWindow().0 as isize;
+            q.target = choose(
+                app.windows.iter().filter_map(|&id| eligible(id, genie)),
+                front,
+                &q.failed,
+            );
+        }
+        let Some(Candidate { id, pid, minimized }) = q.target else {
+            return false;
+        };
+        let img = if minimized {
+            let Some(pic) = genie.minimized_snapshot(HWND(id as _)) else {
+                q.fail();
                 return false;
             };
+            pic
+        } else if let Some(rx) = &q.rx {
             match rx.try_recv() {
                 Ok(Some(pic)) => {
                     q.rx = None;
@@ -135,15 +196,39 @@ impl Preview {
                 }
                 Err(TryRecvError::Empty) => return false,
                 _ => {
-                    q.rx = None;
+                    q.fail();
                     return false;
                 }
             }
-        };
-        let icon = Dock::icon_rect(l, i);
-        let anchor = POINT {
-            x: (icon.left + icon.right) / 2,
-            y: l.at.y + l.rects.iter().map(|r| r.top).fold(l.plate.top, f32::min) as i32,
+        } else {
+            if BUSY.swap(true, Ordering::AcqRel) {
+                return false;
+            }
+            let (tx, rx) = mpsc::channel();
+            q.rx = Some(rx);
+            if std::thread::Builder::new()
+                .name("Dock preview".into())
+                .spawn(move || {
+                    let h = HWND(id as _);
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(h, Some(&mut owner));
+                    let frame = if owner == pid
+                        && !IsIconic(h).as_bool()
+                        && !IsHungAppWindow(h).as_bool()
+                    {
+                        genie::snapshot(h, true).map(|(_, pic)| pic)
+                    } else {
+                        None
+                    };
+                    BUSY.store(false, Ordering::Release);
+                    let _ = tx.send(frame);
+                })
+                .is_err()
+            {
+                BUSY.store(false, Ordering::Release);
+                q.fail();
+            }
+            return false;
         };
         let title = if app.windows.len() > 1 {
             format!("{}  ·  {} windows", app.name, app.windows.len())
@@ -151,7 +236,19 @@ impl Preview {
             app.name.clone()
         };
         self.layer = draw(&img, &title, anchor, area, l.scale, cfg).ok();
+        if self.layer.is_none() {
+            q.fail();
+        } else {
+            self.anchor = Some(anchor);
+        }
         self.layer.is_some()
+    }
+}
+
+fn position(anchor: POINT, size: SIZE, area: RECT, s: f32) -> POINT {
+    POINT {
+        x: (anchor.x - size.cx / 2).clamp(area.left, (area.right - size.cx).max(area.left)),
+        y: (anchor.y - size.cy - (8. * s) as i32).max(area.top),
     }
 }
 
@@ -176,10 +273,7 @@ unsafe fn draw(
         cx: width.ceil() as i32,
         cy: (h + 43. * s).ceil() as i32,
     };
-    let at = POINT {
-        x: (anchor.x - size.cx / 2).clamp(area.left, (area.right - size.cx).max(area.left)),
-        y: (anchor.y - size.cy - (8. * s) as i32).max(area.top),
-    };
+    let at = position(anchor, size, area, s);
     let t = layer.begin(size)?;
     let rad = radius(40. * s, cfg.roundness);
     layer.glass(
@@ -282,5 +376,44 @@ fn preview_probe() {
             image::ColorType::Rgba8,
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn preview_prefers_front_and_rotates_after_failures() {
+    let candidates = [
+        Candidate {
+            id: 1,
+            pid: 2,
+            minimized: true,
+        },
+        Candidate {
+            id: 2,
+            pid: 2,
+            minimized: false,
+        },
+        Candidate {
+            id: 3,
+            pid: 2,
+            minimized: false,
+        },
+    ];
+    let pick = |failed: &[isize]| choose(candidates.into_iter(), 3, failed).unwrap().id;
+    assert_eq!(pick(&[]), 3);
+    assert_eq!(pick(&[3]), 2);
+    assert_eq!(pick(&[3, 2]), 1);
+    let mut request = Request {
+        path: String::new(),
+        target: None,
+        rx: None,
+        since: Instant::now(),
+        failed: vec![],
+    };
+    for c in candidates {
+        request.target = Some(c);
+        request.fail();
+        assert!(!request.ready());
+        request.since -= std::time::Duration::from_secs(1);
+        assert_eq!(request.ready(), request.failed.len() < 3);
     }
 }

@@ -179,6 +179,7 @@ pub(super) struct View {
     at: POINT,
     size: SIZE,
     scale: f32,
+    gap: f32,
     minute: [u16; 5],
     h24: bool,
     icons: Indicators,
@@ -188,9 +189,18 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
         let now = unsafe { GetLocalTime() };
-        let width = if icons.battery.is_some() { 284. } else { 240. };
+        let gap = match cfg.spacing {
+            super::Spacing::Compact => -5.,
+            super::Spacing::Standard => 0.,
+            super::Spacing::Spacious => 7.,
+        };
+        let width = if icons.battery.is_some() {
+            284. + 4. * gap
+        } else {
+            240. + 3. * gap
+        };
         let dpi = scale;
-        let scale = scale
+        let scale = (scale * cfg.tray_scale.clamp(60, 120) as f32 / 100.)
             .min((area.right - area.left) as f32 * 0.45 / width)
             .max(0.1);
         let base = cfg.size.clamp(32, 72) as f32;
@@ -199,13 +209,14 @@ impl View {
             cy: (base * dpi * 1.48).round() as i32 + 2,
         };
         let at = POINT {
-            x: area.right - size.cx - (10. * scale) as i32,
+            x: area.right - size.cx - (10. * dpi) as i32,
             y: area.bottom - size.cy - (base * dpi * 0.15).round() as i32 - (4. * dpi) as i32 + 1,
         };
         Self {
             at,
             size,
             scale,
+            gap,
             minute: [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute],
             h24,
             icons,
@@ -224,13 +235,20 @@ impl View {
         let gap = area.right - self.at.x + (10. * scale) as i32;
         slots.right -= gap;
         let base = cfg.size.clamp(32, 72) as f32;
-        let desired = (items.len() as f32 * 1.22 + 2.8) * base * scale;
+        let desired = (items.len() as f32 * (1. + cfg.spacing.gap()) + 2.8) * base * scale;
         slots.left += (slots.right - slots.left - desired.ceil() as i32).clamp(0, gap);
-        let (_, b) = super::render::plate_metrics(items, slots, base, scale);
+        let (_, b) = super::render::plate_metrics(items, slots, base, scale, cfg.spacing);
         self.size.cy = (b * 1.48).round() as i32 + 2;
         self.at.y =
             area.bottom - self.size.cy - (0.15 * b).round() as i32 - (4. * scale) as i32 + 1;
-        self.scale = self.scale.min((self.size.cy - 2) as f32 / 48.);
+        // Preserve the resting height even when many pins force a smaller Dock.
+        let fitted = self.scale.min((self.size.cy - 2) as f32 / 39.);
+        if fitted < self.scale {
+            let right = self.at.x + self.size.cx;
+            self.size.cx = (self.size.cx as f32 * fitted / self.scale).ceil() as i32;
+            self.at.x = right - self.size.cx;
+            self.scale = fitted;
+        }
         slots
     }
     fn split(&self) -> f32 {
@@ -242,7 +260,7 @@ impl View {
         if x < 0 || x >= self.size.cx || y < 0 || y >= self.size.cy {
             return None;
         }
-        Some(if (x as f32) < 44. * self.scale {
+        Some(if (x as f32) < (44. + self.gap * 0.5) * self.scale {
             Control::Tray
         } else if (x as f32) < self.split() {
             Control::Quick
@@ -310,7 +328,8 @@ impl Panel {
         )?;
         let split = v.split();
         let mid = h * 0.5;
-        let a = 44. * s;
+        let a = (44. + v.gap * 0.5) * s;
+        let half = (20. * s).min(mid - 4.);
         if let Some(hit) = v.hover {
             let (x, end) = match hit {
                 Control::Tray => (6. * s, a),
@@ -323,8 +342,8 @@ impl Panel {
             ));
             t.FillRoundedRectangle(
                 &round(
-                    rect(x, mid - 20. * s, end - x, 40. * s),
-                    radius(40. * s, cfg.roundness),
+                    rect(x, mid - half, end - x, half * 2.),
+                    radius(half * 2., cfg.roundness),
                 ),
                 &b,
             );
@@ -366,7 +385,7 @@ impl Panel {
             },
             glyphs,
             19.,
-            60. * s,
+            (60. + v.gap) * s,
             mid,
             1.,
         )?;
@@ -374,12 +393,19 @@ impl Panel {
             toggles::Toggle::Sound.glyph(v.icons.sound != Some(false)),
             glyphs,
             19.,
-            91. * s,
+            (91. + 2. * v.gap) * s,
             mid,
             1.,
         )?;
         if let Some(level) = v.icons.battery {
-            text(&format!("{level}%"), "Segoe UI", 14., 131. * s, mid, 1.)?;
+            text(
+                &format!("{level}%"),
+                "Segoe UI",
+                14.,
+                (131. + 3. * v.gap) * s,
+                mid,
+                1.,
+            )?;
         }
         let x = (split + w) * 0.5 - 2. * s;
         let [year, month, day, h, minute] = v.minute;
@@ -398,8 +424,8 @@ impl Panel {
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
         let date = format!("{} {} {}", day, months[month as usize - 1], year);
-        text(&clock, "Segoe UI", 21., x, mid - 9. * s, 1.)?;
-        text(&date, "Segoe UI", 14., x, mid + 12. * s, 0.87)?;
+        text(&clock, "Segoe UI", 21., x, mid - 8. * s, 1.)?;
+        text(&date, "Segoe UI", 14., x, mid + 11. * s, 0.87)?;
         t.EndDraw(None, None)?;
         self.layer.present(v.at, v.size)
     }
@@ -457,14 +483,23 @@ fn status_targets_do_not_move_on_hover() {
 fn panel_probe() {
     unsafe {
         let mut panel = Panel::new().unwrap();
-        for (name, level) in [("clock", None), ("battery", Some(100))] {
+        for (name, level, spacing, tray_scale, size) in [
+            ("clock", None, super::Spacing::Standard, 100, 48),
+            ("battery", Some(100), super::Spacing::Spacious, 120, 32),
+            ("compact", Some(42), super::Spacing::Compact, 60, 32),
+        ] {
             let area = RECT {
                 left: -32000,
                 top: -32000,
                 right: -30000,
                 bottom: -30000,
             };
-            let cfg = Config::default();
+            let cfg = Config {
+                size,
+                spacing,
+                tray_scale,
+                ..Default::default()
+            };
             let mut v = View::new(
                 area,
                 1.5,
@@ -476,6 +511,7 @@ fn panel_probe() {
                 },
                 false,
             );
+            v.fit(area, 1.5, &cfg, &[]);
             v.minute = [2026, 12, 18, 23, 58];
             panel.draw(&v, &cfg).unwrap();
             let mut data = vec![];
@@ -506,19 +542,28 @@ fn tray_and_plate_use_identical_visible_pixel_bounds() {
         for scale in [1., 1.25, 1.5, 2.] {
             for count in [5, 16, 32] {
                 let items = vec![Item::start(); count];
-                for size in [32, 48, 72] {
-                    let cfg = Config {
-                        size,
-                        ..Config::default()
-                    };
-                    let mut v = View::new(area, scale, &cfg, Indicators::default(), true);
-                    let slots = v.fit(area, scale, &cfg, &items);
-                    let layout = Layout::new(&items, slots, size as f32, scale, &[]);
-                    assert_eq!(layout.at.y + layout.plate.top as i32, v.at.y + 1);
-                    assert_eq!(
-                        layout.at.y + layout.plate.bottom as i32,
-                        v.at.y + v.size.cy - 1
-                    );
+                for (spacing, tray_scale) in [
+                    (super::Spacing::Compact, 60),
+                    (super::Spacing::Standard, 100),
+                    (super::Spacing::Spacious, 120),
+                ] {
+                    for size in [32, 48, 72] {
+                        let cfg = Config {
+                            size,
+                            spacing,
+                            tray_scale,
+                            ..Config::default()
+                        };
+                        let mut v = View::new(area, scale, &cfg, Indicators::default(), true);
+                        let slots = v.fit(area, scale, &cfg, &items);
+                        let layout =
+                            Layout::new(&items, slots, size as f32, scale, cfg.spacing, &[]);
+                        assert_eq!(layout.at.y + layout.plate.top as i32, v.at.y + 1);
+                        assert_eq!(
+                            layout.at.y + layout.plate.bottom as i32,
+                            v.at.y + v.size.cy - 1
+                        );
+                    }
                 }
             }
         }
