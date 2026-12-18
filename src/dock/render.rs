@@ -29,6 +29,8 @@ pub struct Layer {
     sample: Option<(ID2D1BitmapBrush, Instant, POINT)>,
     blur: bool,
     icons: Vec<Option<ID2D1Bitmap>>,
+    /// The plate sits on the screen's bottom edge: square bottom corners.
+    pub flush: bool,
 }
 impl Drop for Layer {
     fn drop(&mut self) {
@@ -44,6 +46,19 @@ pub struct Layout {
     pub plate: D2D_RECT_F,
     pub scale: f32,
 }
+/// On the screen edge the plate continues past the window's bottom, so the
+/// window cuts off its lower corners and it sits flush like a shelf.
+pub(super) fn flush_plate(p: D2D_RECT_F, radius: f32, flush: bool) -> D2D_RECT_F {
+    if flush {
+        D2D_RECT_F {
+            bottom: p.bottom + radius + 2.,
+            ..p
+        }
+    } else {
+        p
+    }
+}
+
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x,
@@ -60,19 +75,31 @@ pub(super) fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
+/// Icon size relative to the Dock's base size for a top and bottom padding
+/// (percent of the Dock's height per side). The default 12% gives 1.0.
+/// More padding shrinks the icons; the Dock keeps its height.
+pub(super) fn icon_factor(padding: u32) -> f32 {
+    let p = padding.clamp(super::PADDING_MIN, super::PADDING_MAX) as f32 / 100.;
+    1. + 2.96 * (super::PADDING_DEFAULT as f32 / 100. - p)
+}
+
 pub(super) fn plate_metrics(
     items: &[Item],
     area: RECT,
     base: f32,
     scale: f32,
     spacing: super::Spacing,
+    padding: u32,
 ) -> (f32, f32) {
     let units = items
         .iter()
         .map(|i| (if i.divider() { 0.21 } else { 1. }) + spacing.gap())
         .sum::<f32>();
     let span = (area.right - area.left) as f32;
-    let b = (base * scale).min((span - 16.) / (units + 2.8)).max(1.);
+    let wide = icon_factor(padding).max(1.);
+    let b = (base * scale)
+        .min((span - 16.) / (units * wide + 2.8))
+        .max(1.);
     (units, b)
 }
 impl Layout {
@@ -83,39 +110,44 @@ impl Layout {
         scale: f32,
         spacing: super::Spacing,
         lifts: &[f32],
+        padding: u32,
     ) -> Self {
         let span = (area.right - area.left) as f32;
-        let (units, b) = plate_metrics(items, area, base, scale, spacing);
-        let gap = b * spacing.gap();
+        let (units, b) = plate_metrics(items, area, base, scale, spacing, padding);
+        // b sets the Dock's height; the padding decides how much of it the icons fill.
+        let icon = b * icon_factor(padding);
+        let height = (b * 1.48).round();
+        // Room under each icon for the running dot.
+        let below =
+            height * padding.clamp(super::PADDING_MIN, super::PADDING_MAX) as f32 / 100. + 0.12 * b;
+        let gap = icon * spacing.gap();
         let size = SIZE {
-            cx: ((units + 2.8) * b + 160. * scale).min(span).ceil() as i32,
-            cy: (b * 2.1 + 42. * scale).ceil() as i32,
+            cx: ((units * icon.max(b)) + 2.8 * b + 160. * scale)
+                .min(span)
+                .ceil() as i32,
+            cy: (below + icon * 1.56 + 0.09 * b + 42. * scale).ceil() as i32,
         };
+        // The plate's bottom is the area's bottom: with no space below the
+        // Dock it sits on the screen edge.
         let at = POINT {
             x: area.left + (area.right - area.left - size.cx) / 2,
-            y: area.bottom - size.cy - (4. * scale) as i32,
+            y: area.bottom - size.cy,
         };
-        let baseline = size.cy as f32 - 0.45 * b;
+        let baseline = size.cy as f32 - below;
         let widths: Vec<_> = items
             .iter()
             .enumerate()
             .map(|(i, it)| {
                 if it.divider() {
-                    b * 0.21
+                    icon * 0.21
                 } else {
-                    b * (1. + 0.56 * lifts.get(i).copied().unwrap_or_default())
+                    icon * (1. + 0.56 * lifts.get(i).copied().unwrap_or_default())
                 }
             })
             .collect();
         let width = widths.iter().sum::<f32>() + gap * (items.len() as f32 + 1.);
         let left = (size.cx as f32 - width) * 0.5;
-        let height = (b * 1.48).round();
-        let plate = rect(
-            left,
-            size.cy as f32 - (0.15 * b).round() - height,
-            width,
-            height,
-        );
+        let plate = rect(left, size.cy as f32 - height, width, height);
         let mut x = left + gap;
         let rects = widths
             .iter()
@@ -198,6 +230,7 @@ impl Layer {
             cache: Default::default(),
             sample: None,
             icons: vec![],
+            flush: false,
         })
     }
     pub fn hide(&self) {
@@ -326,7 +359,7 @@ impl Layer {
         }
         let p = l.plate;
         let rad = radius((p.bottom - p.top).min(p.right - p.left), cfg.roundness);
-        let r = round(p, rad);
+        let r = round(flush_plate(p, rad, self.flush), rad);
         self.glass(
             &t,
             l.at,

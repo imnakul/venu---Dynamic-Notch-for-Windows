@@ -35,6 +35,9 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 const VISIBLE: usize = 4;
 /// Retries for a window whose snapshot failed, before it shows its icon.
 const TRIES: u8 = 2;
+/// The row stays this long after the pointer leaves it and its icon, so a
+/// quick or slanted move between them doesn't close it.
+const LINGER_MS: u128 = 250;
 
 enum Pic {
     Waiting,
@@ -125,6 +128,7 @@ impl Grid {
 pub struct Preview {
     app: Option<(String, usize)>,
     since: Option<Instant>,
+    left: Option<Instant>,
     slots: Vec<Slot>,
     layer: Option<Layer>,
     grid: Option<Grid>,
@@ -138,9 +142,14 @@ impl Preview {
     pub fn visible(&self) -> bool {
         self.layer.is_some()
     }
+    /// Open, but about to close because the pointer left. Keep ticking.
+    pub fn lingering(&self) -> bool {
+        self.left.is_some() && self.layer.is_some()
+    }
     pub fn clear(&mut self) -> bool {
         self.app = None;
         self.since = None;
+        self.left = None;
         self.slots.clear();
         self.anchor = None;
         self.grid = None;
@@ -167,8 +176,9 @@ impl Preview {
         let r = self.bounds()?;
         let anchor = self.anchor?;
         let (path, i) = self.app.as_ref()?;
+        let m = (r.bottom - r.top) / 12;
         let bottom = anchor.y.max(r.bottom) + 2;
-        (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < bottom)
+        (p.x >= r.left - m && p.x < r.right + m && p.y >= r.top - m && p.y < bottom)
             .then_some(*i)
             .filter(|&i| dock.get(i).is_some_and(|item| &item.path == path))
     }
@@ -307,8 +317,19 @@ impl Preview {
         p: POINT,
     ) -> bool {
         let Some((i, l)) = slot.zip(layout) else {
+            if self.layer.is_some()
+                && self
+                    .left
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    .as_millis()
+                    < LINGER_MS
+            {
+                return false;
+            }
             return self.clear();
         };
+        self.left = None;
         let app = &dock[i];
         if app.windows.is_empty() {
             return self.clear();

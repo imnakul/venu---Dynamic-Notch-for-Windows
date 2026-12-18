@@ -61,7 +61,8 @@ impl Reservation {
     ) -> RECT {
         let mut area = info.rcWork;
         let monitor = info.rcMonitor;
-        let dock = ((size.clamp(32, 72) as f32 * 1.63 + 8.) * scale).ceil() as i32;
+        // The plate's height and a little room above it.
+        let dock = ((size.clamp(32, 72) as f32 * 1.48 + 4.) * scale).ceil() as i32;
         let lift = lift(gap, scale, dock, monitor.bottom - monitor.top);
         let height = dock + lift;
         let shell = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();

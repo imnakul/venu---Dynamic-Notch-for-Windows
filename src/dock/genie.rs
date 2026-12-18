@@ -132,12 +132,38 @@ enum Direction {
     Restore,
     Reveal(Origin),
 }
+// The overlay must be on screen before the real window disappears under it.
+// Minimizing on the first drawn frame left one frame of desktop showing.
+#[derive(Default)]
+struct Handover {
+    shown: Option<Instant>,
+    frames: u32,
+    sent: Option<Instant>,
+}
+const HANDOVER_FRAMES: u32 = 2;
+const HANDOVER_MS: u128 = 32;
+const HANDOVER_MAX_MS: u128 = 150;
+// A restore's last frame stays up until the real window has been shown and
+// has had a moment to paint, then dissolves into it. Maximized apps can
+// show a blank frame for about 100 ms after SW_RESTORE.
+struct Settle {
+    sent: Instant,
+    shown: Option<Instant>,
+}
+const SETTLE_WAIT: f64 = 0.6;
+const SETTLE_PAINT: f64 = 0.05;
+const SETTLE_FADE: f64 = 0.12;
+// Pictures of windows minimized with the Genie, kept until each window comes
+// back or closes. Memory only. Over budget, the oldest is halved, then dropped.
+const KEPT_MAX: usize = 8;
+const KEPT_BYTES: usize = 32 << 20;
 struct Motion {
     start: Option<Instant>,
     initial: f64,
     last: f64,
     period: Option<f64>,
-    minimize_on_present: bool,
+    handover: Option<Handover>,
+    settle: Option<Settle>,
     to: RECT,
     direction: Direction,
 }
@@ -175,6 +201,7 @@ pub struct Genie {
     front: Option<(HWND, Instant)>,
     ready: Option<Image>,
     image: Option<Image>,
+    kept: Vec<Image>,
     motion: Option<Motion>,
     last: Option<Instant>,
     restored: Option<(HWND, Instant)>,
@@ -285,12 +312,73 @@ unsafe fn restore(h: HWND) {
     }
     let _ = SetForegroundWindow(h);
 }
+fn halved(icon: &Icon) -> Icon {
+    let (w, h) = ((icon.width / 2).max(1), (icon.height / 2).max(1));
+    let src = |x: u32, y: u32, c: usize| {
+        let (x, y) = (x.min(icon.width - 1), y.min(icon.height - 1));
+        icon.bgra[((y * icon.width + x) * 4) as usize + c] as u32
+    };
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..4 {
+                let sum = src(2 * x, 2 * y, c)
+                    + src(2 * x + 1, 2 * y, c)
+                    + src(2 * x, 2 * y + 1, c)
+                    + src(2 * x + 1, 2 * y + 1, c);
+                bgra.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    Icon {
+        width: w,
+        height: h,
+        bgra,
+    }
+}
+
+fn fit_budget(kept: &mut Vec<Image>) {
+    while kept.len() > KEPT_MAX {
+        kept.remove(0);
+    }
+    let bytes = |kept: &Vec<Image>| kept.iter().map(|i| i.pixels.bgra.len()).sum::<usize>();
+    // The newest picture is never shrunk: it is the one most likely restored next.
+    let mut next = 0;
+    while bytes(kept) > KEPT_BYTES && next + 1 < kept.len() {
+        let image = &mut kept[next];
+        if image.pixels.width > 640 {
+            image.pixels = Arc::new(halved(&image.pixels));
+        } else {
+            next += 1;
+        }
+    }
+    while bytes(kept) > KEPT_BYTES && kept.len() > 1 {
+        kept.remove(0);
+    }
+}
+
 impl Genie {
     pub(super) fn minimized_snapshot(&self, h: HWND) -> Option<Arc<Icon>> {
-        self.image
-            .as_ref()
-            .filter(|i| i.hwnd == h && i.start.elapsed().as_secs() < 60)
+        self.kept
+            .iter()
+            .chain(self.image.as_ref())
+            .find(|i| i.hwnd == h)
             .map(|i| i.pixels.clone())
+    }
+    fn keep(&mut self, mut image: Image) {
+        image.start = Instant::now();
+        self.kept.retain(|i| i.hwnd != image.hwnd);
+        self.kept.push(image);
+        fit_budget(&mut self.kept);
+    }
+    unsafe fn prune_kept(&mut self) {
+        // A window that came back another way (taskbar, Alt+Tab) or closed
+        // no longer matches its picture. Allow a moment for the async minimize.
+        self.kept.retain(|i| {
+            IsWindow(i.hwnd).as_bool()
+                && allowed(i.hwnd)
+                && (IsIconic(i.hwnd).as_bool() || i.start.elapsed().as_millis() < 500)
+        });
     }
     unsafe fn request(&mut self, h: HWND, action: Action) -> bool {
         if BUSY.swap(true, Ordering::AcqRel) {
@@ -370,8 +458,9 @@ impl Genie {
             initial: 0.,
             last: 0.,
             period: refresh_period(),
-            minimize_on_present: direction == Direction::Minimize
-                && !IsIconic(image.hwnd).as_bool(),
+            handover: (direction == Direction::Minimize && !IsIconic(image.hwnd).as_bool())
+                .then(Handover::default),
+            settle: None,
             to,
             direction,
         });
@@ -402,6 +491,7 @@ impl Genie {
         if enabled
             && IsIconic(h).as_bool()
             && self.image.as_ref().is_some_and(|i| i.hwnd == h)
+            && self.motion.as_ref().is_some_and(|m| m.settle.is_none())
             && animations_allowed()
             && allowed(h)
         {
@@ -440,15 +530,15 @@ impl Genie {
             }
         } else {
             self.clear_front();
-            if IsIconic(h).as_bool()
-                && self
-                    .image
-                    .as_ref()
-                    .is_some_and(|i| i.hwnd == h && allowed(h) && i.start.elapsed().as_secs() < 60)
-            {
-                self.play(to, Direction::Restore);
-            } else {
-                restore(h)
+            // Only a picture taken as the window went into the Dock gives a
+            // clean restore. Without one, Windows plays its own animation.
+            let kept = self.kept.iter().position(|i| i.hwnd == h);
+            match kept.filter(|_| IsIconic(h).as_bool() && allowed(h)) {
+                Some(index) => {
+                    self.image = Some(self.kept.remove(index));
+                    self.play(to, Direction::Restore);
+                }
+                None => restore(h),
             }
         }
     }
@@ -567,13 +657,17 @@ impl Genie {
 
     unsafe fn stop(&mut self) {
         if let Some(m) = self.motion.take() {
-            if m.minimize_on_present {
+            if m.handover.is_some_and(|hand| hand.sent.is_none()) {
                 if let Some(img) = &self.image {
                     minimize(img.hwnd);
                 }
             }
             if matches!(m.direction, Direction::Reveal(_)) {
                 self.image = None;
+            } else if m.direction == Direction::Minimize {
+                if let Some(img) = self.image.take() {
+                    self.keep(img);
+                }
             } else if m.direction == Direction::Restore {
                 if let Some(img) = self.image.take() {
                     self.restored = Some((img.hwnd, Instant::now()));
@@ -615,6 +709,7 @@ impl Genie {
             self.retry = None;
             self.restored = None;
             self.image = None;
+            self.kept.clear();
             self.gpu = None;
             return false;
         }
@@ -622,14 +717,11 @@ impl Genie {
             self.gpu = None;
             self.last = None;
         }
-        if self.motion.is_none()
-            && self.image.as_ref().is_some_and(|im| {
-                im.start.elapsed().as_secs() >= 60
-                    || !allowed(im.hwnd)
-                    || !IsIconic(im.hwnd).as_bool()
-            })
-        {
-            self.image = None;
+        if self.motion.is_none() {
+            if let Some(image) = self.image.take() {
+                self.keep(image);
+            }
+            self.prune_kept();
         }
         if self.motion.is_none() {
             self.observe(front, target)
@@ -642,8 +734,30 @@ impl Genie {
                     .is_some_and(|p| p.action != Action::Prepare);
         };
         let reveal = matches!(m.direction, Direction::Reveal(_));
-        let first_frame = m.start.is_none();
-        let t = m.advance(self.mode);
+        // Hold the first frame still until the window has gone under it.
+        let handing = match &mut m.handover {
+            None => false,
+            Some(hand) => {
+                if hand.sent.is_none()
+                    && hand.frames >= HANDOVER_FRAMES
+                    && hand
+                        .shown
+                        .is_some_and(|s| s.elapsed().as_millis() >= HANDOVER_MS)
+                {
+                    minimize(img.hwnd);
+                    hand.sent = Some(Instant::now());
+                }
+                !hand.sent.is_some_and(|s| {
+                    (IsIconic(img.hwnd).as_bool() && s.elapsed().as_millis() >= 16)
+                        || s.elapsed().as_millis() > HANDOVER_MAX_MS
+                })
+            }
+        };
+        if !handing && m.handover.take().is_some() {
+            m.start = None;
+        }
+        let first_frame = !handing && m.start.is_none();
+        let t = if handing { 0. } else { m.advance(self.mode) };
         if reveal {
             let mut current = RECT::default();
             if front != img.hwnd
@@ -655,7 +769,36 @@ impl Genie {
                 return false;
             }
         }
-        if t >= 1. || img.start.elapsed().as_secs() >= 60 || !allowed(img.hwnd) {
+        let mut alpha = 1_f32;
+        if t >= 1. && m.direction == Direction::Restore && allowed(img.hwnd) {
+            if m.settle.is_none() {
+                restore(img.hwnd);
+                self.restored = Some((img.hwnd, Instant::now()));
+                m.settle = Some(Settle {
+                    sent: Instant::now(),
+                    shown: None,
+                });
+            }
+            if let Some(s) = &mut m.settle {
+                if s.shown.is_none()
+                    && (!IsIconic(img.hwnd).as_bool()
+                        || s.sent.elapsed().as_secs_f64() > SETTLE_WAIT)
+                {
+                    s.shown = Some(Instant::now());
+                }
+                let fade = s
+                    .shown
+                    .map_or(-1., |at| at.elapsed().as_secs_f64() - SETTLE_PAINT);
+                if fade >= SETTLE_FADE {
+                    self.stop();
+                    return false;
+                }
+                if fade > 0. {
+                    let x = fade / SETTLE_FADE;
+                    alpha = (1. - x * x * (3. - 2. * x)) as f32;
+                }
+            }
+        } else if t >= 1. || !allowed(img.hwnd) {
             self.stop();
             return false;
         }
@@ -683,7 +826,6 @@ impl Genie {
             (&img.pixels, &rows[..], look),
         ];
         let first = usize::from(!covers_destination);
-        let alpha = 1.;
         if w as i64 * h as i64 > 12_000_000
             || g.set_area(x, y, w as u32, h as u32).is_err()
             || g.draw_many(&layers[first..], (x as f64, y as f64), alpha)
@@ -697,9 +839,9 @@ impl Genie {
         if !IsWindowVisible(g.hwnd).as_bool() {
             let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
         }
-        if m.minimize_on_present {
-            m.minimize_on_present = false;
-            minimize(img.hwnd);
+        if let Some(hand) = &mut m.handover {
+            hand.frames += 1;
+            hand.shown.get_or_insert_with(Instant::now);
         }
         if first_frame {
             // Exclude the one-time upload cost from the first movement.
@@ -846,18 +988,18 @@ fn genie_probe() {
             right: -21440,
             bottom: -22500,
         };
-        let layout = super::Layout::new(&items, area, 48., 1., Default::default(), &[]);
+        let layout = super::Layout::new(&items, area, 48., 1., Default::default(), &[], 12);
         let mut watch = super::watch::Watch::default();
         super::note_open("Probe.lnk");
         let (_, icon) = watch
-            .poll(true, h, &items, Some(&layout), true)
+            .poll(true, h, &items, Some(&layout))
             .expect("match Venu launch");
         assert!(matches!(icon, Origin::Icon(_)));
         items[0].windows.push(h.0 as isize);
-        assert!(watch.poll(true, h, &items, Some(&layout), true).is_none());
+        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
         super::note_open("Probe.lnk");
         assert!(
-            watch.poll(true, h, &items, Some(&layout), true).is_none(),
+            watch.poll(true, h, &items, Some(&layout)).is_none(),
             "no animation switching to an existing app"
         );
         for origin in [icon] {
@@ -909,7 +1051,6 @@ fn genie_probe() {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(IsIconic(h).as_bool());
-        watch.sync(&items);
         assert!(genie.tick(true, h, |window| (window == h).then_some(target)));
         assert_eq!(genie.image.as_ref().unwrap().start, captured);
         assert_eq!(genie.motion.as_ref().unwrap().to, target);
@@ -917,17 +1058,15 @@ fn genie_probe() {
         std::thread::sleep(Duration::from_millis(600));
         assert!(!genie.tick(true, h, |_| None));
         assert!(SUPPRESSED.lock().is_none());
-        // A Windows restore is detected without a cached image or another Dock click.
+        // The picture is kept after the minimize, for a later Dock restore.
+        assert!(genie.minimized_snapshot(h).is_some());
+        // A Windows restore without a Dock click is left to Windows.
         let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
         let until = Instant::now();
         while IsIconic(h).as_bool() && until.elapsed().as_secs() < 1 {
             std::thread::sleep(Duration::from_millis(3));
         }
-        assert_eq!(
-            watch.poll(true, h, &items, Some(&layout), true),
-            Some((h, icon))
-        );
-        assert!(watch.poll(true, h, &items, Some(&layout), true).is_none());
+        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
         let _ = ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
         while !IsIconic(h).as_bool() && until.elapsed().as_secs() < 2 {
             std::thread::sleep(Duration::from_millis(3));
@@ -978,4 +1117,28 @@ fn downsampling_averages_opposing_pixels_instead_of_turning_them_black() {
             &out.bgra[..4]
         );
     }
+}
+
+#[test]
+fn kept_pictures_stay_within_budget() {
+    let picture = |w: u32, h: u32| Image {
+        hwnd: HWND::default(),
+        start: Instant::now(),
+        rect: RECT::default(),
+        pixels: Arc::new(Icon {
+            width: w,
+            height: h,
+            bgra: vec![200; (w * h * 4) as usize],
+        }),
+    };
+    let mut kept: Vec<Image> = (0..12).map(|_| picture(1280, 720)).collect();
+    fit_budget(&mut kept);
+    let bytes: usize = kept.iter().map(|i| i.pixels.bgra.len()).sum();
+    assert!(kept.len() <= KEPT_MAX);
+    assert!(bytes <= KEPT_BYTES);
+    // The newest picture keeps its full size.
+    assert_eq!(kept.last().unwrap().pixels.width, 1280);
+    let half = halved(&picture(5, 3).pixels);
+    assert_eq!((half.width, half.height), (2, 1));
+    assert!(half.bgra.iter().all(|&v| v == 200));
 }

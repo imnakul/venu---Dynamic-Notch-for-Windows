@@ -84,6 +84,10 @@ impl Spacing {
     }
 }
 
+pub const PADDING_MIN: u32 = 4;
+pub const PADDING_MAX: u32 = 24;
+pub const PADDING_DEFAULT: u32 = 12;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -96,7 +100,11 @@ pub struct Config {
     /// Tray symbols and battery text, 60–120%.
     pub icon_scale: u32,
     /// Space between the screen bottom and the Dock and tray, in pixels (0–24).
+    /// At 0 the Dock sits on the screen edge.
     pub bottom_gap: u32,
+    /// Space above and below the icons, percent of the Dock's height per
+    /// side. The Dock keeps its height; the icons shrink or grow to fit.
+    pub padding: u32,
     /// The single size control from before the split; read once, never saved.
     #[serde(rename = "tray_scale", skip_serializing)]
     legacy_scale: Option<u32>,
@@ -123,7 +131,9 @@ impl Default for Config {
             genie: GenieMode::default(),
             clock_scale: 90,
             icon_scale: 90,
-            bottom_gap: 0,
+            // About the old fixed space under the Dock, so it still floats by default.
+            bottom_gap: 10,
+            padding: PADDING_DEFAULT,
             legacy_scale: None,
             spacing: Spacing::default(),
             previews: false,
@@ -309,6 +319,9 @@ struct Dock {
     icons: status::Indicators,
     slots: RECT,
     last_front: HWND,
+    // Windows most recently brought forward, newest first. A plain icon
+    // click returns to the one used last instead of the first in the list.
+    used: Vec<isize>,
     settled: bool,
     last_pointer: POINT,
     applied: apps::Pins,
@@ -351,6 +364,7 @@ impl Dock {
             icons: Default::default(),
             slots: Default::default(),
             last_front: HWND::default(),
+            used: Vec::new(),
             settled: false,
             last_pointer: POINT::default(),
             applied: Vec::new(),
@@ -403,6 +417,12 @@ impl Dock {
                     self.cfg.bottom_gap,
                     scale,
                 );
+                let flush = area.bottom >= info.rcMonitor.bottom;
+                if flush != self.layer.flush {
+                    self.layer.flush = flush;
+                    self.layer.invalidate();
+                    self.dirty = true;
+                }
                 if self.area != area || self.scale != scale {
                     self.area = area;
                     self.scale = scale;
@@ -442,6 +462,9 @@ impl Dock {
         if self.last_front != front {
             self.last_front = front;
             self.dirty = true;
+            if !front.is_invalid() && !IsIconic(front).as_bool() {
+                self.note_used(front);
+            }
         }
 
         if !self.waiting && !hide {
@@ -490,13 +513,10 @@ impl Dock {
         } else {
             HWND::default()
         };
-        if let Some((hwnd, origin)) = self.watch.poll(
-            enabled,
-            front,
-            &self.items,
-            self.layout.as_ref(),
-            self.pointer_action,
-        ) {
+        if let Some((hwnd, origin)) =
+            self.watch
+                .poll(enabled, front, &self.items, self.layout.as_ref())
+        {
             self.genie.reveal(hwnd, origin);
         }
         let anim = self.genie.tick(enabled, front, |hwnd| {
@@ -524,9 +544,6 @@ impl Dock {
             if let Ok((pins, items, icons)) = self.worker.result.try_recv() {
                 self.icons = icons;
                 self.waiting = false;
-                if enabled && pins == self.cfg.pins {
-                    self.watch.sync(&items);
-                }
                 if pins != self.cfg.pins {
                     self.refresh = None;
                 } else if items.len() != self.items.len()
@@ -572,6 +589,7 @@ impl Dock {
                     self.icons,
                     shared.read().notch.clock_24h,
                 );
+                view.flush = self.layer.flush;
                 slots = view.fit(self.area, self.scale, &self.cfg, &self.items);
                 let _ = panel.update(view, &self.cfg, p);
             }
@@ -601,6 +619,7 @@ impl Dock {
                 self.scale,
                 self.cfg.spacing,
                 &self.lifts,
+                self.cfg.padding,
             ));
         }
         let wheel = WHEEL.with(|v| v.replace(0));
@@ -695,12 +714,14 @@ impl Dock {
             .as_ref()
             .and_then(|l| l.hit(p))
             .filter(|_| mouse_hover());
+        // The preview row and its icon count as one hover: the icon stays
+        // magnified while the pointer is on the row.
+        let held = self
+            .preview
+            .holding(p, &self.items)
+            .filter(|_| hit.is_none() && mouse_hover());
         let slot = hit
-            .or_else(|| {
-                self.preview
-                    .holding(p, &self.items)
-                    .filter(|_| mouse_hover())
-            })
+            .or(held)
             .filter(|_| self.cfg.previews && self.press.is_none());
         self.dirty |= self.preview.tick(
             slot,
@@ -711,11 +732,13 @@ impl Dock {
             &self.genie,
             p,
         );
+        let anim = anim || self.preview.lingering();
         if self.settled && !self.dirty && self.last_pointer == p && self.press.is_none() {
             return anim;
         }
         self.last_pointer = p;
-        if hit.is_none() && self.selected.is_none() && self.settled && !self.dirty {
+        if hit.is_none() && held.is_none() && self.selected.is_none() && self.settled && !self.dirty
+        {
             return anim;
         }
 
@@ -727,14 +750,23 @@ impl Dock {
             self.scale,
             self.cfg.spacing,
             &[],
+            self.cfg.padding,
         );
         let mut moving = false;
+        // On the row, magnify as if the pointer were at the icon's centre.
+        let focus_x = match held {
+            Some(k) if k < resting.rects.len() => {
+                let r = resting.rects[k];
+                (r.left + r.right) * 0.5
+            }
+            _ => (p.x - resting.at.x) as f32,
+        };
+        let focused = hit.is_some() || held.is_some();
         for (i, v) in self.lifts.iter_mut().enumerate() {
             let r = resting.rects[i];
-            let dist = ((p.x - resting.at.x) as f32 - (r.left + r.right) * 0.5).abs()
-                / ((r.right - r.left) * 3.).max(1.);
-            let target = if !self.reduced && hit.is_some() && !self.items[i].divider() && dist < 1.
-            {
+            let dist =
+                (focus_x - (r.left + r.right) * 0.5).abs() / ((r.right - r.left) * 3.).max(1.);
+            let target = if !self.reduced && focused && !self.items[i].divider() && dist < 1. {
                 0.5 + 0.5 * (std::f32::consts::PI * dist).cos()
             } else {
                 0.
@@ -762,6 +794,7 @@ impl Dock {
                 self.scale,
                 self.cfg.spacing,
                 &self.lifts,
+                self.cfg.padding,
             );
             self.selected = layout.hit(p).filter(|_| mouse_hover());
             if self
@@ -802,15 +835,24 @@ impl Dock {
             return;
         }
         let front = GetForegroundWindow();
+        let used = &self.used;
         let windows = item
             .windows
             .iter()
             .map(|&h| HWND(h as _))
             .filter(|&h| IsWindow(h).as_bool());
-        let Some(h) = windows.min_by_key(|&h| (h != front, !IsIconic(h).as_bool())) else {
+        let Some(h) = windows.min_by_key(|&h| {
+            let rank = used.iter().position(|&u| u == h.0 as isize);
+            (
+                h != front,
+                rank.unwrap_or(usize::MAX),
+                !IsIconic(h).as_bool(),
+            )
+        }) else {
             shelf::open(&item.path);
             return;
         };
+        self.note_used(h);
         let target = Self::icon_rect(self.layout.as_ref().unwrap(), i);
         self.genie
             .click(h, target, self.cfg.genie.animated() && !self.reduced);
@@ -824,8 +866,15 @@ impl Dock {
             return;
         };
         let target = Self::icon_rect(layout, i);
+        self.note_used(h);
         self.genie
             .click(h, target, self.cfg.genie.animated() && !self.reduced);
+    }
+    fn note_used(&mut self, h: HWND) {
+        let id = h.0 as isize;
+        self.used.retain(|&u| u != id);
+        self.used.insert(0, id);
+        self.used.truncate(64);
     }
     fn icon_rect(l: &Layout, i: usize) -> RECT {
         let r = l.rects[i];
@@ -938,11 +987,10 @@ impl Dock {
                 if let (Some(i), Some(layout)) = (hit, &self.layout) {
                     let h = HWND(id as _);
                     if h != GetForegroundWindow() {
-                        self.genie.click(
-                            h,
-                            Self::icon_rect(layout, i),
-                            self.cfg.genie.animated() && !self.reduced,
-                        );
+                        let target = Self::icon_rect(layout, i);
+                        self.note_used(h);
+                        self.genie
+                            .click(h, target, self.cfg.genie.animated() && !self.reduced);
                     }
                 }
             }

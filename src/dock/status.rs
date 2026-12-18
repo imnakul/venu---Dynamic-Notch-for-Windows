@@ -1,6 +1,6 @@
 //! Separate, non-magnifying system controls. Explorer owns the flyouts.
 use super::{
-    render::{color, radius, rect, round},
+    render::{color, flush_plate, radius, rect, round},
     Config, Layer,
 };
 use crate::notch::{text::TextEngine, toggles};
@@ -191,6 +191,8 @@ pub(super) struct View {
     icons: Indicators,
     hover: Option<Control>,
     pressed: Option<Control>,
+    /// On the screen's bottom edge: square bottom corners.
+    pub(super) flush: bool,
 }
 impl View {
     pub(super) fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
@@ -220,7 +222,7 @@ impl View {
         };
         let at = POINT {
             x: area.right - size.cx - (10. * dpi) as i32,
-            y: area.bottom - size.cy - (base * dpi * 0.15).round() as i32 - (4. * dpi) as i32 + 1,
+            y: area.bottom - size.cy + 1,
         };
         Self {
             at,
@@ -233,6 +235,7 @@ impl View {
             icons,
             hover: None,
             pressed: None,
+            flush: false,
         }
     }
     pub(super) fn fit(
@@ -248,10 +251,10 @@ impl View {
         let base = cfg.size.clamp(32, 72) as f32;
         let desired = (items.len() as f32 * (1. + cfg.spacing.gap()) + 2.8) * base * scale;
         slots.left += (slots.right - slots.left - desired.ceil() as i32).clamp(0, gap);
-        let (_, b) = super::render::plate_metrics(items, slots, base, scale, cfg.spacing);
+        let (_, b) =
+            super::render::plate_metrics(items, slots, base, scale, cfg.spacing, cfg.padding);
         self.size.cy = (b * 1.48).round() as i32 + 2;
-        self.at.y =
-            area.bottom - self.size.cy - (0.15 * b).round() as i32 - (4. * scale) as i32 + 1;
+        self.at.y = area.bottom - self.size.cy + 1;
         // Preserve the resting height even when many pins force a smaller Dock.
         let cap = (self.size.cy - 2) as f32 / 39.;
         if self.scale > cap || self.clock > cap {
@@ -334,7 +337,8 @@ impl Panel {
         let h = v.size.cy as f32;
         let t = self.layer.begin(v.size)?;
         let b = t.CreateSolidColorBrush(&color(1., 0.18), None)?;
-        let r = round(rect(1., 1., w - 2., h - 2.), radius(h - 2., cfg.roundness));
+        let rad = radius(h - 2., cfg.roundness);
+        let r = round(flush_plate(rect(1., 1., w - 2., h - 2.), rad, v.flush), rad);
         self.layer.glass(
             &t,
             v.at,
@@ -593,8 +597,15 @@ fn tray_and_plate_use_identical_visible_pixel_bounds() {
                         };
                         let mut v = View::new(area, scale, &cfg, Indicators::default(), true);
                         let slots = v.fit(area, scale, &cfg, &items);
-                        let layout =
-                            Layout::new(&items, slots, size as f32, scale, cfg.spacing, &[]);
+                        let layout = Layout::new(
+                            &items,
+                            slots,
+                            size as f32,
+                            scale,
+                            cfg.spacing,
+                            &[],
+                            cfg.padding,
+                        );
                         assert_eq!(layout.at.y + layout.plate.top as i32, v.at.y + 1);
                         assert_eq!(
                             layout.at.y + layout.plate.bottom as i32,

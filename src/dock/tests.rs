@@ -40,7 +40,7 @@ fn every_pixel_between_icons_has_one_owner() {
         };
         for i in 0..=30 {
             let lifts = [0.1, i as f32 / 30., 1., 0., 0.2, 0., 0., 0.4, 0.5];
-            let l = Layout::new(&items, area, 48., scale, Default::default(), &lifts);
+            let l = Layout::new(&items, area, 48., scale, Default::default(), &lifts, 12);
             let y = l.at.y + ((l.plate.top + l.plate.bottom) / 2.) as i32;
             let mut prev = 0;
             for x in l.plate.left.ceil() as i32..l.plate.right.floor() as i32 {
@@ -154,7 +154,7 @@ fn dock_probe() {
                 .map(|i| (1. - ((i as f32 - pos).abs() / 2.5).min(1.)).powi(2))
                 .collect();
             let now = Instant::now();
-            let l = Layout::new(&items, area, 48., 1.25, Default::default(), &lifts);
+            let l = Layout::new(&items, area, 48., 1.25, Default::default(), &lifts, 12);
             layer
                 .draw(&l, &items, &cfg, Some(pos.round() as usize), None)
                 .unwrap();
@@ -262,7 +262,7 @@ fn reservation_probe() {
         let area = bar.area(layer.hwnd, before, 32, 0, 1.);
         let during = info();
         let again = bar.area(layer.hwnd, during, 32, 0, 1.);
-        let layout = Layout::new(&sample(), area, 32., 1., Default::default(), &[]);
+        let layout = Layout::new(&sample(), area, 32., 1., Default::default(), &[], 12);
         drop(bar);
         let after = info();
         eprintln!(
@@ -502,5 +502,31 @@ fn dock_modes_load_old_switch_and_preserve_new_choices() {
                 .dock,
             saved.dock
         );
+    }
+}
+
+#[test]
+fn padding_shrinks_icons_but_not_the_dock() {
+    let area = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let items = sample();
+    let at = |padding| Layout::new(&items, area, 48., 1., Default::default(), &[], padding);
+    let (normal, roomy, tight) = (at(PADDING_DEFAULT), at(PADDING_MAX), at(PADDING_MIN));
+    let side = |l: &Layout| l.rects[0].right - l.rects[0].left;
+    assert!((side(&normal) - 48.).abs() < 0.01, "default keeps the size");
+    assert!(side(&roomy) < side(&normal) && side(&normal) < side(&tight));
+    for l in [&normal, &roomy, &tight] {
+        let plate = l.plate.bottom - l.plate.top;
+        assert_eq!(plate, normal.plate.bottom - normal.plate.top);
+        // The plate's bottom is the area's bottom, and every icon fits on it.
+        assert_eq!(l.at.y + l.plate.bottom as i32, area.bottom);
+        assert!(l.rects.iter().all(|r| r.top > l.plate.top && r.bottom < l.plate.bottom));
+        // Fully magnified icons still fit inside the window.
+        let magnified = side(l) * 1.56;
+        assert!(l.rects[0].bottom - magnified >= 0.);
     }
 }

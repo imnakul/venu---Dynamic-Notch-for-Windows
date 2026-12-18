@@ -49,36 +49,21 @@ impl Launch {
 #[derive(Default)]
 pub struct Watch {
     last: Option<(HWND, RECT)>,
-    minimized: HashSet<isize>,
     launches: Vec<Launch>,
 }
 
 impl Watch {
-    // Seed windows already minimized when Venu starts. Refresh on the ordinary
-    // roster cadence, not on each frame. A foreground minimize is also recorded below.
-    pub unsafe fn sync(&mut self, items: &[Item]) {
-        self.minimized.clear();
-        self.minimized.extend(
-            items
-                .iter()
-                .flat_map(|i| i.windows.iter().copied())
-                .filter(|&id| IsIconic(HWND(id as _)).as_bool()),
-        );
-    }
-
     pub unsafe fn poll(
         &mut self,
         enabled: bool,
         front: HWND,
         items: &[Item],
         layout: Option<&Layout>,
-        pointer_action: bool,
     ) -> Option<(HWND, Origin)> {
         let open = OPEN.with(|slot| slot.take());
         if !enabled {
             self.last = None;
             self.launches.clear();
-            self.minimized.clear();
             return None;
         }
         if let Some(path) = open {
@@ -102,14 +87,8 @@ impl Watch {
             }
         }
         self.launches.retain(|l| l.started.elapsed().as_secs() < 15);
-        if let Some((old, _)) = self.last {
-            if old != front && IsIconic(old).as_bool() {
-                self.minimized.insert(old.0 as isize);
-            }
-        }
         let mut rect = RECT::default();
         if IsIconic(front).as_bool() {
-            self.minimized.insert(front.0 as isize);
             self.last = None;
             return None;
         }
@@ -126,11 +105,9 @@ impl Watch {
         // overlay drawn now would replay the change a moment later.
         self.last = Some((front, rect));
         let layout = layout?;
-        let id = front.0 as isize;
-        if self.minimized.remove(&id) && pointer_action {
-            let i = items.iter().position(|item| item.windows.contains(&id))?;
-            return Some((front, Origin::Icon(Dock::icon_rect(layout, i))));
-        }
+        // A window coming back from the Dock without a picture is left to
+        // Windows' own restore animation. Capturing it after it was already on
+        // screen and growing that copy out of the Dock read as a flash.
         if let Some(index) = self.launches.iter_mut().position(|l| l.matches(front)) {
             let launch = self.launches.remove(index);
             let i = items.iter().position(|item| item.path == launch.path)?;

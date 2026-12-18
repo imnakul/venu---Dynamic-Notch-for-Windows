@@ -262,10 +262,26 @@ impl SettingsApp {
         Self::row_slider(
             ui,
             "Space below the Dock",
-            Some("Lift the Dock and the tray off the bottom edge of the screen."),
+            Some("Lift the Dock and the tray off the bottom edge of the screen. At 0 they sit on the edge."),
             |ui| {
                 changed |= ui
                     .add(controls::Slider::new(&mut d.bottom_gap, 0..=24).suffix(" px"))
+                    .changed();
+            },
+        );
+        Self::row_slider(
+            ui,
+            "Space around icons",
+            Some("Room above and below the icons. The Dock keeps its height, so more space makes the icons smaller."),
+            |ui| {
+                changed |= ui
+                    .add(
+                        controls::Slider::new(
+                            &mut d.padding,
+                            crate::dock::PADDING_MIN..=crate::dock::PADDING_MAX,
+                        )
+                        .suffix("%"),
+                    )
                     .changed();
             },
         );
