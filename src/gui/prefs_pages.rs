@@ -206,6 +206,28 @@ impl SettingsApp {
             "Glass opacity",
             controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"),
         );
+        changed |= Self::slider_line(
+            ui,
+            "Roundedness",
+            controls::Slider::new(&mut d.roundness, 0..=100).suffix("%"),
+        );
+        changed |= Self::feature_switch(
+            ui,
+            "Icon backgrounds",
+            Some("Frame each icon in glass that matches the Dock."),
+            &mut d.icon_backgrounds,
+        );
+        changed |= Self::feature_switch(
+            ui,
+            "Christmas theme",
+            Some("Add a dusting of snow along the top of the Dock."),
+            &mut d.christmas,
+        );
+        ui.label(
+            RichText::new("Click an icon for its menu. Double-click to open, minimize or restore.")
+                .size(theme::SIZE_HELP)
+                .color(theme::text_secondary()),
+        );
 
         *cx.changed |= changed;
     }

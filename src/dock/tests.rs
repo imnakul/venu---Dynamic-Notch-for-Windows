@@ -115,7 +115,11 @@ fn dock_probe() {
         let out = |file: &str| std::path::PathBuf::from(&dir).join(file);
         let mut layer = Layer::new(false).unwrap();
         let mut data = Vec::new();
-        let cfg = Config::default();
+        let cfg = Config {
+            icon_backgrounds: true,
+            christmas: true,
+            ..Config::default()
+        };
         let area = RECT {
             left: 0,
             top: 0,
@@ -175,6 +179,13 @@ fn dock_probe() {
                     image::ColorType::Rgba8,
                 )
                 .unwrap();
+                let y = (l.plate.top + l.plate.bottom) as usize / 2;
+                let x = l.plate.left.floor() as usize - 3;
+                assert_eq!(
+                    data[(y * l.size.cx as usize + x) * 4 + 3],
+                    0,
+                    "no dark layer outside the glass"
+                );
                 next = Instant::now();
                 started = next;
             } else {
@@ -203,12 +214,15 @@ fn dock_probe() {
                 .count()
         );
         let mut tray = Layer::new(true).unwrap();
-        tray.tray(RECT {
-            left: -30000,
-            top: -30000,
-            right: -29780,
-            bottom: -29952,
-        })
+        tray.tray(
+            RECT {
+                left: -30000,
+                top: -30000,
+                right: -29780,
+                bottom: -29952,
+            },
+            &cfg,
+        )
         .unwrap();
         tray.surface.read_rgba(220, 48, &mut data);
         image::save_buffer(
@@ -279,4 +293,102 @@ fn reservation_probe() {
         assert!(during.rcWork.bottom < before.rcWork.bottom);
         assert!(layout.at.y + layout.plate.top as i32 >= during.rcWork.bottom);
     }
+}
+
+#[test]
+#[ignore = "requires Photos to be open"]
+fn taskbar_window_probe() {
+    let worker = Worker::new();
+    worker.request.send(Config::default().pins).unwrap();
+    let (_, items) = worker
+        .result
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let label = "photos";
+    {
+        let matches: Vec<_> = items
+            .iter()
+            .filter(|i| i.target.to_lowercase().contains(label) && !i.windows.is_empty())
+            .collect();
+        eprintln!(
+            "{label}: {} slots, {} icons",
+            matches.len(),
+            matches.iter().filter(|i| i.icon.is_some()).count()
+        );
+        assert_eq!(matches.len(), 1);
+        assert!(matches.iter().all(|i| i.icon.is_some()));
+    }
+}
+
+#[test]
+#[ignore = "creates an offscreen Settings stand-in and Dock surface"]
+fn settings_probe() {
+    unsafe {
+        let window = CreateWindowExW(
+            WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("Venu - Settings"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            -30000,
+            -30000,
+            750,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let layer = Layer::new(false).unwrap();
+        let _ = ShowWindow(layer.hwnd, SW_SHOWNOACTIVATE);
+        assert!(apps::app_path_for(layer.hwnd, Some(window)).is_none());
+        assert!(apps::app_path_for(window, Some(window)).is_some());
+        assert!(apps::app_path_for(window, None).is_none());
+        let _ = ShowWindow(window, SW_HIDE);
+        assert!(apps::app_path_for(window, Some(window)).is_none());
+        let _ = DestroyWindow(window);
+    }
+}
+
+#[test]
+fn shape_and_snow_preferences_round_trip() {
+    let old: Config = serde_json::from_str(r#"{"size":32}"#).unwrap();
+    assert!(!old.christmas && !old.icon_backgrounds);
+    assert_eq!(render::radius(48., 0), 0.);
+    assert_eq!(render::radius(48., 120), 24.);
+    let edited = Config {
+        icon_backgrounds: true,
+        christmas: true,
+        roundness: 77,
+        ..old
+    };
+    assert_eq!(
+        serde_json::from_str::<Config>(&serde_json::to_string(&edited).unwrap()).unwrap(),
+        edited
+    );
+}
+
+#[test]
+fn tray_frame_does_not_paint_a_full_width_or_hidden_bar() {
+    let screen = RECT {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+    let tray = RECT {
+        left: 2340,
+        top: 1392,
+        ..screen
+    };
+    assert!(valid_tray(tray, screen));
+    assert!(!valid_tray(RECT { left: 0, ..tray }, screen));
+    assert!(!valid_tray(
+        RECT {
+            top: 1439,
+            bottom: 1487,
+            ..tray
+        },
+        screen
+    ));
 }

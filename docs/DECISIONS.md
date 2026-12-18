@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-18 — Dock menus and glass (docs/specs/dock.md)
+
+- Single-click opens app controls. Double-click preserves quick access to the original action. Recent files are read from Windows on demand.
+- Keep icon backgrounds and Christmas snow optional. Use stationary snow to keep the Dock idle at rest.
+
 ## 2026-12-18 — Genie opening and resizing (docs/specs/dock.md)
 
 - Opening starts at the matching icon for launches from Venu. Restoring also works from outside Venu where supported. Switching between visible windows stays immediate.

@@ -1650,6 +1650,16 @@ impl eframe::App for SettingsApp {
             ctx.request_repaint();
         }
 
+        if crate::dock::OPEN_SETTINGS.swap(false, std::sync::atomic::Ordering::Acquire) {
+            let config = Arc::clone(&self.config);
+            self.finder = None;
+            self.news_open = false;
+            self.go_to(
+                ctx,
+                &config.read(),
+                navigation::ControlId("dock.appearance"),
+            );
+        }
         self.render_settings(ctx, AppConfig::try_save);
     }
 }

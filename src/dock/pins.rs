@@ -188,7 +188,7 @@ fn id_list_ok(b: &[u8]) -> bool {
     false
 }
 
-unsafe fn name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+pub(super) unsafe fn name(item: &IShellItem, kind: SIGDN) -> Option<String> {
     let p = item.GetDisplayName(kind).ok()?;
     let s = p.to_string().ok();
     CoTaskMemFree(Some(p.0 as *const _));

@@ -428,7 +428,9 @@ impl SettingsApp {
             }
         }
 
-        if view != SettingsView::Old && (cfg.overlay_enabled || cfg.flash.enabled) {
+        if view != SettingsView::Old
+            && (cfg.overlay_enabled || cfg.flash.enabled || cfg.dock.enabled)
+        {
             Self::rail_group_label(ui, "On screen");
         }
         for (index, page) in pages_for(view).iter().enumerate().skip(notch_pages(view)) {

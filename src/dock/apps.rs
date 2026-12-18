@@ -141,7 +141,16 @@ impl Roster {
                 }
                 icons
                     .entry(path.to_owned())
-                    .or_insert_with(|| shelf::icon_for(path, 96).map(Arc::new))
+                    .or_insert_with(|| {
+                        shelf::icon_for(path, 96)
+                            .filter(|icon| icon.bgra.chunks_exact(4).any(|px| px[3] != 0))
+                            .or_else(|| {
+                                apps.iter()
+                                    .find(|(_, _, id)| id.as_deref() == Some(path))
+                                    .and_then(|(exe, _, _)| shelf::icon_for(exe, 96))
+                            })
+                            .map(Arc::new)
+                    })
                     .clone()
             } else {
                 None
@@ -169,7 +178,13 @@ impl Roster {
         }
         let mut running = vec![];
         for p in order.iter() {
-            add(p, None, false, &mut running);
+            // Packaged programs often ship a generic executable icon. Ask the
+            // shell for the same app identity Explorer uses for its taskbar button.
+            let packaged = apps
+                .iter()
+                .find(|(path, _, _)| path.eq_ignore_ascii_case(p))
+                .and_then(|(_, _, id)| id.as_deref());
+            add(packaged.unwrap_or(p), None, false, &mut running);
         }
         if !running.is_empty() && items.last().is_some_and(|v| !v.divider()) {
             add("", None, false, &mut items);
@@ -220,16 +235,35 @@ unsafe extern "system" fn enumerate(h: HWND, data: LPARAM) -> BOOL {
 }
 
 pub(super) unsafe fn app_path(h: HWND) -> Option<(String, Option<String>)> {
+    app_path_for(h, crate::gui::find_settings_hwnd())
+}
+pub(super) unsafe fn app_path_for(
+    h: HWND,
+    settings: Option<HWND>,
+) -> Option<(String, Option<String>)> {
     let mut pid = 0;
     GetWindowThreadProcessId(h, Some(&mut pid));
-    if pid == std::process::id() || pid == 0 {
+    if pid == 0 {
         return None;
     }
-    if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+    if !IsWindowVisible(h).as_bool() {
         return None;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    if pid == std::process::id() {
+        // eframe owns just the Settings viewport. Comparing its handle excludes
+        // all of our tool windows without a cross-thread title lookup.
+        return if settings == Some(h) {
+            Some((
+                std::env::current_exe().ok()?.to_string_lossy().into_owned(),
+                None,
+            ))
+        } else {
+            None
+        };
+    }
     if ex & WS_EX_TOOLWINDOW.0 != 0
+        || GetWindowTextLengthW(h) == 0
         || (ex & WS_EX_APPWINDOW.0 == 0 && GetWindow(h, GW_OWNER).is_ok())
     {
         return None;

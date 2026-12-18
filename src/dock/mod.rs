@@ -2,7 +2,9 @@
 mod apps;
 mod genie;
 mod gpu;
+mod menu;
 mod pins;
+mod recent;
 mod render;
 mod watch;
 mod work_area;
@@ -23,7 +25,7 @@ use render::{Layer, Layout};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, time::Instant};
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::w,
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -43,6 +45,9 @@ pub struct Config {
     pub genie: bool,
     pub size: u32,
     pub opacity: u32,
+    pub roundness: u32,
+    pub icon_backgrounds: bool,
+    pub christmas: bool,
     /// None is an editable separator. The running section isn't persisted.
     pub pins: apps::Pins,
 }
@@ -59,10 +64,15 @@ impl Default for Config {
             genie: true,
             size: 48,
             opacity: 44,
+            roundness: 68,
+            icon_backgrounds: false,
+            christmas: false,
             pins: vec![Some(explorer())],
         }
     }
 }
+pub(crate) static OPEN_SETTINGS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static WINDOWS_PINS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 pub fn windows_pins() -> Vec<(String, String)> {
     WINDOWS_PINS.read().clone()
@@ -93,6 +103,7 @@ impl Config {
     }
 }
 
+thread_local! {static WHEEL:std::cell::Cell<isize>=const{std::cell::Cell::new(0)};}
 thread_local! {static INPUT:RefCell<Vec<(u32,POINT)>>=const{RefCell::new(Vec::new())};}
 thread_local! {static DROPS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -118,6 +129,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             DragFinish(drop);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (w.0 >> 16) as i16;
+            WHEEL.with(|v| v.set(v.get() - delta.signum() as isize));
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -163,10 +179,14 @@ impl Manager {
         let index = cfg.notch.monitor_index;
         if dock.cfg != cfg.dock || dock.index != index {
             dock.dirty = true;
+            if dock.cfg.roundness != cfg.dock.roundness {
+                dock.tray = None;
+            }
             dock.cfg = cfg.dock.clone();
             dock.index = index;
             dock.refresh = None;
             dock.press = None;
+            dock.popup = None;
             if !dock.cfg.genie {
                 dock.genie = Default::default();
             }
@@ -198,6 +218,7 @@ struct Dock {
     hidden: bool,
     refresh: Option<Instant>,
     press: Option<(usize, POINT)>,
+    popup: Option<menu::Popup>,
     selected: Option<usize>,
     genie: genie::Genie,
     watch: watch::Watch,
@@ -218,12 +239,21 @@ unsafe fn tray_bounds() -> Option<RECT> {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    if GetMonitorInfoW(MonitorFromWindow(task, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
-        && r.top >= info.rcMonitor.bottom - 3
-    {
+    if !GetMonitorInfoW(MonitorFromWindow(task, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
         return None;
     }
-    Some(r)
+    // Explorer can report transient bounds during auto-hide and monitor
+    // changes. Never stretch the tray frame over the entire work area.
+    valid_tray(r, info.rcMonitor).then_some(r)
+}
+
+fn valid_tray(r: RECT, screen: RECT) -> bool {
+    r.left >= screen.left
+        && r.right <= screen.right
+        && r.top >= screen.top
+        && r.bottom <= screen.bottom
+        && r.right - r.left <= (screen.right - screen.left) / 2
+        && r.bottom - r.top <= (screen.bottom - screen.top) / 4
 }
 
 impl Dock {
@@ -251,6 +281,7 @@ impl Dock {
             hidden: false,
             refresh: None,
             press: None,
+            popup: None,
             selected: None,
             genie: Default::default(),
             watch: Default::default(),
@@ -286,6 +317,7 @@ impl Dock {
             self.dirty = true;
             if hide {
                 self.layer.hide();
+                self.popup = None;
                 self.press = None;
             }
         }
@@ -335,7 +367,7 @@ impl Dock {
                         self.tray = Layer::new(true).ok().map(|layer| (layer, RECT::default()));
                     }
                     if let Some((layer, prev)) = &mut self.tray {
-                        if *prev != r && layer.tray(r).is_ok() {
+                        if *prev != r && layer.tray(r, &self.cfg).is_ok() {
                             *prev = r;
                             anim = true;
                             self.tray_check = None;
@@ -368,6 +400,7 @@ impl Dock {
                 } else if items.len() != self.items.len()
                     || !items.iter().zip(&self.items).all(|(a, b)| a.same(b))
                 {
+                    self.popup = None;
                     self.applied = pins;
                     *WINDOWS_PINS.write() = items
                         .iter()
@@ -393,7 +426,28 @@ impl Dock {
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
+        let wheel = WHEEL.with(|v| v.replace(0));
+        if let Some(menu) = &mut self.popup {
+            if wheel != 0 && menu.contains(p) {
+                menu.scroll(wheel);
+            }
+        }
         for (msg, pos) in input {
+            if let Some(menu) = &mut self.popup {
+                if menu.contains(pos) {
+                    if msg == WM_LBUTTONDOWN {
+                        menu.down(pos);
+                    }
+                    if msg == WM_LBUTTONUP {
+                        if let Some(action) = menu.up(pos) {
+                            let menu = self.popup.take().unwrap();
+                            self.dispatch(shared, menu, action);
+                            self.dirty = true;
+                        }
+                    }
+                    continue;
+                }
+            }
             let Some(layout) = &self.layout else { continue };
             let hit = layout.hit(pos);
             self.dirty = true;
@@ -411,13 +465,27 @@ impl Dock {
                                 });
                             }
                         } else if hit == Some(i) || (from.x == pos.x && from.y == pos.y) {
-                            self.activate(i);
+                            if self.popup.as_ref().is_some_and(|m| m.double(Some(i))) {
+                                self.popup = None;
+                                self.activate(i);
+                            } else if self.popup.as_ref().is_some_and(|m| m.index == Some(i)) {
+                                self.popup = None;
+                            } else {
+                                self.show_menu(Some(i), pos, true);
+                            }
                         }
                     }
                 }
-                WM_RBUTTONUP => self.menu(shared, hit, pos),
+                WM_RBUTTONUP => self.show_menu(hit, pos, false),
                 _ => self.press = None,
             }
+        }
+        if let Some(menu) = &mut self.popup {
+            if menu.active(p, self.layer.hwnd) && menu.update(p, &self.cfg).is_ok() {
+                return anim;
+            }
+            self.popup = None;
+            self.dirty = true;
         }
         if self.settled && !self.dirty && self.last_pointer == p && self.press.is_none() {
             return anim;
@@ -508,103 +576,107 @@ impl Dock {
             bottom: l.at.y + r.bottom as i32,
         }
     }
-    unsafe fn menu(&mut self, shared: &RwLock<AppConfig>, hit: Option<usize>, p: POINT) {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let pin = hit.and_then(|i| self.items[i].pin);
-        let add = |id, title: &str| {
-            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(HSTRING::from(title).as_ptr()));
+    unsafe fn show_menu(&mut self, hit: Option<usize>, pos: POINT, left: bool) {
+        let Some(layout) = self.layout.as_ref() else {
+            return;
         };
-        if pin.is_some() {
-            add(
-                1,
-                if self.items[hit.unwrap()].divider() {
-                    "Remove separator"
-                } else {
-                    "Unpin from Dock"
-                },
-            );
-        } else if hit.is_some_and(|i| !self.items[i].divider()) {
-            add(
-                2,
-                if self.items[hit.unwrap()].system {
-                    "Keep in Venu"
-                } else {
-                    "Pin to Dock"
-                },
-            );
-        }
-        if let Some(item) = hit
-            .map(|i| &self.items[i])
-            .filter(|it| it.windows.len() > 1)
+        let x = hit.map_or(pos.x, |i| {
+            let icon = Self::icon_rect(layout, i);
+            (icon.left + icon.right) / 2
+        });
+        let top = layout
+            .rects
+            .iter()
+            .map(|r| r.top)
+            .fold(layout.plate.top, f32::min);
+        let anchor = POINT {
+            x,
+            y: layout.at.y + top as i32 - (7. * self.scale) as i32,
+        };
+        // Keep the magnified slots still under the pointer for the second
+        // click, but remove the pressed tint and the tooltip behind the menu.
+        if self
+            .layer
+            .draw(layout, &self.items, &self.cfg, None, None)
+            .is_ok()
         {
-            for (i, h) in item.windows.iter().enumerate() {
-                let mut title = [0; 128];
-                let len = GetWindowTextW(HWND(*h as _), &mut title).max(0) as usize;
-                if len > 0 {
-                    add(
-                        i + 10,
-                        &String::from_utf16_lossy(&title[..len]).replace('&', "&&"),
-                    );
+            let _ = self.layer.present(layout.at, layout.size);
+        }
+        self.popup = menu::Popup::new(
+            hit.map(|i| &self.items[i]),
+            hit,
+            left,
+            anchor,
+            self.area,
+            self.scale,
+        )
+        .ok();
+    }
+    unsafe fn dispatch(
+        &mut self,
+        shared: &RwLock<AppConfig>,
+        popup: menu::Popup,
+        action: menu::Action,
+    ) {
+        use menu::Action::*;
+        let hit = popup.index;
+        let item = hit.map(|i| &self.items[i]);
+        let pin = item.and_then(|it| it.pin);
+        match action {
+            Direct => {
+                if let Some(i) = hit {
+                    self.activate(i);
                 }
             }
-        }
-        add(3, "Add separator");
-        add(4, "Venu settings");
-        let _ = SetForegroundWindow(self.layer.hwnd);
-        let action = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            p.x,
-            p.y,
-            0,
-            self.layer.hwnd,
-            None,
-        )
-        .0;
-        let _ = DestroyMenu(menu);
-        match action {
-            1 => {
+            New => {
+                if let Some(app) = item {
+                    shelf::open(&app.path);
+                }
+            }
+            File(path) => shelf::open(&path),
+            Reveal => {
+                if let Some(app) = item {
+                    shelf::reveal(&app.path);
+                }
+            }
+            Unpin => {
                 if let Some(i) = pin {
                     self.edit(shared, |d| {
                         d.pins.remove(i);
                     });
                 }
             }
-            2 => {
-                if let Some(i) = hit {
-                    let item = &self.items[i];
-                    let path = if item.system {
-                        let Some(p) = keep_pin(&item.path) else {
-                            return;
-                        };
+            Pin => {
+                if let Some(app) = item {
+                    let path = if app.system {
+                        let Some(p) = keep_pin(&app.path) else { return };
                         p
                     } else {
-                        item.path.clone()
+                        app.path.clone()
                     };
                     self.edit(shared, |d| {
                         d.pin(path);
                     });
                 }
             }
-            3 => self.edit(shared, |d| {
+            Separator => self.edit(shared, |d| {
                 d.pins.insert(pin.map_or(d.pins.len(), |i| i + 1), None)
             }),
-            4 => crate::tray::request_settings_window(),
-            n if n >= 10 => {
-                if let Some((h, layout, i)) = hit.and_then(|i| {
-                    Some((
-                        *self.items[i].windows.get((n - 10) as usize)?,
-                        self.layout.as_ref()?,
-                        i,
-                    ))
-                }) {
-                    let window = HWND(h as _);
-                    if IsWindow(window).as_bool() {
+            Settings => {
+                OPEN_SETTINGS.store(true, std::sync::atomic::Ordering::Release);
+                crate::tray::request_settings_window();
+            }
+            Window(id) if popup.valid(id) => {
+                if let (Some(i), Some(layout)) = (hit, &self.layout) {
+                    let h = HWND(id as _);
+                    if h != GetForegroundWindow() {
                         self.genie
-                            .click(window, Self::icon_rect(layout, i), self.cfg.genie);
+                            .click(h, Self::icon_rect(layout, i), self.cfg.genie);
                     }
                 }
             }
+            Close(id) => popup.close(id),
+            Exit => popup.exit(),
             _ => {}
         }
     }

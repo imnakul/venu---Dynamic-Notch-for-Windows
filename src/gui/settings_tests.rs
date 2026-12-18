@@ -2641,3 +2641,35 @@ fn general_tab_shows_the_update_row_for_each_state() {
     assert!(!has(&store, "Check for updates"));
     assert!(!has(&store, "Check automatically"));
 }
+
+#[test]
+fn dock_alone_keeps_on_screen_heading() {
+    let ctx = egui::Context::default();
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.overlay_enabled = false;
+    cfg.flash.enabled = false;
+    cfg.dock.enabled = true;
+    let cfg = Arc::new(RwLock::new(cfg));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
+    cfg.write().settings_window.view = SettingsView::New;
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1180., 820.),
+            )),
+            ..Default::default()
+        },
+        |c| app.render_settings(c, |_| panic!("navigation should not save")),
+    );
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"On screen") && labels.contains(&"Dock"));
+}
