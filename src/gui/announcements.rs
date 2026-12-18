@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with a glass Dock and a separate clock and tray. Click to open or switch apps, or right-click for windows and recent files.",
+    body:"Use a glass Dock with a matching clock and tray. Turn on window previews to peek at running apps. Click to open or switch apps and right-click for recent files.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {

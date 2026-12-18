@@ -5,8 +5,11 @@ use super::{
     render::{color, radius, rect, round},
     shelf, Config, Layer,
 };
+use crate::gui::motion::{Policy, Tween, CLOSE_SECS, FEEDBACK, GLIDE, OPEN_SECS, PRESS_SECS};
 use crate::notch::text::TextEngine;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::{
     core::Result,
     Win32::{
@@ -70,6 +73,13 @@ pub struct Popup {
     dirty: bool,
     front: HWND,
     owners: Vec<(isize, u32)>,
+    clock: Instant,
+    phase: Tween,
+    highlight: Tween,
+    strength: Tween,
+    policy: Policy,
+    pub closing: bool,
+    pub moving: bool,
 }
 
 unsafe fn pid(h: HWND) -> u32 {
@@ -87,6 +97,7 @@ impl Popup {
         anchor: POINT,
         area: RECT,
         scale: f32,
+        reduced: bool,
     ) -> Result<Self> {
         use Action::*;
         let front = GetForegroundWindow();
@@ -111,13 +122,9 @@ impl Popup {
                 .iter()
                 .map(|&(id, _)| HWND(id as _))
                 .min_by_key(|&h| (h != front, !IsIconic(h).as_bool()));
-            let (text, icon) = match current {
-                None => ("Open", "\u{e8a7}"),
-                Some(h) if IsIconic(h).as_bool() => ("Restore", "\u{e923}"),
-                Some(h) if h == front => ("Minimize", "\u{e921}"),
-                _ => ("Show window", "\u{e8a7}"),
-            };
-            rows.push(Row::new(text, icon, Direct));
+            if current.is_none() {
+                rows.push(Row::new("Open", "\u{e8a7}", Direct));
+            }
             let own = owners.iter().any(|&(_, p)| p == std::process::id());
             if current.is_some() && !own {
                 rows.push(Row::new("New window", "\u{e710}", New));
@@ -192,9 +199,66 @@ impl Popup {
             dirty: true,
             front,
             owners,
+            clock: Instant::now(),
+            phase: Tween::settled(0.),
+            highlight: Tween::settled(0.),
+            strength: Tween::settled(0.),
+            policy: Policy {
+                reduced,
+                keyboard: false,
+            },
+            closing: false,
+            moving: true,
         };
         popup.layout();
+        popup.open();
         Ok(popup)
+    }
+    unsafe fn open(&mut self) {
+        if self.closing {
+            let h = self.layer.hwnd;
+            SetWindowLongW(
+                h,
+                GWL_EXSTYLE,
+                GetWindowLongW(h, GWL_EXSTYLE) & !(WS_EX_TRANSPARENT.0 as i32),
+            );
+            self.closing = false;
+            self.dirty = true;
+        }
+        self.phase.retarget(
+            1.,
+            self.clock.elapsed().as_secs_f64(),
+            self.policy.secs(OPEN_SECS, false),
+            FEEDBACK,
+        );
+    }
+    pub unsafe fn toggle(&mut self) {
+        if self.closing {
+            self.open();
+        } else {
+            self.close_menu();
+        }
+    }
+    pub unsafe fn close_menu(&mut self) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        self.history = None;
+        self.pressed = None;
+        self.dirty = true;
+        self.phase.retarget(
+            0.,
+            self.clock.elapsed().as_secs_f64(),
+            self.policy.secs(CLOSE_SECS, false),
+            FEEDBACK,
+        );
+        let h = self.layer.hwnd;
+        SetWindowLongW(
+            h,
+            GWL_EXSTYLE,
+            GetWindowLongW(h, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32,
+        );
     }
     fn layout(&mut self) {
         let s = self.scale;
@@ -218,7 +282,8 @@ impl Popup {
         self.dirty = true;
     }
     pub fn contains(&self, p: POINT) -> bool {
-        p.x >= self.at.x
+        !self.closing
+            && p.x >= self.at.x
             && p.x < self.at.x + self.size.cx
             && p.y >= self.at.y
             && p.y < self.at.y + self.size.cy
@@ -241,8 +306,15 @@ impl Popup {
         let i = self.pressed.take()?;
         (self.hit(p) == Some(i)).then(|| self.rows[i].action.clone())
     }
-    pub unsafe fn active(&self, p: POINT, dock: HWND) -> bool {
-        if GetForegroundWindow() != self.front || GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 {
+    pub unsafe fn active(&mut self, p: POINT, dock: HWND) -> bool {
+        if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 {
+            self.policy.keyboard = true;
+            self.phase = Tween::settled(0.);
+            self.strength = Tween::settled(0.);
+            self.highlight = Tween::settled(0.);
+            return false;
+        }
+        if GetForegroundWindow() != self.front {
             return false;
         }
         let outside = !self.contains(p) && WindowFromPoint(p) != dock;
@@ -310,20 +382,58 @@ impl Popup {
                 }
             }
         }
-        let hover = self.hit(p);
-        if self.dirty || self.hover != hover {
+        let now = self.clock.elapsed().as_secs_f64();
+        let hover = self.hit(p).filter(|_| super::mouse_hover());
+        if self.hover != hover || self.dirty {
+            let travel = self.policy.secs(PRESS_SECS, true);
+            if let Some(i) = hover {
+                let y = TOP + (i - self.scroll) as f32 * ROW;
+                if self.strength.value(now) == 0. || travel == 0. {
+                    self.highlight = Tween::settled(y);
+                } else {
+                    self.highlight.retarget(y, now, travel, GLIDE);
+                }
+            }
+            self.strength.retarget(
+                if hover.is_some() { 1. } else { 0. },
+                now,
+                self.policy.secs(PRESS_SECS, false),
+                FEEDBACK,
+            );
+            self.dirty = true;
             self.hover = hover;
-            self.draw(cfg)?;
+        }
+        let was_moving = self.moving;
+        // Closing ends when the panel disappears. A late mouse-leave
+        // must never keep an invisible menu alive for a second animation.
+        self.moving = !self.phase.done(now)
+            || (!self.closing && (!self.strength.done(now) || !self.highlight.done(now)));
+        if self.dirty || was_moving || self.moving {
+            self.draw(cfg, now)?;
             self.dirty = false;
         }
         Ok(())
     }
 
-    unsafe fn draw(&mut self, cfg: &Config) -> Result<()> {
+    unsafe fn draw(&mut self, cfg: &Config, now: f64) -> Result<()> {
         let s = self.scale;
         let width = self.size.cx as f32;
         let height = self.size.cy as f32;
         let t = self.layer.begin(self.size)?;
+        let progress = self.phase.value(now);
+        let k = if self.policy.reduced {
+            1.
+        } else {
+            0.95 + 0.05 * progress
+        };
+        let pivot = (self.anchor.x - self.at.x) as f32;
+        t.SetTransform(&Matrix3x2 {
+            M11: k,
+            M22: k,
+            M31: pivot * (1. - k),
+            M32: height * (1. - k),
+            ..Default::default()
+        });
         let b = t.CreateSolidColorBrush(&color(0., 0.1), None)?;
         let rad = radius(48. * s, cfg.roundness);
         for d in [1., 3., 5.] {
@@ -366,6 +476,22 @@ impl Popup {
         text(&self.title, &heading, 23. * s, 25. * s, width - 46. * s)?;
         b.SetColor(&color(1., 0.16));
         t.FillRectangle(&rect(19. * s, 39. * s, width - 38. * s, 1.), &b);
+        let intensity = self.strength.value(now);
+        if intensity > 0. {
+            b.SetColor(&color(1., 0.17 * intensity));
+            t.FillRoundedRectangle(
+                &round(
+                    rect(
+                        13. * s,
+                        self.highlight.value(now) * s,
+                        width - 26. * s,
+                        ROW * s,
+                    ),
+                    rad.min(10. * s),
+                ),
+                &b,
+            );
+        }
         for (j, row) in self
             .rows
             .iter()
@@ -380,13 +506,6 @@ impl Popup {
                 b.SetColor(&color(1., 0.64));
                 text(&row.label, &section, 23. * s, cy, width - 46. * s)?;
                 continue;
-            }
-            if selected {
-                b.SetColor(&color(1., 0.17));
-                t.FillRoundedRectangle(
-                    &round(rect(13. * s, y, width - 26. * s, ROW * s), rad.min(10. * s)),
-                    &b,
-                );
             }
             if row.action == Action::Exit {
                 b.SetColor(&D2D1_COLOR_F {
@@ -418,7 +537,8 @@ impl Popup {
             );
         }
         t.EndDraw(None, None)?;
-        self.layer.present(self.at, self.size)
+        self.layer
+            .present_alpha(self.at, self.size, (progress * 255.).round() as u8)
     }
 }
 
@@ -450,6 +570,7 @@ fn popup_probe() {
             },
             area,
             1.25,
+            false,
         )
         .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -458,6 +579,7 @@ fn popup_probe() {
             r"C:\Samples\Holiday postcard.jpg".into(),
         ])
         .unwrap();
+        menu.clock -= std::time::Duration::from_secs(1);
         menu.history = Some(rx);
         menu.rows
             .push(Row::new("Close window", "\u{e8bb}", Action::Close(0)));
@@ -471,6 +593,9 @@ fn popup_probe() {
             y: menu.at.y + 72,
         };
         menu.update(p, &cfg).unwrap();
+        menu.clock -= std::time::Duration::from_millis(200);
+        menu.update(p, &cfg).unwrap();
+        assert!(!menu.moving);
         menu.down(p);
         assert_eq!(menu.up(p), Some(Action::Direct));
         assert!(menu
@@ -488,5 +613,28 @@ fn popup_probe() {
             image::ColorType::Rgba8,
         )
         .unwrap();
+        let end = POINT {
+            x: p.x,
+            y: menu.at.y + menu.size.cy - 36,
+        };
+        let y0 = menu.highlight.value(menu.clock.elapsed().as_secs_f64());
+        menu.update(end, &cfg).unwrap();
+        assert!(menu.moving);
+        menu.clock -= std::time::Duration::from_millis(65);
+        let y1 = menu.highlight.value(menu.clock.elapsed().as_secs_f64());
+        assert!(y1 > y0);
+        menu.update(p, &cfg).unwrap();
+        menu.close_menu();
+        assert!(!menu.contains(p));
+        menu.clock -= std::time::Duration::from_millis(40);
+        let halfway = menu.phase.value(menu.clock.elapsed().as_secs_f64());
+        assert!(halfway > 0. && halfway < 1.);
+        menu.toggle();
+        assert!(menu.contains(p));
+        assert!((menu.phase.value(menu.clock.elapsed().as_secs_f64()) - halfway).abs() < 0.05);
+        menu.close_menu();
+        menu.clock -= std::time::Duration::from_millis(200);
+        menu.update(p, &cfg).unwrap();
+        assert!(!menu.moving);
     }
 }

@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Dock interaction (docs/specs/dock.md)
+
+- Keep Restore and Minimize on left-click only. The context menu follows Settings motion and reduced motion. Keyboard actions skip added transitions.
+- Match the separate tray to the actual Dock height. Offer optional window previews after hovering.
+
 ## 2026-12-18 — Windows taskbar replacement (docs/specs/dock.md)
 
 - Hide the Windows taskbar even at the screen edge. Put Start first and keep system controls and a larger clock separate from the magnifying icons.

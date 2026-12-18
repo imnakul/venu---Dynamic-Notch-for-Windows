@@ -60,14 +60,19 @@ pub(super) fn round(rect: D2D_RECT_F, r: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
+pub(super) fn plate_metrics(items: &[Item], area: RECT, base: f32, scale: f32) -> (f32, f32) {
+    let units = items
+        .iter()
+        .map(|i| if i.divider() { 0.43 } else { 1.22 })
+        .sum::<f32>();
+    let span = (area.right - area.left) as f32;
+    let b = (base * scale).min((span - 16.) / (units + 2.8)).max(1.);
+    (units, b)
+}
 impl Layout {
     pub fn new(items: &[Item], area: RECT, base: f32, scale: f32, lifts: &[f32]) -> Self {
         let span = (area.right - area.left) as f32;
-        let units = items
-            .iter()
-            .map(|i| if i.divider() { 0.43 } else { 1.22 })
-            .sum::<f32>();
-        let b = (base * scale).min((span - 16.) / (units + 2.8)).max(1.);
+        let (units, b) = plate_metrics(items, area, base, scale);
         let gap = b * 0.22;
         let size = SIZE {
             cx: ((units + 2.8) * b + 160. * scale).min(span).ceil() as i32,
@@ -91,7 +96,13 @@ impl Layout {
             .collect();
         let width = widths.iter().sum::<f32>() + gap * (items.len() as f32 + 1.);
         let left = (size.cx as f32 - width) * 0.5;
-        let plate = rect(left, baseline - b - 0.18 * b, width, b * 1.48);
+        let height = (b * 1.48).round();
+        let plate = rect(
+            left,
+            size.cy as f32 - (0.15 * b).round() - height,
+            width,
+            height,
+        );
         let mut x = left + gap;
         let rects = widths
             .iter()
@@ -240,9 +251,12 @@ impl Layer {
         Ok(t)
     }
     pub unsafe fn present(&self, at: POINT, size: SIZE) -> Result<()> {
+        self.present_alpha(at, size, 255)
+    }
+    pub unsafe fn present_alpha(&self, at: POINT, size: SIZE, alpha: u8) -> Result<()> {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };

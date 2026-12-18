@@ -73,6 +73,7 @@ impl Watch {
         front: HWND,
         items: &[Item],
         layout: Option<&Layout>,
+        pointer_action: bool,
     ) -> Option<(HWND, Origin)> {
         let open = OPEN.with(|slot| slot.take());
         if !enabled {
@@ -125,7 +126,7 @@ impl Watch {
         let resized = self.resized(front, rect, zoom);
         let layout = layout?;
         let id = front.0 as isize;
-        if self.minimized.remove(&id) {
+        if self.minimized.remove(&id) && pointer_action {
             let i = items.iter().position(|item| item.windows.contains(&id))?;
             return Some((front, Origin::Icon(Dock::icon_rect(layout, i))));
         }
@@ -135,7 +136,7 @@ impl Watch {
             return Some((front, Origin::Icon(Dock::icon_rect(layout, i))));
         }
         resized
-            .filter(|_| items.iter().any(|item| item.windows.contains(&id)))
+            .filter(|_| pointer_action && items.iter().any(|item| item.windows.contains(&id)))
             .map(|before| (front, Origin::Window(before)))
     }
 

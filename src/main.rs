@@ -205,6 +205,13 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Input wakes the message pump, not the renderer. Rendering on
         // every wake lets mouse traffic (or our own window messages) run
         // the animation faster than the intended frame rate.
+        if dock::take_input_wake() && next_tick > now {
+            // Idle sleeps are much longer than a frame at 120+ Hz. Mouse
+            // traffic may shorten that sleep, but never bypass the FPS cap.
+            let interval =
+                frame_rate::frame_interval(frame_rate::target_fps(&overlay_config.read()));
+            next_tick = next_tick.min(last_instant + interval);
+        }
         if now < next_tick {
             timer.wait_until(next_tick);
             continue;

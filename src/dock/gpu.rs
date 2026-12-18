@@ -22,11 +22,13 @@ const SAMPLES: u32 = 2;
 const SHADER: &str = r#"
 cbuffer C : register(b0) { float2 size; float alpha; float radius; float2 win; float sigma; float shadow; float drop; float frost; float2 pad; };
 struct V { float2 pos : POSITION; float2 uv : TEXCOORD; };
-struct P { float4 pos : SV_POSITION; float2 uv : TEXCOORD; };
+struct P { float4 pos : SV_POSITION; float3 strip : TEXCOORD; };
 P vs(V v) {
     P o;
     o.pos = float4(v.pos.x / size.x * 2.0 - 1.0, 1.0 - v.pos.y / size.y * 2.0, 0.0, 1.0);
-    o.uv = v.uv;
+    // Both vertices describe the same horizontal span. Interpolate its
+    // edges down the strip to avoid a diagonal kink inside every quad.
+    o.strip = float3(min(v.pos.x, v.uv.x), max(v.pos.x, v.uv.x), v.uv.y);
     return o;
 }
 Texture2D tex : register(t0);
@@ -36,17 +38,19 @@ float box(float2 p, float2 half_, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 float4 ps(P p) : SV_TARGET {
-    float2 px = p.uv * win;
+    float2 uv = float2((p.pos.x - p.strip.x) / max(p.strip.y - p.strip.x, 1e-4), p.strip.z);
+    uv.x = lerp(-pad.x,1.0+pad.x,uv.x);
+    float2 px = uv * win;
     float2 half_ = win * 0.5;
     float d = box(px - half_, half_, radius);
     float inside = saturate(0.5 - d / max(fwidth(d), 1e-4));
     if (frost > 0.0) {
         // A soft copy of this same window keeps its text from showing twice
         // underneath an expanding mesh. No desktop pixels are needed.
-        float3 blurred = tex.SampleLevel(smp, saturate(p.uv), 6.0).rgb;
+        float3 blurred = tex.SampleLevel(smp, saturate(uv), 6.0).rgb;
         return float4(blurred * 0.86, 1.0) * (frost * inside);
     }
-    float3 c = tex.Sample(smp, saturate(p.uv)).rgb;
+    float3 c = tex.Sample(smp, saturate(uv)).rgb;
     float sh = 0.0;
     if (shadow > 0.0) {
         float ds = box(px - half_ - float2(0.0, drop), half_, radius);
@@ -486,12 +490,12 @@ impl Gpu {
                     k.shadow,
                     k.drop,
                     k.frost,
-                    0.0,
+                    k.margin / k.w.max(0.01),
                     0.0,
                 ];
                 self.ctx.Unmap(&self.cbuf, 0);
                 // uv past 0..1 over the margin
-                let (mu, mv) = (k.margin / k.w.max(1.0), k.margin / k.h.max(1.0));
+                let mv = k.margin / k.h.max(1.);
                 self.ctx
                     .Map(&self.vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m))?;
                 let v = std::slice::from_raw_parts_mut(m.pData as *mut [f32; 4], rows.len() * 2);
@@ -500,8 +504,10 @@ impl Gpu {
                         (y - origin.1) as f32,
                         -mv + (1.0 + 2.0 * mv) * i as f32 / n as f32,
                     );
-                    v[i * 2] = [(l - origin.0) as f32, yy, -mu, tv];
-                    v[i * 2 + 1] = [(r - origin.0) as f32, yy, 1.0 + mu, tv];
+                    let (a, b) = ((l - origin.0) as f32, (r - origin.0) as f32);
+
+                    v[i * 2] = [a, yy, b, tv];
+                    v[i * 2 + 1] = [b, yy, a, tv];
                 }
                 self.ctx.Unmap(&self.vbuf, 0);
                 self.ctx.PSSetShaderResources(0, Some(&[Some(srv)]));

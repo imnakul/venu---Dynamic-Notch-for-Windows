@@ -4,6 +4,7 @@ mod genie;
 mod gpu;
 mod menu;
 mod pins;
+mod preview;
 mod recent;
 mod render;
 mod status;
@@ -45,6 +46,7 @@ pub struct Config {
     pub enabled: bool,
     pub tray: bool,
     pub genie: bool,
+    pub previews: bool,
     pub size: u32,
     pub opacity: u32,
     pub roundness: u32,
@@ -64,6 +66,7 @@ impl Default for Config {
             enabled: false,
             tray: true,
             genie: true,
+            previews: false,
             size: 48,
             opacity: 44,
             roundness: 68,
@@ -105,10 +108,31 @@ impl Config {
     }
 }
 
+thread_local! {
+    static MOUSE:std::cell::Cell<bool>=const{std::cell::Cell::new(true)};
+    static WAKE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+pub(crate) fn take_input_wake() -> bool {
+    WAKE.with(|v| v.replace(false))
+}
+pub(super) fn mouse_hover() -> bool {
+    MOUSE.with(|v| v.get())
+}
 thread_local! {static WHEEL:std::cell::Cell<isize>=const{std::cell::Cell::new(0)};}
 thread_local! {static INPUT:RefCell<Vec<(u32,POINT)>>=const{RefCell::new(Vec::new())};}
 thread_local! {static DROPS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(
+        msg,
+        WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+    ) {
+        use windows::Win32::UI::Input::*;
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        if GetCurrentInputMessageSource(&mut source).is_ok() {
+            MOUSE.with(|v| v.set(!matches!(source.deviceType, IMDT_TOUCH | IMDT_PEN)));
+        }
+        WAKE.with(|v| v.set(true));
+    }
     match msg {
         work_area::CALLBACK => {
             if w.0 == windows::Win32::UI::Shell::ABN_POSCHANGED as usize {
@@ -189,13 +213,21 @@ impl Manager {
             dock.refresh = None;
             dock.press = None;
             dock.popup = None;
+            dock.preview.clear();
             if !dock.cfg.genie {
                 dock.genie = Default::default();
             }
         }
         drop(cfg);
-        let moving = unsafe { dock.tick(shared, dt) };
-        moving.then(|| crate::frame_rate::target_fps(&shared.read()))
+        let hz = crate::frame_rate::target_fps(&shared.read());
+        // A settled Dock may have slept for 32 ms. The new hover only
+        // started this frame, so don't apply the entire sleep to its lift.
+        let step = if dock.settled {
+            dt.min(1. / hz as f32)
+        } else {
+            dt
+        };
+        unsafe { dock.tick(shared, step) }.then_some(hz)
     }
 }
 struct Dock {
@@ -220,9 +252,15 @@ struct Dock {
     layout: Option<Layout>,
     dirty: bool,
     hidden: bool,
+    reduced: bool,
+    system_reduced: bool,
     refresh: Option<Instant>,
     press: Option<(usize, POINT)>,
     popup: Option<menu::Popup>,
+    preview: preview::Preview,
+    last_input: u32,
+    left_down: bool,
+    pointer_action: bool,
     selected: Option<usize>,
     genie: genie::Genie,
     watch: watch::Watch,
@@ -253,9 +291,15 @@ impl Dock {
             layout: None,
             dirty: true,
             hidden: false,
+            reduced: false,
+            system_reduced: false,
             refresh: None,
             press: None,
             popup: None,
+            preview: Default::default(),
+            last_input: 0,
+            left_down: false,
+            pointer_action: false,
             selected: None,
             genie: Default::default(),
             watch: Default::default(),
@@ -265,6 +309,7 @@ impl Dock {
     unsafe fn refresh(&mut self) {
         self.refresh = Some(Instant::now());
         self.guard.refresh();
+        self.system_reduced = crate::gui::motion::system_reduced();
         let monitors = window::monitor_rects();
         if let Some(r) = monitors.get(self.index).or(monitors.first()) {
             let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
@@ -291,6 +336,7 @@ impl Dock {
             self.hidden = hide;
             self.dirty = true;
             if hide {
+                self.preview.clear();
                 self.layer.hide();
                 self.popup = None;
                 self.press = None;
@@ -315,19 +361,52 @@ impl Dock {
         if self.refresh.is_none_or(|r| r.elapsed().as_millis() > 850) {
             self.refresh();
         }
-        let enabled = self.cfg.genie && !self.hidden;
+        let reduced = self.system_reduced || shared.read().settings_window.reduce_motion;
+        if self.reduced != reduced {
+            self.reduced = reduced;
+            self.dirty = true;
+            self.popup = None;
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        self.tick_at(shared, dt, p)
+    }
+
+    unsafe fn tick_at(&mut self, shared: &RwLock<AppConfig>, dt: f32, p: POINT) -> bool {
+        // External window events have no input source. Require a recent
+        // pointer action, and clear it on keyboard input without a click.
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON,
+        };
+        let mut last = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        let down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0;
+        if GetLastInputInfo(&mut last).as_bool() && last.dwTime != self.last_input {
+            self.pointer_action = down || self.left_down;
+            self.last_input = last.dwTime;
+        }
+        self.left_down = down;
+        let enabled = self.cfg.genie && !self.hidden && !self.reduced;
         let front = if enabled {
             GetForegroundWindow()
         } else {
             HWND::default()
         };
-        if let Some((hwnd, origin)) =
-            self.watch
-                .poll(enabled, front, &self.items, self.layout.as_ref())
-        {
+        if let Some((hwnd, origin)) = self.watch.poll(
+            enabled,
+            front,
+            &self.items,
+            self.layout.as_ref(),
+            self.pointer_action,
+        ) {
             self.genie.reveal(hwnd, origin);
         }
         let anim = self.genie.tick(enabled, front, |hwnd| {
+            if !self.pointer_action && IsIconic(hwnd).as_bool() {
+                return None;
+            }
             let l = self.layout.as_ref()?;
             let i = self
                 .items
@@ -357,6 +436,7 @@ impl Dock {
                     || !items.iter().zip(&self.items).all(|(a, b)| a.same(b))
                 {
                     self.popup = None;
+                    self.preview.clear();
                     self.applied = pins;
                     *WINDOWS_PINS.write() = items
                         .iter()
@@ -372,29 +452,21 @@ impl Dock {
                 }
             }
         }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
         let mut slots = self.area;
         if self.cfg.tray && !self.hidden && self.area.right > self.area.left {
             if self.tray.is_none() {
                 self.tray = status::Panel::new().ok();
             }
             if let Some(panel) = &mut self.tray {
-                if let Ok(edge) = panel.update(
+                let mut view = status::View::new(
                     self.area,
                     self.scale,
                     &self.cfg,
                     self.icons,
                     shared.read().notch.clock_24h,
-                    p,
-                ) {
-                    // Preserve centering until the magnified Dock needs the room.
-                    let gap = self.area.right - edge;
-                    slots.right = edge;
-                    let desired =
-                        (self.items.len() as f32 * 1.22 + 2.8) * self.cfg.size as f32 * self.scale;
-                    slots.left += (slots.right - slots.left - desired.ceil() as i32).clamp(0, gap);
-                }
+                );
+                slots = view.fit(self.area, self.scale, &self.cfg, &self.items);
+                let _ = panel.update(view, &self.cfg, p);
             }
         } else {
             self.tray = None;
@@ -430,8 +502,10 @@ impl Dock {
                     }
                     if msg == WM_LBUTTONUP {
                         if let Some(action) = menu.up(pos) {
-                            let menu = self.popup.take().unwrap();
-                            self.dispatch(shared, menu, action);
+                            let mut menu = self.popup.take().unwrap();
+                            menu.close_menu();
+                            self.dispatch(shared, &menu, action);
+                            self.popup = Some(menu);
                             self.dirty = true;
                         }
                     }
@@ -455,7 +529,9 @@ impl Dock {
                                 });
                             }
                         } else if hit == Some(i) || (from.x == pos.x && from.y == pos.y) {
-                            self.popup = None;
+                            if let Some(menu) = &mut self.popup {
+                                menu.close_menu();
+                            }
                             self.activate(i);
                         }
                     }
@@ -465,17 +541,33 @@ impl Dock {
             }
         }
         if let Some(menu) = &mut self.popup {
-            if menu.active(p, self.layer.hwnd) && menu.update(p, &self.cfg).is_ok() {
-                return anim;
+            if !menu.active(p, self.layer.hwnd) {
+                menu.close_menu();
+            }
+            if menu.update(p, &self.cfg).is_ok() && (!menu.closing || menu.moving) {
+                return anim || menu.moving;
             }
             self.popup = None;
             self.dirty = true;
         }
+        let hit = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.hit(p))
+            .filter(|_| mouse_hover());
+        let slot = hit.filter(|_| self.cfg.previews && self.press.is_none());
+        self.dirty |= self.preview.tick(
+            slot,
+            &self.items,
+            self.layout.as_ref(),
+            self.area,
+            &self.cfg,
+            &self.genie,
+        );
         if self.settled && !self.dirty && self.last_pointer == p && self.press.is_none() {
             return anim;
         }
         self.last_pointer = p;
-        let hit = self.layout.as_ref().and_then(|l| l.hit(p));
         if hit.is_none() && self.selected.is_none() && self.settled && !self.dirty {
             return anim;
         }
@@ -487,11 +579,17 @@ impl Dock {
             let r = resting.rects[i];
             let dist = ((p.x - resting.at.x) as f32 - (r.left + r.right) * 0.5).abs()
                 / ((r.right - r.left) * 3.).max(1.);
-            let target = if hit.is_some() && !self.items[i].divider() && dist < 1. {
+            let target = if !self.reduced && hit.is_some() && !self.items[i].divider() && dist < 1.
+            {
                 0.5 + 0.5 * (std::f32::consts::PI * dist).cos()
             } else {
                 0.
             };
+            if self.reduced || !mouse_hover() {
+                self.dirty |= *v != 0.;
+                *v = 0.;
+                continue;
+            }
             if *v != target {
                 *v += (target - *v) * (1. - (-dt * 32.).exp());
                 if (*v - target).abs() < 0.003 {
@@ -504,14 +602,14 @@ impl Dock {
         }
         if self.dirty || self.selected != hit {
             let layout = Layout::new(&self.items, self.slots, base, self.scale, &self.lifts);
-            self.selected = layout.hit(p);
+            self.selected = layout.hit(p).filter(|_| mouse_hover());
             if self
                 .layer
                 .draw(
                     &layout,
                     &self.items,
                     &self.cfg,
-                    self.selected,
+                    self.selected.filter(|_| !self.preview.visible()),
                     self.press.map(|v| v.0),
                 )
                 .is_ok()
@@ -553,7 +651,7 @@ impl Dock {
             return;
         };
         let target = Self::icon_rect(self.layout.as_ref().unwrap(), i);
-        self.genie.click(h, target, self.cfg.genie);
+        self.genie.click(h, target, self.cfg.genie && !self.reduced);
     }
     fn icon_rect(l: &Layout, i: usize) -> RECT {
         let r = l.rects[i];
@@ -568,6 +666,11 @@ impl Dock {
         let Some(layout) = self.layout.as_ref() else {
             return;
         };
+        self.preview.clear();
+        if let Some(menu) = self.popup.as_mut().filter(|m| m.index == hit) {
+            menu.toggle();
+            return;
+        }
         let x = hit.map_or(pos.x, |i| {
             let icon = Self::icon_rect(layout, i);
             (icon.left + icon.right) / 2
@@ -595,13 +698,14 @@ impl Dock {
             anchor,
             self.area,
             self.scale,
+            self.reduced,
         )
         .ok();
     }
     unsafe fn dispatch(
         &mut self,
         shared: &RwLock<AppConfig>,
-        popup: menu::Popup,
+        popup: &menu::Popup,
         action: menu::Action,
     ) {
         use menu::Action::*;
@@ -656,8 +760,11 @@ impl Dock {
                 if let (Some(i), Some(layout)) = (hit, &self.layout) {
                     let h = HWND(id as _);
                     if h != GetForegroundWindow() {
-                        self.genie
-                            .click(h, Self::icon_rect(layout, i), self.cfg.genie);
+                        self.genie.click(
+                            h,
+                            Self::icon_rect(layout, i),
+                            self.cfg.genie && !self.reduced,
+                        );
                     }
                 }
             }

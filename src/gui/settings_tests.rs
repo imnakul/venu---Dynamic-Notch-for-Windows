@@ -2673,3 +2673,18 @@ fn dock_alone_keeps_on_screen_heading() {
         .collect();
     assert!(labels.contains(&"On screen") && labels.contains(&"Dock"));
 }
+
+#[test]
+fn dock_sliders_use_switch_label_height() {
+    let mut cfg = AppConfig::default();
+    let rows = new_view_texts_at(&mut cfg, 860., SettingsApp::dock_appearance);
+    let reference = text_rect(&rows, "Genie").height();
+    for name in [
+        "Icon size",
+        "Glass opacity",
+        "Roundedness",
+        "Window previews",
+    ] {
+        assert_eq!(text_rect(&rows, name).height(), reference, "{name}");
+    }
+}

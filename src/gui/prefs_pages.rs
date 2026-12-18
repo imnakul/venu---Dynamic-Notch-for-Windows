@@ -196,21 +196,27 @@ impl SettingsApp {
                 Some("Animate supported apps as they open, minimize, restore and maximize. Window images stay in memory for up to a minute."),
                 &mut d.genie,
             );
-        changed |= Self::slider_line(
+        changed |= Self::feature_switch(
             ui,
-            "Icon size",
-            controls::Slider::new(&mut d.size, 32..=72).suffix(" px"),
+            "Window previews",
+            Some("Hover over a running app to see a snapshot of its window."),
+            &mut d.previews,
         );
-        changed |= Self::slider_line(
-            ui,
-            "Glass opacity",
-            controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"),
-        );
-        changed |= Self::slider_line(
-            ui,
-            "Roundedness",
-            controls::Slider::new(&mut d.roundness, 0..=100).suffix("%"),
-        );
+        Self::row_slider(ui, "Icon size", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.size, 32..=72).suffix(" px"))
+                .changed();
+        });
+        Self::row_slider(ui, "Glass opacity", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"))
+                .changed();
+        });
+        Self::row_slider(ui, "Roundedness", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.roundness, 0..=100).suffix("%"))
+                .changed();
+        });
         changed |= Self::feature_switch(
             ui,
             "Icon backgrounds",
@@ -224,7 +230,7 @@ impl SettingsApp {
             &mut d.christmas,
         );
         ui.label(
-            RichText::new("Click an icon for its menu. Double-click to open, minimize or restore.")
+            RichText::new("Click to open, minimize or restore an app. Right-click for its menu.")
                 .size(theme::SIZE_HELP)
                 .color(theme::text_secondary()),
         );

@@ -74,6 +74,7 @@ unsafe fn suppress(hwnd: HWND) {
 }
 
 pub(super) const ROWS: usize = 64;
+const ICON_SECS: f64 = 0.29;
 static BUSY: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
@@ -118,12 +119,16 @@ pub struct Genie {
     retry: Option<(HWND, Origin, Instant, u8)>,
 }
 
-unsafe fn allowed(h: HWND) -> bool {
+pub(super) unsafe fn allowed(h: HWND) -> bool {
     let mut flags = 0;
     GetWindowDisplayAffinity(h, &mut flags).is_ok() && flags == 0
 }
 
 unsafe fn capture(h: HWND) -> Option<(RECT, Icon)> {
+    snapshot(h, false)
+}
+
+pub(super) unsafe fn snapshot(h: HWND, preview: bool) -> Option<(RECT, Icon)> {
     if !allowed(h) {
         return None;
     }
@@ -133,7 +138,9 @@ unsafe fn capture(h: HWND) -> Option<(RECT, Icon)> {
     if w <= 0 || hgt <= 0 || i64::from(w) * i64::from(hgt) > 10_000_000 {
         return None;
     }
-    let divisor = if w * hgt > 5_000_000 {
+    let divisor = if preview {
+        ((w + 479) / 480).max((hgt + 269) / 270)
+    } else if w * hgt > 5_000_000 {
         3
     } else if w * hgt > 1_250_000 {
         2
@@ -154,17 +161,7 @@ unsafe fn capture(h: HWND) -> Option<(RECT, Icon)> {
         SelectObject(dc, old);
         read_bitmap_raw(bitmap)
     } else {
-        let (sw, sh) = (w / divisor, hgt / divisor);
-        let scaled = CreateCompatibleDC(dc);
-        let small = CreateCompatibleBitmap(dc, sw, sh);
-        let prev = SelectObject(scaled, small);
-        let copied = !small.is_invalid()
-            && StretchBlt(scaled, 0, 0, sw, sh, dc, 0, 0, w, hgt, SRCCOPY).as_bool();
-        SelectObject(scaled, prev);
-        let result = if copied { read_bitmap_raw(small) } else { None };
-        let _ = DeleteObject(small);
-        let _ = DeleteDC(scaled);
-        result
+        scaled_capture(dc, w, hgt, divisor)
     };
     SelectObject(dc, old);
     let _ = DeleteDC(dc);
@@ -176,6 +173,25 @@ unsafe fn capture(h: HWND) -> Option<(RECT, Icon)> {
         .step_by(128)
         .any(|px| px[..3] != [0, 0, 0])
         .then_some((r, image))
+}
+
+unsafe fn scaled_capture(dc: HDC, w: i32, hgt: i32, divisor: i32) -> Option<Icon> {
+    let (sw, sh) = ((w / divisor).max(1), (hgt / divisor).max(1));
+    let scaled = CreateCompatibleDC(dc);
+    let small = CreateCompatibleBitmap(dc, sw, sh);
+    let prev = SelectObject(scaled, small);
+    // The default BLACKONWHITE reduction ANDs neighbouring channels.
+    // Average them instead to preserve antialiased text and gradients.
+    let copied = !small.is_invalid()
+        && !scaled.is_invalid()
+        && SetStretchBltMode(scaled, HALFTONE) != 0
+        && SetBrushOrgEx(scaled, 0, 0, None).as_bool()
+        && StretchBlt(scaled, 0, 0, sw, sh, dc, 0, 0, w, hgt, SRCCOPY).as_bool();
+    SelectObject(scaled, prev);
+    let result = if copied { read_bitmap_raw(small) } else { None };
+    let _ = DeleteObject(small);
+    let _ = DeleteDC(scaled);
+    result
 }
 
 unsafe fn animations_allowed() -> bool {
@@ -208,6 +224,12 @@ unsafe fn restore(h: HWND) {
     let _ = SetForegroundWindow(h);
 }
 impl Genie {
+    pub(super) fn minimized_snapshot(&self, h: HWND) -> Option<Arc<Icon>> {
+        self.image
+            .as_ref()
+            .filter(|i| i.hwnd == h && i.start.elapsed().as_secs() < 60)
+            .map(|i| i.pixels.clone())
+    }
     unsafe fn request(&mut self, h: HWND, action: Action) -> bool {
         if BUSY.swap(true, Ordering::AcqRel) {
             return false;
@@ -308,6 +330,30 @@ impl Genie {
 
     pub unsafe fn click(&mut self, h: HWND, to: RECT, enabled: bool) {
         self.retry = None;
+        // A second Dock click reverses the same mesh without showing the
+        // real window or recapturing pixels halfway through the transition.
+        if enabled
+            && IsIconic(h).as_bool()
+            && self.image.as_ref().is_some_and(|i| i.hwnd == h)
+            && animations_allowed()
+            && allowed(h)
+        {
+            if let Some(m) = self
+                .motion
+                .as_mut()
+                .filter(|m| !matches!(m.direction, Direction::Reveal(_)))
+            {
+                let now = Instant::now();
+                let elapsed = now.duration_since(m.start).as_secs_f64();
+                m.start = now - std::time::Duration::from_secs_f64((ICON_SECS - elapsed).max(0.));
+                m.direction = if m.direction == Direction::Restore {
+                    Direction::Minimize
+                } else {
+                    Direction::Restore
+                };
+                return;
+            }
+        }
         let minimize_now = GetForegroundWindow() == h && !IsIconic(h).as_bool();
         self.stop();
         if !enabled || !animations_allowed() {
@@ -521,13 +567,7 @@ impl Genie {
         };
         let reveal = matches!(m.direction, Direction::Reveal(_));
         let resize = matches!(m.direction, Direction::Reveal(Origin::Window(_)));
-        let duration = if resize {
-            0.225
-        } else if reveal {
-            0.29
-        } else {
-            0.34
-        };
+        let duration = if resize { 0.225 } else { ICON_SECS };
         let t = m.start.elapsed().as_secs_f64() / duration;
         if reveal {
             let mut current = RECT::default();
@@ -773,14 +813,14 @@ fn genie_probe() {
         let mut watch = super::watch::Watch::default();
         super::note_open("Probe.lnk");
         let (_, icon) = watch
-            .poll(true, h, &items, Some(&layout))
+            .poll(true, h, &items, Some(&layout), true)
             .expect("match Venu launch");
         assert!(matches!(icon, Origin::Icon(_)));
         items[0].windows.push(h.0 as isize);
-        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
+        assert!(watch.poll(true, h, &items, Some(&layout), true).is_none());
         super::note_open("Probe.lnk");
         assert!(
-            watch.poll(true, h, &items, Some(&layout)).is_none(),
+            watch.poll(true, h, &items, Some(&layout), true).is_none(),
             "no animation switching to an existing app"
         );
         let before = RECT {
@@ -858,8 +898,11 @@ fn genie_probe() {
         while IsIconic(h).as_bool() && until.elapsed().as_secs() < 1 {
             std::thread::sleep(Duration::from_millis(3));
         }
-        assert_eq!(watch.poll(true, h, &items, Some(&layout)), Some((h, icon)));
-        assert!(watch.poll(true, h, &items, Some(&layout)).is_none());
+        assert_eq!(
+            watch.poll(true, h, &items, Some(&layout), true),
+            Some((h, icon))
+        );
+        assert!(watch.poll(true, h, &items, Some(&layout), true).is_none());
         let _ = ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
         while !IsIconic(h).as_bool() && until.elapsed().as_secs() < 2 {
             std::thread::sleep(Duration::from_millis(3));
@@ -868,7 +911,46 @@ fn genie_probe() {
         genie.click(h, target, true);
         assert!(genie.tick(true, h, |_| None));
         assert_eq!(genie.motion.as_ref().unwrap().direction, Direction::Restore);
+        genie.click(h, target, true);
+        assert_eq!(
+            genie.motion.as_ref().unwrap().direction,
+            Direction::Minimize
+        );
+        genie.click(h, target, true);
+        assert_eq!(genie.motion.as_ref().unwrap().direction, Direction::Restore);
         let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
         assert!(child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn downsampling_averages_opposing_pixels_instead_of_turning_them_black() {
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, 32, 32);
+        ReleaseDC(None, screen);
+        let old = SelectObject(dc, bitmap);
+        for y in 0..32 {
+            for x in 0..32 {
+                SetPixel(
+                    dc,
+                    x,
+                    y,
+                    COLORREF(if x % 2 == 0 { 0x373737 } else { 0xc8c8c8 }),
+                );
+            }
+        }
+        let out = scaled_capture(dc, 32, 32, 2).unwrap();
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(dc);
+        assert!(
+            out.bgra
+                .chunks_exact(4)
+                .all(|p| p[..3].iter().all(|v| (120..=135).contains(v))),
+            "sample {:?}",
+            &out.bgra[..4]
+        );
     }
 }

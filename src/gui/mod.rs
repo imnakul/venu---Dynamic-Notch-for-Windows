@@ -27,7 +27,7 @@ mod finder;
 mod font_setup;
 mod glass;
 mod history;
-mod motion;
+pub(crate) mod motion;
 mod navigation;
 mod news;
 mod notch_pages;

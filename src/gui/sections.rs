@@ -251,7 +251,7 @@ pub const DOCK: &[Section] = &[
     section(
         SectionId::DockAppearance,
         "Appearance",
-        "glass tray clock date network sound start genie size opacity roundedness radius background snow christmas taskbar",
+        "glass tray clock date network sound start genie hover thumbnail window previews size opacity roundedness radius background snow christmas taskbar",
         SettingsApp::dock_appearance,
     ),
     section(

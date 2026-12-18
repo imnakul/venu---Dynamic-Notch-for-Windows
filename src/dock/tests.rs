@@ -397,3 +397,78 @@ fn shape_and_snow_preferences_round_trip() {
         edited
     );
 }
+
+#[test]
+#[ignore = "live frame timing through Dock tick including the separate panel, no taskbar changes"]
+fn hover_probe() {
+    use crate::frame_rate::*;
+    use std::time::Duration;
+    unsafe {
+        let shared = RwLock::new(AppConfig::default());
+        let mut dock = Dock::new().unwrap();
+        dock.area = RECT {
+            left: -32000,
+            top: -32000,
+            right: -29440,
+            bottom: -30560,
+        };
+        dock.cfg.size = 32;
+        dock.cfg.opacity = 18;
+        dock.worker
+            .request
+            .send((dock.cfg.pins.clone(), true))
+            .unwrap();
+        let (pins, items, icons) = dock
+            .worker
+            .result
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap();
+        dock.items = items;
+        dock.applied = pins;
+        dock.icons = icons;
+        dock.lifts = vec![0.; dock.items.len()];
+        let hz = target_fps(&shared.read());
+        let interval = frame_interval(hz);
+        let timer = FrameTimer::new();
+        let cursor = |x| POINT { x, y: -30585 };
+        let cx = -30720;
+        dock.tick_at(&shared, 1. / 60., cursor(cx));
+        assert!(dock.tray.is_some());
+        let mut durations = vec![];
+        let start = Instant::now();
+        let mut next = start;
+        let mut last = start;
+        let mut moving = 0;
+        for i in 0..hz * 4 {
+            let now = Instant::now();
+            let p = cursor(cx + (160. * (i as f32 * 0.04).sin()) as i32);
+            if dock.tick_at(&shared, (now - last).as_secs_f32(), p) {
+                moving += 1;
+            }
+            last = now;
+            durations.push(now.elapsed().as_micros());
+            next = next_deadline(next, now, interval);
+            while Instant::now() < next {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                timer.wait_until(next);
+            }
+        }
+        durations.sort();
+        eprintln!(
+            "{} Hz, {} slots, {moving} active ticks in {:.3}s, median {}us p95 {}us over budget {}",
+            hz,
+            dock.items.len(),
+            start.elapsed().as_secs_f64(),
+            durations[durations.len() / 2],
+            durations[durations.len() * 95 / 100],
+            durations
+                .iter()
+                .filter(|&&d| d > interval.as_micros())
+                .count()
+        );
+        assert!(moving > hz * 3);
+    }
+}

@@ -175,7 +175,7 @@ impl Control {
 }
 
 #[derive(PartialEq)]
-struct View {
+pub(super) struct View {
     at: POINT,
     size: SIZE,
     scale: f32,
@@ -186,20 +186,21 @@ struct View {
     pressed: Option<Control>,
 }
 impl View {
-    fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
+    pub(super) fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
         let now = unsafe { GetLocalTime() };
         let width = if icons.battery.is_some() { 284. } else { 240. };
+        let dpi = scale;
         let scale = scale
             .min((area.right - area.left) as f32 * 0.45 / width)
             .max(0.1);
         let base = cfg.size.clamp(32, 72) as f32;
         let size = SIZE {
             cx: (width * scale).ceil() as i32,
-            cy: (base * 1.48).clamp(50., 76.).mul_add(scale, 2.).round() as i32,
+            cy: (base * dpi * 1.48).round() as i32 + 2,
         };
         let at = POINT {
             x: area.right - size.cx - (10. * scale) as i32,
-            y: area.bottom - size.cy - ((base * 0.15 + 4.) * scale) as i32 + 1,
+            y: area.bottom - size.cy - (base * dpi * 0.15).round() as i32 - (4. * dpi) as i32 + 1,
         };
         Self {
             at,
@@ -211,6 +212,26 @@ impl View {
             hover: None,
             pressed: None,
         }
+    }
+    pub(super) fn fit(
+        &mut self,
+        area: RECT,
+        scale: f32,
+        cfg: &Config,
+        items: &[super::Item],
+    ) -> RECT {
+        let mut slots = area;
+        let gap = area.right - self.at.x + (10. * scale) as i32;
+        slots.right -= gap;
+        let base = cfg.size.clamp(32, 72) as f32;
+        let desired = (items.len() as f32 * 1.22 + 2.8) * base * scale;
+        slots.left += (slots.right - slots.left - desired.ceil() as i32).clamp(0, gap);
+        let (_, b) = super::render::plate_metrics(items, slots, base, scale);
+        self.size.cy = (b * 1.48).round() as i32 + 2;
+        self.at.y =
+            area.bottom - self.size.cy - (0.15 * b).round() as i32 - (4. * scale) as i32 + 1;
+        self.scale = self.scale.min((self.size.cy - 2) as f32 / 48.);
+        slots
     }
     fn split(&self) -> f32 {
         self.size.cx as f32 - 126. * self.scale
@@ -244,24 +265,14 @@ impl Panel {
             pressed: None,
         })
     }
-    pub unsafe fn update(
-        &mut self,
-        area: RECT,
-        s: f32,
-        cfg: &Config,
-        icons: Indicators,
-        h24: bool,
-        p: POINT,
-    ) -> Result<i32> {
-        let mut v = View::new(area, s, cfg, icons, h24);
-        let edge = v.at.x - (10. * s) as i32;
-        v.hover = v.hit(p);
+    pub unsafe fn update(&mut self, mut v: View, cfg: &Config, p: POINT) -> Result<()> {
+        v.hover = v.hit(p).filter(|_| super::mouse_hover());
         v.pressed = self.pressed;
         if self.last.as_ref() != Some(&v) {
             self.draw(&v, cfg)?;
             self.last = Some(v);
         }
-        Ok(edge)
+        Ok(())
     }
     pub fn input(&mut self, msg: u32, p: POINT) -> bool {
         let hit = self.last.as_ref().and_then(|v| v.hit(p));
@@ -478,6 +489,38 @@ fn panel_probe() {
                 image::ColorType::Rgba8,
             )
             .unwrap();
+        }
+    }
+}
+
+#[test]
+fn tray_and_plate_use_identical_visible_pixel_bounds() {
+    use super::{Item, Layout};
+    for width in [900, 1920, 2560] {
+        let area = RECT {
+            left: -width,
+            right: 0,
+            top: 0,
+            bottom: 1080,
+        };
+        for scale in [1., 1.25, 1.5, 2.] {
+            for count in [5, 16, 32] {
+                let items = vec![Item::start(); count];
+                for size in [32, 48, 72] {
+                    let cfg = Config {
+                        size,
+                        ..Config::default()
+                    };
+                    let mut v = View::new(area, scale, &cfg, Indicators::default(), true);
+                    let slots = v.fit(area, scale, &cfg, &items);
+                    let layout = Layout::new(&items, slots, size as f32, scale, &[]);
+                    assert_eq!(layout.at.y + layout.plate.top as i32, v.at.y + 1);
+                    assert_eq!(
+                        layout.at.y + layout.plate.bottom as i32,
+                        v.at.y + v.size.cy - 1
+                    );
+                }
+            }
         }
     }
 }
