@@ -2,6 +2,12 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-18 — Dock integration (docs/specs/dock.md)
+
+- Mirror Windows pins live alongside independently saved Venu pins. A taskbar change must leave local pins and separators intact.
+- Include supported title bar and keyboard minimizes as well as Dock clicks. Scope animation changes to the window and keep recent images in memory only.
+- Reserve space at the bottom through Windows so maximized windows can use the remaining area. Settings gets a separate Dock page alongside Banner and Flash.
+
 ## 2026-12-14 — Check for updates (spec: `docs/specs/update-check.md`)
 
 - **Venu checks on its own, on by default, with a switch.** It checks 30 seconds after launch and then once a day; Preferences › General › Check automatically turns it off. A new version shows in the Updates row and as a dot on the Preferences rail item. Nothing installs until the user presses Update. Rejected: manual checks only (most users would never find new versions).

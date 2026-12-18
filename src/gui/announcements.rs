@@ -127,9 +127,9 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Pin apps and folders, arrange them with separators and see open apps beside them. Try Genie animations and a glass frame around the Windows tray.",
+    body:"The Dock follows your Windows pins and leaves room for maximized windows. Open Dock settings to organize your own pins and folders or try Genie when minimizing.",
     action:"Open Dock settings",
-    target:ControlId("settings.features.dock"),
+    target:ControlId("dock.appearance"),
 },Announcement {
     id: "ai-usage-local",
     version: "",

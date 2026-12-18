@@ -652,6 +652,7 @@ impl SettingsApp {
             let icon = match page.feature {
                 Feature::Notch => Icon::Notch,
                 Feature::Banner => Icon::Monitor,
+                Feature::Dock => Icon::Layout,
                 Feature::Flash => Icon::Bolt,
                 Feature::Settings => Icon::Gear,
             };

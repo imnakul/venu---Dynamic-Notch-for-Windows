@@ -320,7 +320,7 @@ impl ToggleExt for egui::Ui {
 /// frame is drawn to match.
 const WINDOW_ROUNDING: f32 = 8.0;
 
-/// The three things Venu puts on screen, plus the app's own settings. Every
+/// The things Venu puts on screen, plus the app's own settings. Every
 /// page belongs to one, and a page whose feature is switched off leaves the
 /// rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,6 +328,7 @@ enum Feature {
     Notch,
     Banner,
     Flash,
+    Dock,
     Settings,
 }
 
@@ -336,6 +337,7 @@ impl Feature {
         match self {
             Feature::Notch => cfg.notch.enabled,
             Feature::Banner => cfg.overlay_enabled,
+            Feature::Dock => cfg.dock.enabled,
             Feature::Flash => cfg.flash.enabled,
             Feature::Settings => true,
         }
@@ -372,6 +374,7 @@ pub(super) enum PageId {
     Notifications,
     Banner,
     Flash,
+    Dock,
     Preferences,
 }
 
@@ -385,6 +388,7 @@ impl PageId {
             PageId::Widgets => Icon::Widgets,
             PageId::Notifications => Icon::Notifications,
             PageId::Banner => Icon::Monitor,
+            PageId::Dock => Icon::Layout,
             PageId::Flash => Icon::Bolt,
             PageId::Preferences => Icon::Gear,
         }
@@ -421,6 +425,8 @@ pub(super) enum SectionId {
     FlashContent,
     FlashStyle,
     FlashAnimation,
+    DockAppearance,
+    DockPins,
     Features,
     Theme,
     General,
@@ -544,6 +550,10 @@ const NOTIFICATIONS_PAGE: Page = page(
     "Notifications",
     sections::NOTIFICATIONS,
 );
+const DOCK_PAGE: Page = Page {
+    tabs: &[("Appearance", 0), ("Pinned items", 1)],
+    ..page(PageId::Dock, Feature::Dock, "Dock", sections::DOCK)
+};
 const BANNER_PAGE: Page = Page {
     blurb: Some(BANNER_BLURB),
     ..page(PageId::Banner, Feature::Banner, "Banner", sections::BANNER)
@@ -579,6 +589,7 @@ const PAGES: &[Page] = &[
     NOTIFICATIONS_PAGE,
     BANNER_PAGE,
     FLASH_PAGE,
+    DOCK_PAGE,
     page(
         PageId::Preferences,
         Feature::Settings,
@@ -671,6 +682,7 @@ const NEW_PAGES: &[Page] = &[
         ],
         ..FLASH_PAGE
     },
+    DOCK_PAGE,
     Page {
         tabs: &[
             ("General", 0),

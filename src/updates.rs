@@ -321,6 +321,7 @@ fn install_offer(config: &RwLock<AppConfig>) {
     match command.spawn() {
         Ok(_) => {
             crate::startup_log::record_event("update_restarting");
+            crate::dock::prepare_exit();
             std::process::exit(0);
         }
         Err(e) => {

@@ -2,7 +2,14 @@
 mod apps;
 mod genie;
 mod gpu;
+mod pins;
 mod render;
+mod work_area;
+
+pub fn prepare_exit() {
+    work_area::release();
+    genie::reset_transition();
+}
 
 use crate::{
     config::AppConfig,
@@ -37,6 +44,11 @@ pub struct Config {
     /// None is an editable separator. The running section isn't persisted.
     pub pins: apps::Pins,
 }
+fn explorer() -> String {
+    std::env::var("WINDIR")
+        .map(|w| format!(r"{w}\explorer.exe"))
+        .unwrap_or_else(|_| r"C:\Windows\explorer.exe".into())
+}
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -45,14 +57,24 @@ impl Default for Config {
             genie: true,
             size: 48,
             opacity: 44,
-            pins: vec![Some(
-                std::env::var("WINDIR")
-                    .map(|w| format!(r"{w}\explorer.exe"))
-                    .unwrap_or_else(|_| r"C:\Windows\explorer.exe".into()),
-            )],
+            pins: vec![Some(explorer())],
         }
     }
 }
+static WINDOWS_PINS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+pub fn windows_pins() -> Vec<(String, String)> {
+    WINDOWS_PINS.read().clone()
+}
+pub fn keep_pin(path: &str) -> Option<String> {
+    let saved = pins::keep(path);
+    if saved.is_none() {
+        unsafe {
+            MessageBoxW(None,w!("Venu couldn’t save this shortcut. Check that it still exists on the Windows taskbar and try again."),w!("Keep in Venu"),MB_OK|MB_ICONWARNING);
+        }
+    }
+    saved
+}
+
 impl Config {
     pub fn pin(&mut self, path: String) -> bool {
         if path.is_empty()
@@ -73,6 +95,12 @@ thread_local! {static INPUT:RefCell<Vec<(u32,POINT)>>=const{RefCell::new(Vec::ne
 thread_local! {static DROPS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        work_area::CALLBACK => {
+            if w.0 == windows::Win32::UI::Shell::ABN_POSCHANGED as usize {
+                work_area::CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            LRESULT(0)
+        }
         WM_DROPFILES => {
             use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
             let drop = HDROP(w.0 as _);
@@ -116,7 +144,9 @@ impl Manager {
     pub fn tick(&mut self, shared: &RwLock<AppConfig>, dt: f32) -> Option<u32> {
         let cfg = shared.read();
         if !cfg.dock.enabled {
-            self.dock = None;
+            if self.dock.take().is_some() {
+                WINDOWS_PINS.write().clear();
+            }
             return None;
         }
         if self.dock.is_none() {
@@ -144,6 +174,7 @@ impl Manager {
     }
 }
 struct Dock {
+    reservation: work_area::Reservation,
     layer: Layer,
     tray: Option<(Layer, RECT)>,
     tray_check: Option<Instant>,
@@ -195,6 +226,7 @@ impl Dock {
     unsafe fn new() -> windows::core::Result<Self> {
         INPUT.with(|q| q.borrow_mut().clear());
         Ok(Self {
+            reservation: Default::default(),
             layer: Layer::new(false)?,
             tray: None,
             tray_check: None,
@@ -231,12 +263,16 @@ impl Dock {
             };
             let (mut x, mut y) = (96, 96);
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-            if GetMonitorInfoW(monitor, &mut info).as_bool()
-                && (info.rcWork != self.area || self.scale != x as f32 / 96.)
-            {
-                self.area = info.rcWork;
-                self.scale = x as f32 / 96.;
-                self.dirty = true;
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let scale = x as f32 / 96.;
+                let area = self
+                    .reservation
+                    .area(self.layer.hwnd, info, self.cfg.size, scale);
+                if self.area != area || self.scale != scale {
+                    self.area = area;
+                    self.scale = scale;
+                    self.dirty = true;
+                }
             }
         }
         let hide = window::foreground_fills_monitor(self.layer.hwnd);
@@ -263,7 +299,14 @@ impl Dock {
         if self.refresh.is_none_or(|r| r.elapsed().as_millis() > 850) {
             self.refresh();
         }
-        let mut anim = self.genie.tick();
+        let mut anim = self.genie.tick(self.cfg.genie && !self.hidden, |hwnd| {
+            let l = self.layout.as_ref()?;
+            let i = self
+                .items
+                .iter()
+                .position(|item| item.windows.contains(&(hwnd.0 as isize)))?;
+            Some(Self::icon_rect(l, i))
+        });
         if self.cfg.tray && !self.hidden {
             if self
                 .tray_check
@@ -306,6 +349,11 @@ impl Dock {
                     || !items.iter().zip(&self.items).all(|(a, b)| a.same(b))
                 {
                     self.applied = pins;
+                    *WINDOWS_PINS.write() = items
+                        .iter()
+                        .filter(|it| it.system)
+                        .map(|it| (it.path.clone(), it.name.clone()))
+                        .collect();
                     self.items = items;
                     self.lifts = vec![0.; self.items.len()];
                     self.layout = None;
@@ -428,15 +476,17 @@ impl Dock {
             shelf::open(&item.path);
             return;
         };
-        let l = self.layout.as_ref().unwrap();
+        let target = Self::icon_rect(self.layout.as_ref().unwrap(), i);
+        self.genie.click(h, target, self.cfg.genie);
+    }
+    fn icon_rect(l: &Layout, i: usize) -> RECT {
         let r = l.rects[i];
-        let target = RECT {
+        RECT {
             left: l.at.x + r.left as i32,
             top: l.at.y + r.top as i32,
             right: l.at.x + r.right as i32,
             bottom: l.at.y + r.bottom as i32,
-        };
-        self.genie.click(h, target, self.cfg.genie);
+        }
     }
     unsafe fn menu(&mut self, shared: &RwLock<AppConfig>, hit: Option<usize>, p: POINT) {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -454,7 +504,14 @@ impl Dock {
                 },
             );
         } else if hit.is_some_and(|i| !self.items[i].divider()) {
-            add(2, "Pin to Dock");
+            add(
+                2,
+                if self.items[hit.unwrap()].system {
+                    "Keep in Venu"
+                } else {
+                    "Pin to Dock"
+                },
+            );
         }
         if let Some(item) = hit
             .map(|i| &self.items[i])
@@ -495,7 +552,15 @@ impl Dock {
             }
             2 => {
                 if let Some(i) = hit {
-                    let path = self.items[i].path.clone();
+                    let item = &self.items[i];
+                    let path = if item.system {
+                        let Some(p) = keep_pin(&item.path) else {
+                            return;
+                        };
+                        p
+                    } else {
+                        item.path.clone()
+                    };
                     self.edit(shared, |d| {
                         d.pin(path);
                     });

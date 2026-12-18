@@ -247,10 +247,25 @@ pub const FLASH: &[Section] = &[
     ),
 ];
 
+pub const DOCK: &[Section] = &[
+    section(
+        SectionId::DockAppearance,
+        "Appearance",
+        "glass tray genie size opacity taskbar",
+        SettingsApp::dock_appearance,
+    ),
+    section(
+        SectionId::DockPins,
+        "Pinned items",
+        "windows pins shortcuts folders separators taskbar",
+        SettingsApp::dock_pins,
+    ),
+];
+
 pub const FEATURES: Section = section(
     SectionId::Features,
     "Features",
-    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar system tray genie pins folders separators",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar",
     SettingsApp::tab_settings_features,
 );
 

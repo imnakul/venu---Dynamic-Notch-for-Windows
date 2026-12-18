@@ -129,6 +129,8 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.features.banner", S::Features),
     both("settings.features.flash", S::Features),
     both("settings.features.dock", S::Features),
+    both("dock.appearance", S::DockAppearance),
+    both("dock.pins", S::DockPins),
     both("settings.theme", S::Theme),
     both("settings.accent", S::Theme),
     both("settings.glass", S::Theme),
@@ -170,6 +172,7 @@ fn feature_switch(feature: Feature) -> ControlId {
     match feature {
         Feature::Notch => ControlId("settings.features.notch"),
         Feature::Banner => ControlId("settings.features.banner"),
+        Feature::Dock => ControlId("settings.features.dock"),
         Feature::Flash => ControlId("settings.features.flash"),
         Feature::Settings => ControlId("settings.view"),
     }
@@ -242,6 +245,8 @@ mod tests {
         ("Flash", "Content"),
         ("Flash", "Style"),
         ("Flash", "Animation"),
+        ("Dock", "Appearance"),
+        ("Dock", "Pinned items"),
         ("Settings", "Features"),
         ("Settings", "Theme"),
         ("Settings", "General"),
@@ -254,6 +259,7 @@ mod tests {
         cfg.notch.enabled = true;
         cfg.overlay_enabled = true;
         cfg.flash.enabled = true;
+        cfg.dock.enabled = true;
         cfg
     }
 
@@ -313,6 +319,7 @@ mod tests {
     #[test]
     fn all_routes_and_brand_hidden_targets_fall_back_to_the_feature_switch() {
         let mut cfg = all_on();
+        cfg.dock.enabled = false;
         cfg.overlay_enabled = false;
         cfg.notch.enabled = false;
         for view in [
@@ -320,6 +327,8 @@ mod tests {
             SettingsView::New,
             SettingsView::Experimental,
         ] {
+            let dock = resolve(view, ControlId("dock.appearance"), &cfg).unwrap();
+            assert_eq!(dock.control, ControlId("settings.features.dock"));
             let dest = resolve(view, ControlId("banner.message"), &cfg).unwrap();
             assert_eq!(dest.control, ControlId("settings.features.banner"));
             assert_eq!(dest.section, SectionId::Features);

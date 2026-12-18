@@ -178,86 +178,122 @@ impl SettingsApp {
             Some("Pinned items and open apps above the Windows taskbar."),
             &mut d.enabled,
         );
-        if d.enabled {
-            changed |= Self::feature_switch(
-                ui,
-                "Glass tray",
-                Some("Frame the Windows clock and tray. Their controls stay in place."),
-                &mut d.tray,
-            );
-            changed |= Self::feature_switch(
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn dock_appearance(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let d = &mut cx.cfg.dock;
+        let mut changed = false;
+        changed |= Self::feature_switch(
+            ui,
+            "Glass tray",
+            Some("Frame the Windows clock and tray. Their controls stay in place."),
+            &mut d.tray,
+        );
+        changed |= Self::feature_switch(
                 ui,
                 "Genie",
-                Some("Animate windows into their icons. Keeps one window image in memory for up to a minute."),
+                Some("Minimize into the Dock from a Dock icon, window button or shortcut where supported. Keeps the active and last minimized window images in memory for up to a minute."),
                 &mut d.genie,
             );
-            changed |= Self::slider_line(
-                ui,
-                "Icon size",
-                controls::Slider::new(&mut d.size, 32..=72).suffix(" px"),
-            );
-            changed |= Self::slider_line(
-                ui,
-                "Glass opacity",
-                controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if controls::button(ui, "Pin apps or files…").clicked() {
-                    for path in filedlg::pick_files("Pin to Dock") {
-                        changed |= d.pin(path);
-                    }
+        changed |= Self::slider_line(
+            ui,
+            "Icon size",
+            controls::Slider::new(&mut d.size, 32..=72).suffix(" px"),
+        );
+        changed |= Self::slider_line(
+            ui,
+            "Glass opacity",
+            controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"),
+        );
+
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn dock_pins(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let d = &mut cx.cfg.dock;
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            if controls::button(ui, "Pin apps or files…").clicked() {
+                for path in filedlg::pick_files("Pin to Dock") {
+                    changed |= d.pin(path);
                 }
-                if controls::button(ui, "Pin folder…").clicked() {
-                    if let Some(path) = filedlg::pick_folder("Pin a folder to the Dock") {
-                        changed |= d.pin(path);
-                    }
+            }
+            if controls::button(ui, "Pin folder…").clicked() {
+                if let Some(path) = filedlg::pick_folder("Pin a folder to the Dock") {
+                    changed |= d.pin(path);
                 }
-                if controls::button(ui, "Add separator").clicked() {
-                    d.pins.push(None);
-                    changed = true;
-                }
-            });
-            ui.label(
+            }
+            if controls::button(ui, "Add separator").clicked() {
+                d.pins.push(None);
+                changed = true;
+            }
+        });
+        ui.label(
                 RichText::new("Drop files and folders onto the Dock to pin them. Drag pins to reorder, or right-click a running app to keep it.")
                     .size(theme::SIZE_HELP)
                     .color(theme::text_secondary()),
             );
-            let mut remove = None;
-            let mut swap = None;
-            for (i, pin) in d.pins.iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.add(controls::Btn::new("Remove").small()).clicked() {
-                            remove = Some(i);
-                        }
-                        if i > 0 && ui.add(controls::Btn::new("Up").small()).clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                        if i + 1 < d.pins.len()
-                            && ui.add(controls::Btn::new("Down").small()).clicked()
-                        {
-                            swap = Some((i, i + 1));
-                        }
-                        ui.label(egui::RichText::new(
-                            pin.as_deref()
-                                .map(crate::notch::shelf::display_name)
-                                .unwrap_or_else(|| "Separator".into()),
-                        ))
-                        .on_hover_text(pin.as_deref().unwrap_or("Separator"));
-                    })
-                });
-            }
-            ui.collapsing("Dock credits", |ui| {
-                ui.label(include_str!("../../THIRD_PARTY_NOTICES.md"));
+        let mut remove = None;
+        let mut swap = None;
+        for (i, pin) in d.pins.iter().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(controls::Btn::new("Remove").small()).clicked() {
+                        remove = Some(i);
+                    }
+                    if i > 0 && ui.add(controls::Btn::new("Up").small()).clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                    if i + 1 < d.pins.len() && ui.add(controls::Btn::new("Down").small()).clicked()
+                    {
+                        swap = Some((i, i + 1));
+                    }
+                    ui.label(egui::RichText::new(
+                        pin.as_deref()
+                            .map(crate::notch::shelf::display_name)
+                            .unwrap_or_else(|| "Separator".into()),
+                    ))
+                    .on_hover_text(pin.as_deref().unwrap_or("Separator"));
+                })
             });
-            if let Some(i) = remove {
-                d.pins.remove(i);
-                changed = true;
-            }
-            if let Some((a, b)) = swap {
-                d.pins.swap(a, b);
-                changed = true;
-            }
+        }
+        ui.add_space(12.);
+        ui.label(RichText::new("Windows taskbar").font(theme::semibold(theme::SIZE_HEADING)));
+        ui.label(RichText::new("These pins follow Windows. Choose Keep in Venu to keep one even after you unpin it in Windows.").size(theme::SIZE_HELP).color(theme::text_secondary()));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+        let windows = crate::dock::windows_pins();
+        if windows.is_empty() {
+            ui.label(
+                RichText::new("No additional Windows pins to show.")
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
+        }
+        for (path, name) in windows {
+            ui.push_id(&path, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(controls::Btn::new("Keep in Venu").small()).clicked() {
+                        if let Some(saved) = crate::dock::keep_pin(&path) {
+                            changed |= d.pin(saved);
+                        }
+                    }
+                    ui.label(name).on_hover_text(&path);
+                })
+            });
+        }
+        ui.add_space(12.);
+        ui.collapsing("Dock credits", |ui| {
+            ui.label(include_str!("../../THIRD_PARTY_NOTICES.md"));
+        });
+        if let Some(i) = remove {
+            d.pins.remove(i);
+            changed = true;
+        }
+        if let Some((a, b)) = swap {
+            d.pins.swap(a, b);
+            changed = true;
         }
         if changed {
             *cx.changed = true;

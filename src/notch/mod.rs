@@ -208,6 +208,7 @@ impl NotchManager {
         // debounce, then go — the same exit the tray's Exit takes.
         if outcome.quit {
             self.config.read().save();
+            crate::dock::prepare_exit();
             std::process::exit(0);
         }
 

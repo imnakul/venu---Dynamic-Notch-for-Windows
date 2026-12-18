@@ -282,6 +282,7 @@ impl SystemTray {
                 } else if id == ID_TRAY_RESET {
                     crate::notch::rescue::request(crate::notch::rescue::RESET_CONTROLS);
                 } else if id == ID_TRAY_EXIT {
+                    crate::dock::prepare_exit();
                     std::process::exit(0);
                 }
                 LRESULT(0)

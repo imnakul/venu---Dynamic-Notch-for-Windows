@@ -25,6 +25,7 @@ pub struct Item {
     pub path: String,
     pub name: String,
     pub icon: Option<Arc<Icon>>,
+    pub system: bool,
     pub pin: Option<usize>,
     pub windows: Vec<isize>,
 }
@@ -33,7 +34,10 @@ impl Item {
         self.path.is_empty()
     }
     pub fn same(&self, b: &Self) -> bool {
-        self.pin == b.pin && self.path == b.path && self.windows == b.windows
+        self.system == b.system
+            && self.pin == b.pin
+            && self.path == b.path
+            && self.windows == b.windows
     }
 }
 
@@ -48,65 +52,12 @@ impl Worker {
         let (out, result) = mpsc::channel();
         std::thread::spawn(move || unsafe {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let mut icons = HashMap::new();
-            let mut order: Vec<String> = vec![];
-            let mut links = HashMap::new();
+            let mut cache = Roster::default();
+            let mut mirror = super::pins::Mirror::default();
             while let Ok(pins) = inbox.recv() {
-                let mut apps = Vec::<(String, isize)>::new();
+                let mut apps = Vec::<(String, isize, Option<String>)>::new();
                 let _ = EnumWindows(Some(enumerate), LPARAM(&mut apps as *mut _ as isize));
-                order.retain(|key| apps.iter().any(|(p, _)| p.eq_ignore_ascii_case(key)));
-                for (path, _) in &apps {
-                    if !order.iter().any(|p| p.eq_ignore_ascii_case(path)) {
-                        order.push(path.clone());
-                    }
-                }
-                let mut items = Vec::new();
-                let mut claimed = Vec::new();
-                let mut add = |path: &str, pin: Option<usize>, items: &mut Vec<Item>| {
-                    let mut windows = Vec::new();
-                    let icon = if !path.is_empty() {
-                        let target = links
-                            .entry(path.to_owned())
-                            .or_insert_with(|| resolve(path).unwrap_or_else(|| path.to_owned()));
-                        if !claimed.contains(&target.to_lowercase()) {
-                            for (p, h) in &apps {
-                                if p.eq_ignore_ascii_case(target) {
-                                    windows.push(*h);
-                                }
-                            }
-                            windows.sort_unstable();
-                            claimed.push(target.to_lowercase());
-                        } else if pin.is_none() {
-                            return;
-                        }
-                        icons
-                            .entry(path.to_owned())
-                            .or_insert_with(|| shelf::icon_for(path, 96).map(Arc::new))
-                            .clone()
-                    } else {
-                        None
-                    };
-                    items.push(Item {
-                        path: path.into(),
-                        name: shelf::display_name(path),
-                        icon,
-                        pin,
-                        windows,
-                    });
-                };
-                for (i, p) in pins.iter().enumerate() {
-                    add(p.as_deref().unwrap_or(""), Some(i), &mut items);
-                }
-                let mut running = vec![];
-                for p in &order {
-                    add(p, None, &mut running);
-                }
-                if !running.is_empty() && items.last().is_some_and(|v| !v.divider()) {
-                    add("", None, &mut items);
-                }
-                items.extend(running);
-                icons.retain(|p, _| items.iter().any(|it| it.path == *p));
-                links.retain(|p, _| icons.contains_key(p));
+                let items = cache.merge(&pins, mirror.refresh(), &apps);
                 if out.send((pins, items)).is_err() {
                     break;
                 }
@@ -119,6 +70,114 @@ impl Worker {
     }
 }
 
+#[derive(Default)]
+struct Roster {
+    order: Vec<String>,
+    links: HashMap<String, String>,
+    icons: HashMap<String, Option<Arc<Icon>>>,
+    names: HashMap<String, String>,
+}
+impl Roster {
+    unsafe fn merge(
+        &mut self,
+        pins: &Pins,
+        mirrored: &[String],
+        apps: &[(String, isize, Option<String>)],
+    ) -> Vec<Item> {
+        let Self {
+            order,
+            links,
+            icons,
+            names,
+        } = self;
+        order.retain(|key| apps.iter().any(|(p, _, _)| p.eq_ignore_ascii_case(key)));
+        for (path, _, _) in apps {
+            if !order.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+                order.push(path.clone());
+            }
+        }
+        let mut items = Vec::new();
+        let mut claimed = Vec::new();
+        let mut add = |path: &str, pin: Option<usize>, system: bool, items: &mut Vec<Item>| {
+            let mut windows = Vec::new();
+            let icon = if !path.is_empty() {
+                let target = links
+                    .entry(path.to_owned())
+                    .or_insert_with(|| resolve(path).unwrap_or_else(|| path.to_owned()))
+                    .clone();
+                if !claimed.contains(&target.to_lowercase()) {
+                    for (p, h, appid) in apps {
+                        if p.eq_ignore_ascii_case(&target)
+                            || appid
+                                .as_ref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(&target))
+                        {
+                            if !p.eq_ignore_ascii_case(&target) {
+                                claimed.push(p.to_lowercase());
+                            } else if let Some(id) = appid {
+                                claimed.push(id.to_lowercase());
+                            }
+                            windows.push(*h);
+                        }
+                    }
+                    windows.sort_unstable();
+                    claimed.push(target.to_lowercase());
+                } else if pin.is_none() {
+                    // Two taskbar shortcuts can launch different profiles of the same browser.
+                    let another_profile = system
+                        && path.to_ascii_lowercase().ends_with(".lnk")
+                        && items.iter().any(|other| {
+                            other.system
+                                && !other.path.eq_ignore_ascii_case(path)
+                                && links
+                                    .get(&other.path)
+                                    .is_some_and(|exe| exe.eq_ignore_ascii_case(&target))
+                        });
+                    if !another_profile {
+                        return;
+                    }
+                }
+                icons
+                    .entry(path.to_owned())
+                    .or_insert_with(|| shelf::icon_for(path, 96).map(Arc::new))
+                    .clone()
+            } else {
+                None
+            };
+            items.push(Item {
+                path: path.into(),
+                name: names
+                    .entry(path.to_owned())
+                    .or_insert_with(|| {
+                        super::pins::label(path).unwrap_or_else(|| shelf::display_name(path))
+                    })
+                    .clone(),
+                system,
+                icon,
+                pin,
+                windows,
+            });
+        };
+        for (i, p) in pins.iter().enumerate() {
+            add(p.as_deref().unwrap_or(""), Some(i), false, &mut items);
+        }
+        for p in mirrored {
+            add(p, None, true, &mut items);
+        }
+        let mut running = vec![];
+        for p in order.iter() {
+            add(p, None, false, &mut running);
+        }
+        if !running.is_empty() && items.last().is_some_and(|v| !v.divider()) {
+            add("", None, false, &mut items);
+        }
+        items.extend(running);
+        icons.retain(|p, _| items.iter().any(|it| it.path == *p));
+        names.retain(|p, _| icons.contains_key(p));
+        links.retain(|p, _| icons.contains_key(p));
+        items
+    }
+}
 unsafe fn resolve(path: &str) -> Option<String> {
     if !path.to_ascii_lowercase().ends_with(".lnk") {
         return None;
@@ -126,6 +185,23 @@ unsafe fn resolve(path: &str) -> Option<String> {
     let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
     let file: IPersistFile = link.cast().ok()?;
     file.Load(&HSTRING::from(path), STGM_READ).ok()?;
+    use windows::Win32::{
+        Storage::EnhancedStorage::PKEY_AppUserModel_ID, UI::Shell::PropertiesSystem::IPropertyStore,
+    };
+    if let Ok(store) = link.cast::<IPropertyStore>() {
+        if let Some(id) = store
+            .GetValue(&PKEY_AppUserModel_ID)
+            .ok()
+            .and_then(|v| BSTR::try_from(&v).ok())
+        {
+            if id
+                .to_string()
+                .eq_ignore_ascii_case("Microsoft.Windows.Explorer")
+            {
+                return Some(super::explorer());
+            }
+        }
+    }
     let mut buf = [0; 2048];
     link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
     let n = buf.iter().position(|v| *v == 0)?;
@@ -133,14 +209,14 @@ unsafe fn resolve(path: &str) -> Option<String> {
 }
 
 unsafe extern "system" fn enumerate(h: HWND, data: LPARAM) -> BOOL {
-    if let Some(path) = app_path(h) {
-        let apps = &mut *(data.0 as *mut Vec<(String, isize)>);
-        apps.push((path, h.0 as isize));
+    if let Some((path, appid)) = app_path(h) {
+        let apps = &mut *(data.0 as *mut Vec<(String, isize, Option<String>)>);
+        apps.push((path, h.0 as isize, appid));
     }
     BOOL(1)
 }
 
-pub unsafe fn app_path(h: HWND) -> Option<String> {
+unsafe fn app_path(h: HWND) -> Option<(String, Option<String>)> {
     let mut pid = 0;
     GetWindowThreadProcessId(h, Some(&mut pid));
     if pid == std::process::id() || pid == 0 {
@@ -165,6 +241,21 @@ pub unsafe fn app_path(h: HWND) -> Option<String> {
     let mut n = buf.len() as u32;
     let ok =
         QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
+    let mut id = [0u16; 256];
+    let mut len = id.len() as u32;
+    let appid = windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId(
+        process,
+        &mut len,
+        PWSTR(id.as_mut_ptr()),
+    )
+    .is_ok()
+    .then(|| {
+        format!(
+            "{}{}",
+            super::pins::APPS,
+            String::from_utf16_lossy(&id[..len.saturating_sub(1) as usize])
+        )
+    });
     let _ = CloseHandle(process);
     ok.ok()?;
     let path = String::from_utf16_lossy(&buf[..n as usize]);
@@ -180,5 +271,54 @@ pub unsafe fn app_path(h: HWND) -> Option<String> {
     ) {
         return None;
     }
-    Some(path)
+    Some((path, appid))
+}
+
+#[test]
+fn taskbar_changes_leave_local_pins_and_separators_in_place() {
+    let mut cache = Roster::default();
+    let local = vec![Some("local".into()), None, Some("folder".into())];
+    let apps = vec![("editor".into(), 42, None), ("local".into(), 43, None)];
+    for name in [
+        "editor", "folder", "local", "browser", "LOCAL", "work.lnk", "home.lnk",
+    ] {
+        cache.icons.insert(name.into(), None);
+        cache.links.insert(
+            name.into(),
+            if name.ends_with(".lnk") {
+                "browser"
+            } else {
+                name
+            }
+            .into(),
+        );
+    }
+    let paths = |items: Vec<Item>| items.into_iter().map(|i| i.path).collect::<Vec<_>>();
+    unsafe {
+        let initial = cache.merge(
+            &local,
+            &[
+                "LOCAL".into(),
+                "work.lnk".into(),
+                "home.lnk".into(),
+                "editor".into(),
+            ],
+            &apps,
+        );
+        assert_eq!(initial[0].windows, [43]);
+        assert_eq!(initial[5].windows, [42]);
+        assert_eq!(
+            paths(initial),
+            ["local", "", "folder", "work.lnk", "home.lnk", "editor"]
+        );
+        let updated = cache.merge(&local, &["home.lnk".into(), "work.lnk".into()], &apps);
+        assert_eq!(
+            paths(updated),
+            ["local", "", "folder", "home.lnk", "work.lnk", "", "editor"]
+        );
+        assert_eq!(
+            paths(cache.merge(&local, &[], &[])),
+            ["local", "", "folder"]
+        );
+    }
 }

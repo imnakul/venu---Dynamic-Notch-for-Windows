@@ -1772,6 +1772,7 @@ fn editor_fits_the_narrowest_content_column() {
     cfg.notch.offset_x = 84;
     cfg.overlay_enabled = true;
     cfg.flash.enabled = true;
+    cfg.dock.enabled = true;
     let cfg = Arc::new(RwLock::new(cfg));
     let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
     let mut errors = vec![];

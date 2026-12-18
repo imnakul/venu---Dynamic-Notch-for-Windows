@@ -17,6 +17,7 @@ fn sample() -> Vec<Item> {
         path: p.to_string(),
         name: p.to_string(),
         icon: None,
+        system: false,
         pin: (i < 6).then_some(i),
         windows: if matches!(i, 0 | 2 | 7 | 8) {
             vec![1]
@@ -243,5 +244,38 @@ fn dock_probe() {
             }
             std::thread::sleep(Duration::from_millis(850));
         }
+    }
+}
+
+#[test]
+#[ignore = "briefly reserves and releases a strip on the primary display"]
+fn reservation_probe() {
+    unsafe {
+        let layer = Layer::new(false).unwrap();
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let info = || {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            info
+        };
+        let before = info();
+        let mut bar = work_area::Reservation::default();
+        let area = bar.area(layer.hwnd, before, 32, 1.);
+        let during = info();
+        let again = bar.area(layer.hwnd, during, 32, 1.);
+        let layout = Layout::new(&sample(), area, 32., 1., &[]);
+        drop(bar);
+        let after = info();
+        eprintln!(
+            "Desktop bottom before {}, during {}, Dock bottom {}, after {}",
+            before.rcWork.bottom, during.rcWork.bottom, area.bottom, after.rcWork.bottom
+        );
+        assert_eq!(after.rcWork, before.rcWork);
+        assert_eq!(area, again);
+        assert!(during.rcWork.bottom < before.rcWork.bottom);
+        assert!(layout.at.y + layout.plate.top as i32 >= during.rcWork.bottom);
     }
 }
