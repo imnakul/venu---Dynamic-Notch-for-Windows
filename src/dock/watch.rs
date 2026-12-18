@@ -15,7 +15,6 @@ pub(crate) fn note_open(path: &str) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Origin {
     Icon(RECT),
-    Window(RECT),
 }
 
 struct Launch {
@@ -49,7 +48,7 @@ impl Launch {
 
 #[derive(Default)]
 pub struct Watch {
-    last: Option<(HWND, RECT, bool)>,
+    last: Option<(HWND, RECT)>,
     minimized: HashSet<isize>,
     launches: Vec<Launch>,
 }
@@ -103,7 +102,7 @@ impl Watch {
             }
         }
         self.launches.retain(|l| l.started.elapsed().as_secs() < 15);
-        if let Some((old, _, _)) = self.last {
+        if let Some((old, _)) = self.last {
             if old != front && IsIconic(old).as_bool() {
                 self.minimized.insert(old.0 as isize);
             }
@@ -122,8 +121,10 @@ impl Watch {
             self.last = None;
             return None;
         }
-        let zoom = IsZoomed(front).as_bool();
-        let resized = self.resized(front, rect, zoom);
+        // Maximize and restore are not animated: Windows has already
+        // snapped the window by the time it can be seen here, so any
+        // overlay drawn now would replay the change a moment later.
+        self.last = Some((front, rect));
         let layout = layout?;
         let id = front.0 as isize;
         if self.minimized.remove(&id) && pointer_action {
@@ -135,47 +136,6 @@ impl Watch {
             let i = items.iter().position(|item| item.path == launch.path)?;
             return Some((front, Origin::Icon(Dock::icon_rect(layout, i))));
         }
-        resized
-            .filter(|_| pointer_action && items.iter().any(|item| item.windows.contains(&id)))
-            .map(|before| (front, Origin::Window(before)))
+        None
     }
-
-    fn resized(&mut self, front: HWND, rect: RECT, zoom: bool) -> Option<RECT> {
-        let last = self.last.replace((front, rect, zoom));
-        if let Some((old, before, was_zoomed)) = last {
-            // IsZoomed and GetWindowRect may update on adjacent frames.
-            if old == front && zoom != was_zoomed && rect == before {
-                self.last = last;
-            }
-        }
-        let (old, before, was_zoomed) = last?;
-        (old == front && zoom != was_zoomed && rect != before).then_some(before)
-    }
-}
-
-#[test]
-fn zoom_changes_only_animate_within_the_same_window() {
-    let a = HWND(1usize as _);
-    let b = HWND(2usize as _);
-    let normal = RECT {
-        left: 120,
-        top: 200,
-        right: 940,
-        bottom: 600,
-    };
-    let zoomed = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1019,
-    };
-    let mut watch = Watch::default();
-    assert_eq!(watch.resized(a, normal, false), None);
-    assert_eq!(watch.resized(a, normal, true), None);
-    assert_eq!(watch.resized(a, zoomed, true), Some(normal));
-    assert_eq!(watch.resized(a, zoomed, true), None);
-    assert_eq!(watch.resized(a, normal, false), Some(zoomed));
-    assert_eq!(watch.resized(b, zoomed, true), None);
-    assert_eq!(watch.resized(a, normal, false), None);
-    assert_eq!(watch.resized(a, zoomed, false), None);
 }

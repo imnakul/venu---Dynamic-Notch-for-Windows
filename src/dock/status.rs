@@ -174,11 +174,17 @@ impl Control {
     }
 }
 
+/// Width of the clock part at 100%, in device-independent pixels.
+const CLOCK: f32 = 126.;
+
 #[derive(PartialEq)]
 pub(super) struct View {
     at: POINT,
     size: SIZE,
+    /// Tray symbols and battery text.
     scale: f32,
+    /// Clock and date text, and the clock part of the panel.
+    clock: f32,
     gap: f32,
     minute: [u16; 5],
     h24: bool,
@@ -200,12 +206,16 @@ impl View {
             240. + 3. * gap
         };
         let dpi = scale;
-        let scale = (scale * cfg.tray_scale.clamp(60, 120) as f32 / 100.)
-            .min((area.right - area.left) as f32 * 0.45 / width)
-            .max(0.1);
+        let icon = scale * cfg.icon_scale.clamp(60, 120) as f32 / 100.;
+        let clock = scale * cfg.clock_scale.clamp(60, 120) as f32 / 100.;
+        // Both parts shrink together when the panel would be too wide.
+        let wanted = (width - CLOCK) * icon + CLOCK * clock;
+        let room = ((area.right - area.left) as f32 * 0.45 / wanted).min(1.);
+        let scale = (icon * room).max(0.1);
+        let clock = (clock * room).max(0.1);
         let base = cfg.size.clamp(32, 72) as f32;
         let size = SIZE {
-            cx: (width * scale).ceil() as i32,
+            cx: ((width - CLOCK) * scale + CLOCK * clock).ceil() as i32,
             cy: (base * dpi * 1.48).round() as i32 + 2,
         };
         let at = POINT {
@@ -216,6 +226,7 @@ impl View {
             at,
             size,
             scale,
+            clock,
             gap,
             minute: [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute],
             h24,
@@ -242,17 +253,19 @@ impl View {
         self.at.y =
             area.bottom - self.size.cy - (0.15 * b).round() as i32 - (4. * scale) as i32 + 1;
         // Preserve the resting height even when many pins force a smaller Dock.
-        let fitted = self.scale.min((self.size.cy - 2) as f32 / 39.);
-        if fitted < self.scale {
+        let cap = (self.size.cy - 2) as f32 / 39.;
+        if self.scale > cap || self.clock > cap {
             let right = self.at.x + self.size.cx;
-            self.size.cx = (self.size.cx as f32 * fitted / self.scale).ceil() as i32;
+            let tray = (self.size.cx as f32 - CLOCK * self.clock) / self.scale;
+            self.scale = self.scale.min(cap);
+            self.clock = self.clock.min(cap);
+            self.size.cx = (tray * self.scale + CLOCK * self.clock).ceil() as i32;
             self.at.x = right - self.size.cx;
-            self.scale = fitted;
         }
         slots
     }
     fn split(&self) -> f32 {
-        self.size.cx as f32 - 126. * self.scale
+        self.size.cx as f32 - CLOCK * self.clock
     }
     fn hit(&self, p: POINT) -> Option<Control> {
         let x = p.x - self.at.x;
@@ -282,6 +295,9 @@ impl Panel {
             last: None,
             pressed: None,
         })
+    }
+    pub fn hwnd(&self) -> HWND {
+        self.layer.hwnd
     }
     pub unsafe fn update(&mut self, mut v: View, cfg: &Config, p: POINT) -> Result<()> {
         v.hover = v.hit(p).filter(|_| super::mouse_hover());
@@ -334,7 +350,7 @@ impl Panel {
             let (x, end) = match hit {
                 Control::Tray => (6. * s, a),
                 Control::Quick => (a, split - 3. * s),
-                Control::Clock => (split + 3. * s, w - 6. * s),
+                Control::Clock => (split + 3. * v.clock, w - 6. * v.clock),
             };
             b.SetColor(&color(
                 1.,
@@ -351,32 +367,33 @@ impl Panel {
         b.SetColor(&color(1., 0.25));
         t.FillRectangle(&rect(split, mid - 17. * s, s, 34. * s), &b);
         let engine = &self.layer.text;
-        let text = |value: &str, font: &str, pt: f32, x: f32, cy: f32, alpha: f32| -> Result<()> {
-            let fmt = engine.format(
-                font,
-                pt * s,
-                if font == "Segoe UI" {
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD
-                } else {
-                    DWRITE_FONT_WEIGHT_NORMAL
-                },
-            )?;
-            let l = engine.layout(value, &fmt, 128. * s, 34. * s)?;
-            let (width, height) = TextEngine::measure(&l);
-            b.SetColor(&color(1., alpha));
-            t.DrawTextLayout(
-                D2D_POINT_2F {
-                    x: x - width * 0.5,
-                    y: cy - height * 0.5,
-                },
-                &l,
-                &b,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-            Ok(())
-        };
+        let text =
+            |value: &str, font: &str, pt: f32, x: f32, cy: f32, alpha: f32, s: f32| -> Result<()> {
+                let fmt = engine.format(
+                    font,
+                    pt * s,
+                    if font == "Segoe UI" {
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                    } else {
+                        DWRITE_FONT_WEIGHT_NORMAL
+                    },
+                )?;
+                let l = engine.layout(value, &fmt, 128. * s, 34. * s)?;
+                let (width, height) = TextEngine::measure(&l);
+                b.SetColor(&color(1., alpha));
+                t.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: x - width * 0.5,
+                        y: cy - height * 0.5,
+                    },
+                    &l,
+                    &b,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                Ok(())
+            };
         let glyphs = "Segoe MDL2 Assets";
-        text("\u{e70e}", glyphs, 14., 25. * s, mid, 1.)?;
+        text("\u{e70e}", glyphs, 14., 25. * s, mid, 1., s)?;
         text(
             match v.icons.network {
                 Some(true) => "\u{e701}",
@@ -388,6 +405,7 @@ impl Panel {
             (60. + v.gap) * s,
             mid,
             1.,
+            s,
         )?;
         text(
             toggles::Toggle::Sound.glyph(v.icons.sound != Some(false)),
@@ -396,6 +414,7 @@ impl Panel {
             (91. + 2. * v.gap) * s,
             mid,
             1.,
+            s,
         )?;
         if let Some(level) = v.icons.battery {
             text(
@@ -405,9 +424,11 @@ impl Panel {
                 (131. + 3. * v.gap) * s,
                 mid,
                 1.,
+                s,
             )?;
         }
-        let x = (split + w) * 0.5 - 2. * s;
+        let c = v.clock;
+        let x = (split + w) * 0.5 - 2. * c;
         let [year, month, day, h, minute] = v.minute;
 
         let clock = if v.h24 {
@@ -424,8 +445,8 @@ impl Panel {
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
         let date = format!("{} {} {}", day, months[month as usize - 1], year);
-        text(&clock, "Segoe UI", 21., x, mid - 8. * s, 1.)?;
-        text(&date, "Segoe UI", 14., x, mid + 11. * s, 0.87)?;
+        text(&clock, "Segoe UI", 21., x, mid - 8. * c, 1., c)?;
+        text(&date, "Segoe UI", 14., x, mid + 11. * c, 0.87, c)?;
         t.EndDraw(None, None)?;
         self.layer.present(v.at, v.size)
     }
@@ -483,10 +504,23 @@ fn status_targets_do_not_move_on_hover() {
 fn panel_probe() {
     unsafe {
         let mut panel = Panel::new().unwrap();
-        for (name, level, spacing, tray_scale, size) in [
-            ("clock", None, super::Spacing::Standard, 100, 48),
-            ("battery", Some(100), super::Spacing::Spacious, 120, 32),
-            ("compact", Some(42), super::Spacing::Compact, 60, 32),
+        for (name, level, spacing, (clock_scale, icon_scale), size) in [
+            ("clock", None, super::Spacing::Standard, (100, 100), 48),
+            (
+                "battery",
+                Some(100),
+                super::Spacing::Spacious,
+                (120, 120),
+                32,
+            ),
+            ("compact", Some(42), super::Spacing::Compact, (60, 60), 32),
+            (
+                "small-clock",
+                Some(80),
+                super::Spacing::Standard,
+                (60, 110),
+                48,
+            ),
         ] {
             let area = RECT {
                 left: -32000,
@@ -497,7 +531,8 @@ fn panel_probe() {
             let cfg = Config {
                 size,
                 spacing,
-                tray_scale,
+                clock_scale,
+                icon_scale,
                 ..Default::default()
             };
             let mut v = View::new(
@@ -542,16 +577,18 @@ fn tray_and_plate_use_identical_visible_pixel_bounds() {
         for scale in [1., 1.25, 1.5, 2.] {
             for count in [5, 16, 32] {
                 let items = vec![Item::start(); count];
-                for (spacing, tray_scale) in [
-                    (super::Spacing::Compact, 60),
-                    (super::Spacing::Standard, 100),
-                    (super::Spacing::Spacious, 120),
+                for (spacing, (clock_scale, icon_scale)) in [
+                    (super::Spacing::Compact, (60, 60)),
+                    (super::Spacing::Standard, (100, 100)),
+                    (super::Spacing::Spacious, (120, 120)),
+                    (super::Spacing::Standard, (60, 120)),
                 ] {
                     for size in [32, 48, 72] {
                         let cfg = Config {
                             size,
                             spacing,
-                            tray_scale,
+                            clock_scale,
+                            icon_scale,
                             ..Config::default()
                         };
                         let mut v = View::new(area, scale, &cfg, Indicators::default(), true);

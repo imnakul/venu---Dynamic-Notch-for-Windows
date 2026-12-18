@@ -1,5 +1,6 @@
 //! Opt-in Windows taskbar replacement with separate system controls.
 mod apps;
+mod floor;
 mod genie;
 mod gpu;
 mod menu;
@@ -90,7 +91,15 @@ pub struct Config {
     pub tray: bool,
     #[serde(deserialize_with = "read_genie")]
     pub genie: GenieMode,
-    pub tray_scale: u32,
+    /// Clock and date text, 60–120%.
+    pub clock_scale: u32,
+    /// Tray symbols and battery text, 60–120%.
+    pub icon_scale: u32,
+    /// Space between the screen bottom and the Dock and tray, in pixels (0–24).
+    pub bottom_gap: u32,
+    /// The single size control from before the split; read once, never saved.
+    #[serde(rename = "tray_scale", skip_serializing)]
+    legacy_scale: Option<u32>,
     pub spacing: Spacing,
     pub previews: bool,
     pub size: u32,
@@ -112,7 +121,10 @@ impl Default for Config {
             enabled: false,
             tray: true,
             genie: GenieMode::default(),
-            tray_scale: 90,
+            clock_scale: 90,
+            icon_scale: 90,
+            bottom_gap: 0,
+            legacy_scale: None,
             spacing: Spacing::default(),
             previews: false,
             size: 48,
@@ -141,6 +153,15 @@ pub fn keep_pin(path: &str) -> Option<String> {
 }
 
 impl Config {
+    /// Carry the old shared size into both new sizes. True when changed.
+    pub fn migrate_sizes(&mut self) -> bool {
+        let Some(old) = self.legacy_scale.take() else {
+            return false;
+        };
+        self.clock_scale = old;
+        self.icon_scale = old;
+        true
+    }
     pub fn pin(&mut self, path: String) -> bool {
         if path.is_empty()
             || self
@@ -283,6 +304,7 @@ struct Dock {
     guard: taskbar::Guard,
     reservation: work_area::Reservation,
     layer: Layer,
+    floor: Option<floor::Floor>,
     tray: Option<status::Panel>,
     icons: status::Indicators,
     slots: RECT,
@@ -306,6 +328,8 @@ struct Dock {
     refresh: Option<Instant>,
     press: Option<(usize, POINT)>,
     popup: Option<menu::Popup>,
+    /// A menu shrinking back into its icon while another one opens.
+    leaving: Option<menu::Popup>,
     preview: preview::Preview,
     last_input: u32,
     left_down: bool,
@@ -322,6 +346,7 @@ impl Dock {
             guard: Default::default(),
             reservation: Default::default(),
             layer: Layer::new(false)?,
+            floor: None,
             tray: None,
             icons: Default::default(),
             slots: Default::default(),
@@ -345,6 +370,7 @@ impl Dock {
             refresh: None,
             press: None,
             popup: None,
+            leaving: None,
             preview: Default::default(),
             last_input: 0,
             left_down: false,
@@ -370,9 +396,13 @@ impl Dock {
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
             if GetMonitorInfoW(monitor, &mut info).as_bool() {
                 let scale = x as f32 / 96.;
-                let area = self
-                    .reservation
-                    .area(self.layer.hwnd, info, self.cfg.size, scale);
+                let area = self.reservation.area(
+                    self.layer.hwnd,
+                    info,
+                    self.cfg.size,
+                    self.cfg.bottom_gap,
+                    scale,
+                );
                 if self.area != area || self.scale != scale {
                     self.area = area;
                     self.scale = scale;
@@ -388,7 +418,24 @@ impl Dock {
                 self.preview.clear();
                 self.layer.hide();
                 self.popup = None;
+                self.leaving = None;
                 self.press = None;
+            }
+        }
+        if hide {
+            if let Some(floor) = &mut self.floor {
+                floor.hide();
+            }
+        } else {
+            if self.floor.is_none() {
+                self.floor = floor::Floor::new().ok();
+            }
+            if let Some(floor) = &mut self.floor {
+                let below = match &self.tray {
+                    Some(tray) => floor::lower(self.layer.hwnd, tray.hwnd()),
+                    None => self.layer.hwnd,
+                };
+                floor.show(self.reservation.strip(), below);
             }
         }
         let front = GetForegroundWindow();
@@ -562,10 +609,23 @@ impl Dock {
                 menu.scroll(wheel);
             }
         }
+        if wheel != 0 && self.preview.contains(p) {
+            self.preview.scroll(wheel);
+        }
         for (msg, pos) in input {
             if self.press.is_none() && self.tray.as_mut().is_some_and(|t| t.input(msg, pos)) {
                 self.popup = None;
                 self.dirty = true;
+                continue;
+            }
+            if self.preview.contains(pos) {
+                if msg == WM_LBUTTONUP {
+                    if let Some((h, i)) = self.preview.pick(pos) {
+                        self.preview.clear();
+                        self.focus(h, i);
+                    }
+                    self.dirty = true;
+                }
                 continue;
             }
             if let Some(menu) = &mut self.popup {
@@ -613,12 +673,19 @@ impl Dock {
                 _ => self.press = None,
             }
         }
+        if let Some(old) = &mut self.leaving {
+            if old.update(p, &self.cfg).is_err() || !old.moving {
+                self.leaving = None;
+            }
+        }
+        let leaving = self.leaving.is_some();
+        let anim = anim || leaving;
         if let Some(menu) = &mut self.popup {
             if !menu.active(p, self.layer.hwnd) {
                 menu.close_menu();
             }
             if menu.update(p, &self.cfg).is_ok() && (!menu.closing || menu.moving) {
-                return anim || menu.moving;
+                return anim || menu.moving || leaving;
             }
             self.popup = None;
             self.dirty = true;
@@ -628,7 +695,13 @@ impl Dock {
             .as_ref()
             .and_then(|l| l.hit(p))
             .filter(|_| mouse_hover());
-        let slot = hit.filter(|_| self.cfg.previews && self.press.is_none());
+        let slot = hit
+            .or_else(|| {
+                self.preview
+                    .holding(p, &self.items)
+                    .filter(|_| mouse_hover())
+            })
+            .filter(|_| self.cfg.previews && self.press.is_none());
         self.dirty |= self.preview.tick(
             slot,
             &self.items,
@@ -636,6 +709,7 @@ impl Dock {
             self.area,
             &self.cfg,
             &self.genie,
+            p,
         );
         if self.settled && !self.dirty && self.last_pointer == p && self.press.is_none() {
             return anim;
@@ -741,6 +815,18 @@ impl Dock {
         self.genie
             .click(h, target, self.cfg.genie.animated() && !self.reduced);
     }
+    /// Bring one window of the app at `i` forward, picked from its previews.
+    unsafe fn focus(&mut self, h: HWND, i: usize) {
+        if !IsWindow(h).as_bool() || (GetForegroundWindow() == h && !IsIconic(h).as_bool()) {
+            return;
+        }
+        let Some(layout) = self.layout.as_ref().filter(|l| i < l.rects.len()) else {
+            return;
+        };
+        let target = Self::icon_rect(layout, i);
+        self.genie
+            .click(h, target, self.cfg.genie.animated() && !self.reduced);
+    }
     fn icon_rect(l: &Layout, i: usize) -> RECT {
         let r = l.rects[i];
         RECT {
@@ -758,6 +844,10 @@ impl Dock {
         if let Some(menu) = self.popup.as_mut().filter(|m| m.index == hit) {
             menu.toggle();
             return;
+        }
+        if let Some(mut old) = self.popup.take() {
+            old.close_menu();
+            self.leaving = Some(old);
         }
         let x = hit.map_or(pos.x, |i| {
             let icon = Self::icon_rect(layout, i);

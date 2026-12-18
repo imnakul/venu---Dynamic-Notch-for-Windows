@@ -259,9 +259,9 @@ fn reservation_probe() {
         };
         let before = info();
         let mut bar = work_area::Reservation::default();
-        let area = bar.area(layer.hwnd, before, 32, 1.);
+        let area = bar.area(layer.hwnd, before, 32, 0, 1.);
         let during = info();
-        let again = bar.area(layer.hwnd, during, 32, 1.);
+        let again = bar.area(layer.hwnd, during, 32, 0, 1.);
         let layout = Layout::new(&sample(), area, 32., 1., Default::default(), &[]);
         drop(bar);
         let after = info();
@@ -479,17 +479,22 @@ fn dock_modes_load_old_switch_and_preserve_new_choices() {
         let mut json = serde_json::to_value(AppConfig::default()).unwrap();
         json["dock"]["genie"] = serde_json::json!(flag);
         json["dock"]["enabled"] = serde_json::json!(true);
-        for key in ["spacing", "tray_scale"] {
+        for key in ["spacing", "clock_scale", "icon_scale"] {
             json["dock"].as_object_mut().unwrap().remove(key);
         }
+        json["dock"]["tray_scale"] = serde_json::json!(71);
         let (mut saved, _) = AppConfig::from_saved_json(&json.to_string()).unwrap();
         assert!(saved.dock.enabled);
         assert_eq!(saved.dock.genie, mode);
         assert_eq!(saved.dock.spacing, Spacing::Standard);
-        assert_eq!(saved.dock.tray_scale, 90);
+        assert_eq!((saved.dock.clock_scale, saved.dock.icon_scale), (71, 71));
+        assert!(!serde_json::to_string(&saved)
+            .unwrap()
+            .contains("tray_scale"));
         saved.dock.genie = GenieMode::Quick;
         saved.dock.spacing = Spacing::Spacious;
-        saved.dock.tray_scale = 115;
+        saved.dock.clock_scale = 65;
+        saved.dock.icon_scale = 115;
         assert_eq!(
             AppConfig::from_saved_json(&serde_json::to_string(&saved).unwrap())
                 .unwrap()

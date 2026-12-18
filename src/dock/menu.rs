@@ -5,7 +5,7 @@ use super::{
     render::{color, radius, rect, round},
     shelf, Config, Layer,
 };
-use crate::gui::motion::{Policy, Tween, CLOSE_SECS, FEEDBACK, OPEN_SECS, PRESS_SECS};
+use crate::gui::motion::{Policy, Tween, FEEDBACK, PRESS_SECS};
 use crate::notch::text::TextEngine;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
@@ -88,6 +88,11 @@ unsafe fn pid(h: HWND) -> u32 {
     id
 }
 const ROW: f32 = 31.;
+/// The menu starts at this fraction of its size, at the clicked icon.
+const GROW_FROM: f32 = 0.3;
+/// The longer travel from the icon needs a little more time than a plain fade.
+const GROW_SECS: f64 = 0.22;
+const SHRINK_SECS: f64 = 0.18;
 const TOP: f32 = 44.;
 const BOTTOM: f32 = 14.;
 impl Popup {
@@ -228,7 +233,7 @@ impl Popup {
         self.phase.retarget(
             1.,
             self.clock.elapsed().as_secs_f64(),
-            self.policy.secs(OPEN_SECS, false),
+            self.policy.secs(GROW_SECS, false),
             FEEDBACK,
         );
     }
@@ -250,7 +255,7 @@ impl Popup {
         self.phase.retarget(
             0.,
             self.clock.elapsed().as_secs_f64(),
-            self.policy.secs(CLOSE_SECS, false),
+            self.policy.secs(SHRINK_SECS, false),
             FEEDBACK,
         );
         let h = self.layer.hwnd;
@@ -423,10 +428,19 @@ impl Popup {
         let height = self.size.cy as f32;
         let t = self.layer.begin(self.size)?;
         let progress = self.phase.value(now);
+        // Grow out of the icon and shrink back into it. The pivot is the
+        // bottom centre, just above the clicked icon.
         let k = if self.policy.reduced {
             1.
         } else {
-            0.95 + 0.05 * progress
+            GROW_FROM + (1. - GROW_FROM) * progress
+        };
+        // Fade in over the first part of the growth so the small menu is
+        // already readable as it leaves the icon.
+        let opacity = if self.policy.reduced {
+            progress
+        } else {
+            (progress * 2.5).min(1.)
         };
         let pivot = (self.anchor.x - self.at.x) as f32;
         t.SetTransform(&Matrix3x2 {
@@ -540,7 +554,7 @@ impl Popup {
         }
         t.EndDraw(None, None)?;
         self.layer
-            .present_alpha(self.at, self.size, (progress * 255.).round() as u8)
+            .present_alpha(self.at, self.size, (opacity * 255.).round() as u8)
     }
 }
 

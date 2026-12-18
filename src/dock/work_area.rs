@@ -36,6 +36,9 @@ pub fn release() {
 pub struct Reservation {
     requested: Option<(RECT, i32, HWND, i32)>,
     granted: RECT,
+    /// From the top of our strip to the bottom of the monitor, including the
+    /// hidden taskbar's own reservation when we share it.
+    floor: RECT,
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -44,10 +47,23 @@ impl Drop for Reservation {
 }
 
 impl Reservation {
-    pub unsafe fn area(&mut self, hwnd: HWND, info: MONITORINFO, size: u32, scale: f32) -> RECT {
+    /// The strip of screen reserved for the Dock, in screen pixels.
+    pub fn strip(&self) -> RECT {
+        self.floor
+    }
+    pub unsafe fn area(
+        &mut self,
+        hwnd: HWND,
+        info: MONITORINFO,
+        size: u32,
+        gap: u32,
+        scale: f32,
+    ) -> RECT {
         let mut area = info.rcWork;
         let monitor = info.rcMonitor;
-        let height = ((size.clamp(32, 72) as f32 * 1.63 + 8.) * scale).ceil() as i32;
+        let dock = ((size.clamp(32, 72) as f32 * 1.63 + 8.) * scale).ceil() as i32;
+        let lift = lift(gap, scale, dock, monitor.bottom - monitor.top);
+        let height = dock + lift;
         let shell = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
         let covered = super::taskbar::covered(MonitorFromRect(&monitor, MONITOR_DEFAULTTONEAREST));
         let key = (monitor, height, shell, covered);
@@ -82,9 +98,30 @@ impl Reservation {
             }
         }
         // rcWork already excludes our strip from the second refresh onward.
-        area.bottom = bottom_edge(monitor.bottom, self.granted.bottom, covered);
+        let bottom = bottom_edge(monitor.bottom, self.granted.bottom, covered);
+        self.floor = RECT {
+            top: self.granted.top,
+            bottom,
+            ..monitor
+        };
+        area.bottom = bottom - lift;
         area
     }
+}
+
+/// The space under the Dock, in pixels. It gives way first when the Dock and
+/// the space together would take more than a fifth of the screen.
+fn lift(gap: u32, scale: f32, dock: i32, screen: i32) -> i32 {
+    let wanted = (gap.min(24) as f32 * scale).round() as i32;
+    wanted.min(screen / 5 - dock).max(0)
+}
+
+#[test]
+fn bottom_space_gives_way_before_the_dock() {
+    assert_eq!(lift(0, 1., 86, 1080), 0);
+    assert_eq!(lift(24, 1.5, 86, 1440), 36);
+    assert_eq!(lift(99, 1., 86, 1080), 24);
+    assert_eq!(lift(24, 2., 180, 900), 0);
 }
 
 fn bottom_edge(edge: i32, granted: i32, covered: i32) -> i32 {

@@ -2,6 +2,14 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Dock previews, spacing and menus (docs/specs/dock.md)
+
+- Show every window of an app as a row of small previews; click one to switch. Keep the larger single preview for one window. Rejected a list of titles because it hides which window is which.
+- Split the clock and tray size into Clock text and Tray icons (60–120%), carrying the old value into both.
+- Add 0–24 px of space below the Dock and tray, reserved for maximized windows. Paint the reserved strip with the wallpaper (clean floor) instead of leaving the hidden taskbar's dark band.
+- The Dock menu grows out of its icon and shrinks back into it; reduced motion fades only. The notch menu uses the same glass and grows from the click point.
+- Drop the maximize and restore animation. Keeping it flashed because the window snaps before the overlay can start. The alternative, letting Windows animate maximize, would lose Genie on title-bar minimize; not chosen.
+
 ## 2026-12-19 — Dock motion and density (docs/specs/dock.md)
 
 - Offer Instant, Quick Genie and MacDock Genie. Keep the fast version for frequent use and match MacDock’s longer timing for the full effect.

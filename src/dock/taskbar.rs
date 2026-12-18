@@ -276,7 +276,7 @@ fn live_guard_probe() {
         };
         let original = info();
         let mut reservation = super::work_area::Reservation::default();
-        let area = reservation.area(layer.hwnd, original, 48, 1.);
+        let area = reservation.area(layer.hwnd, original, 48, 0, 1.);
         let during = info();
         eprintln!(
             "screen {}, Dock edge {}, work area {}",

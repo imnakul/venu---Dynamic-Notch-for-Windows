@@ -878,7 +878,7 @@ impl Painter {
 
         // The right-click menu floats over everything.
         if let Some(menu) = menu {
-            self.paint_menu(&t, cfg, menu);
+            self.paint_menu(&t, cfg, menu, origin, may_capture);
         }
 
         unsafe { t.EndDraw(None, None)? };

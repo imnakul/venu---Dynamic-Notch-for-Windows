@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Use a glass Dock with a matching clock and tray. Turn on window previews to peek at running apps. Click to open or switch apps and right-click for recent files. Pick a Genie style, icon spacing and the clock and tray size.",
+    body:"Use a glass Dock with a matching clock and tray. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {

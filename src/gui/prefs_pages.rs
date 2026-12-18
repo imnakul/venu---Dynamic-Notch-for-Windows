@@ -192,13 +192,18 @@ impl SettingsApp {
         );
         use crate::dock::{GenieMode, Spacing};
         if d.tray {
+            Self::row_slider(ui, "Clock text", Some("Resize the time and date."), |ui| {
+                changed |= ui
+                    .add(controls::Slider::new(&mut d.clock_scale, 60..=120).suffix("%"))
+                    .changed();
+            });
             Self::row_slider(
                 ui,
-                "Clock and tray size",
-                Some("Resize the clock, date, battery text and system icons together."),
+                "Tray icons",
+                Some("Resize the network, sound and battery symbols."),
                 |ui| {
                     changed |= ui
-                        .add(controls::Slider::new(&mut d.tray_scale, 60..=120).suffix("%"))
+                        .add(controls::Slider::new(&mut d.icon_scale, 60..=120).suffix("%"))
                         .changed();
                 },
             );
@@ -252,6 +257,16 @@ impl SettingsApp {
                     d.spacing = value;
                     changed = true;
                 }
+            },
+        );
+        Self::row_slider(
+            ui,
+            "Space below the Dock",
+            Some("Lift the Dock and the tray off the bottom edge of the screen."),
+            |ui| {
+                changed |= ui
+                    .add(controls::Slider::new(&mut d.bottom_gap, 0..=24).suffix(" px"))
+                    .changed();
             },
         );
         Self::row_slider(ui, "Glass opacity", None, |ui| {

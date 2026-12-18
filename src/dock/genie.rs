@@ -77,9 +77,6 @@ unsafe fn suppress(hwnd: HWND) {
 pub(super) const ROWS: usize = 128;
 impl GenieMode {
     fn duration(self, dir: Direction) -> f64 {
-        if matches!(dir, Direction::Reveal(Origin::Window(_))) {
-            return 0.225;
-        }
         match (self, dir) {
             (Self::Instant, _) => 0.,
             (Self::Quick, Direction::Minimize) => 0.29,
@@ -502,9 +499,7 @@ impl Genie {
                             {
                                 self.retry = None;
                                 self.image = Some(image);
-                                let from = match origin {
-                                    Origin::Icon(r) | Origin::Window(r) => r,
-                                };
+                                let Origin::Icon(from) = origin;
                                 self.play(from, Direction::Reveal(origin));
                             }
                             return;
@@ -647,7 +642,6 @@ impl Genie {
                     .is_some_and(|p| p.action != Action::Prepare);
         };
         let reveal = matches!(m.direction, Direction::Reveal(_));
-        let resize = matches!(m.direction, Direction::Reveal(Origin::Window(_)));
         let first_frame = m.start.is_none();
         let t = m.advance(self.mode);
         if reveal {
@@ -673,20 +667,13 @@ impl Genie {
         } else {
             1. - t
         };
-        let rows = if resize {
-            resize_mesh(d, r, t)
-        } else {
-            mesh(r, d, progress)
-        };
+        let rows = mesh(r, d, progress);
         let look = Look::flat((r.right - r.left) as f64, (r.bottom - r.top) as f64);
         let backing = [
             (r.left as f64, r.right as f64, r.top as f64),
             (r.left as f64, r.right as f64, r.bottom as f64),
         ];
-        let covers_destination = reveal
-            && (!resize
-                || (d.right - d.left) < (r.right - r.left)
-                || (d.bottom - d.top) < (r.bottom - r.top));
+        let covers_destination = reveal;
         let frost = Look {
             frost: ((1. - t) * 4.).min(1.) as f32,
             ..look
@@ -720,27 +707,6 @@ impl Genie {
         }
         true
     }
-}
-
-// Follow both window bounds exactly, including on monitors with negative origins.
-// A slight delay across the rows bends the sides without reversing their order.
-fn resize_mesh(from: RECT, to: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
-    let mix = |a: i32, b: i32, k: f64| a as f64 + (b - a) as f64 * k;
-    let ease = |k: f64| {
-        let x = k.clamp(0., 1.);
-        x * x * (3. - 2. * x)
-    };
-    let y1 = mix(from.top, to.top, ease(t));
-    let y2 = mix(from.bottom, to.bottom, ease(t));
-    std::array::from_fn(|i| {
-        let v = i as f64 / ROWS as f64;
-        let bend = ease((t - 0.13 * v) / 0.87);
-        (
-            mix(from.left, to.left, bend),
-            mix(from.right, to.right, bend),
-            y1 + (y2 - y1) * v,
-        )
-    })
 }
 
 // Two-stage funnel adapted from MacDock 2372501, src/genie.rs (MIT).
@@ -780,40 +746,6 @@ fn mesh(r: RECT, d: RECT, t: f64) -> [(f64, f64, f64); ROWS + 1] {
             y,
         )
     })
-}
-
-#[test]
-fn maximize_and_return_preserve_bounds_and_row_order() {
-    let normal = RECT {
-        left: -1580,
-        top: 250,
-        right: -570,
-        bottom: 900,
-    };
-    let full = RECT {
-        left: -1920,
-        top: -8,
-        right: 8,
-        bottom: 1027,
-    };
-    for (a, b) in [(normal, full), (full, normal)] {
-        for (time, rect) in [(0., a), (1., b)] {
-            let rows = resize_mesh(a, b, time);
-            assert_eq!(
-                rows[0],
-                (rect.left as f64, rect.right as f64, rect.top as f64)
-            );
-            assert_eq!(
-                rows[ROWS],
-                (rect.left as f64, rect.right as f64, rect.bottom as f64)
-            );
-        }
-        for step in 0..=100 {
-            let rows = resize_mesh(a, b, step as f64 / 100.);
-            assert!(rows.windows(2).all(|r| r[0].2 < r[1].2));
-            assert!(rows.iter().all(|(left, right, _)| left < right));
-        }
-    }
 }
 
 #[test]
@@ -928,19 +860,7 @@ fn genie_probe() {
             watch.poll(true, h, &items, Some(&layout), true).is_none(),
             "no animation switching to an existing app"
         );
-        let before = RECT {
-            left: -23800,
-            top: -23900,
-            right: -22900,
-            bottom: -23100,
-        };
-        let larger = RECT {
-            left: -24100,
-            top: -24100,
-            right: -21300,
-            bottom: -22400,
-        };
-        for origin in [icon, Origin::Window(before), Origin::Window(larger)] {
+        for origin in [icon] {
             let start = Instant::now();
             genie.reveal(h, origin);
             let mut frames = 0;

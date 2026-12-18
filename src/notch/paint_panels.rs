@@ -37,13 +37,12 @@ use windows::Win32::Graphics::Direct2D::{
 
 /// A warm red for destructive menu items.
 const DANGER: theme::Rgba = [0.96, 0.40, 0.38, 1.0];
+const WHITE: theme::Rgba = [1.0, 1.0, 1.0, 1.0];
 
-/// The Settings window's colours (`gui::theme::Palette::glass`), for the
-/// right-click menu, so the two read as one app. Kept in step with that
-/// palette by hand: the GUI works in egui bytes, the notch in Direct2D floats.
+/// The text and control colours on the glass right-click menu, shared with
+/// the Dock menu and Settings so they read as one app. Kept in step by hand:
+/// the GUI works in egui bytes, the notch in Direct2D floats.
 struct MenuColors {
-    /// The Settings page: near-black, nudged 9% toward the accent.
-    background: theme::Rgba,
     divider: theme::Rgba,
     track_off: theme::Rgba,
     text_primary: theme::Rgba,
@@ -52,14 +51,9 @@ struct MenuColors {
 }
 
 impl MenuColors {
-    fn new(accent: theme::Rgba) -> Self {
+    fn new() -> Self {
         let rgb = |r: u8, g: u8, b: u8| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
-        let base = rgb(16, 16, 22);
-        let mix = |i: usize| base[i] + (accent[i].clamp(0.0, 1.0) - base[i]) * 0.09;
         Self {
-            // Opaque where Settings is see-through: the menu has no blur
-            // behind it to keep it readable.
-            background: [mix(0), mix(1), mix(2), 0.97],
             divider: [1.0, 1.0, 1.0, 0.09],
             track_off: [1.0, 1.0, 1.0, 0.14],
             text_primary: rgb(244, 244, 247),
@@ -216,50 +210,88 @@ impl Painter {
 
     // -- the right-click menu ------------------------------------------------------
 
-    /// The menu card, in the Settings window's own colours: its dark,
-    /// accent-tinted page, hairline edge and text, so the menu reads as part
-    /// of the same app whatever the notch theme. It fades in while rising a
-    /// few pixels from the click, and fades out the same way.
-    pub(super) fn paint_menu(&mut self, t: &ID2D1DCRenderTarget, cfg: &AppConfig, menu: &MenuView) {
+    /// The menu card, in the same glass as the Dock's menu: the blurred
+    /// desktop behind it, a dark tint, a bright lip along the edge and white
+    /// text. It grows out of the point that was clicked and shrinks back into
+    /// it (fading only, when Windows asks for reduced motion).
+    pub(super) fn paint_menu(
+        &mut self,
+        t: &ID2D1DCRenderTarget,
+        cfg: &AppConfig,
+        menu: &MenuView,
+        origin: (i32, i32),
+        may_capture: bool,
+    ) {
         let a = menu.alpha();
         if a <= 0.004 {
             return;
         }
         let open = menu.open.value.clamp(0.0, 1.0);
-        let lift = -8.0 * (1.0 - open);
-        let card = D2D_RECT_F {
-            left: menu.rect.left,
-            top: menu.rect.top + lift,
-            right: menu.rect.right,
-            bottom: menu.rect.bottom + lift,
+        let k = if open < 1.0 && !crate::gui::motion::system_reduced() {
+            0.3 + 0.7 * open
+        } else {
+            1.0
         };
-        let r = menu_model::RADIUS;
-        let colors = MenuColors::new(cfg.notch.accent);
+        let (px, py) = menu.anchor;
+        unsafe {
+            t.SetTransform(&Matrix3x2 {
+                M11: k,
+                M22: k,
+                M31: px * (1.0 - k),
+                M32: py * (1.0 - k),
+                ..Default::default()
+            });
+        }
+        let lift = 0.0;
+        let card = d2d(menu.rect);
+        let r = (24.0 * cfg.dock.roundness.min(100) as f32 / 100.0).max(6.0);
+        let colors = MenuColors::new();
 
         // Soft shadow: a few widening, fading plates under the card.
-        let depth = self.pal.shadow_strength.max(0.6);
-        for i in 0..4 {
-            let grow = 2.0 + i as f32 * 3.0;
+        for i in 0..3 {
+            let grow = 1.0 + i as f32 * 2.0;
             let plate = D2D_RECT_F {
                 left: card.left - grow,
-                top: card.top - grow * 0.4,
+                top: card.top - grow + 3.0,
                 right: card.right + grow,
-                bottom: card.bottom + grow * 1.4,
+                bottom: card.bottom + grow + 3.0,
             };
-            let fall = 0.075 * (1.0 - i as f32 / 4.0) * depth;
-            self.fill_rrect(t, plate, r + grow, [0.0, 0.0, 0.0, fall * a]);
+            self.fill_rrect(t, plate, r + grow, [0.0, 0.0, 0.0, 0.1 * a]);
         }
 
-        // The card itself, with the Settings divider as its edge, drawn on
-        // the half pixel so the hairline stays crisp.
-        self.fill_rrect(t, card, r, theme::fade(colors.background, a));
-        let edge = D2D_RECT_F {
-            left: card.left + 0.5,
-            top: card.top + 0.5,
-            right: card.right - 0.5,
-            bottom: card.bottom - 0.5,
-        };
-        self.stroke_rrect(t, edge, r - 0.5, 1.0, theme::fade(colors.divider, a));
+        // The desktop behind the card, blurred, as in the Dock.
+        if may_capture {
+            let (x, y) = (origin.0 + card.left as i32, origin.1 + card.top as i32);
+            let (w, h) = (
+                (card.right - card.left) as i32,
+                (card.bottom - card.top) as i32,
+            );
+            if let Some((bitmap, sx, sy)) = self.backdrop.sample(t, x, y, w, h, 14) {
+                if let Ok(brush) = unsafe { t.CreateBitmapBrush(&bitmap, None, None) } {
+                    unsafe {
+                        brush.SetTransform(&Matrix3x2 {
+                            M11: sx,
+                            M22: sy,
+                            M31: card.left,
+                            M32: card.top,
+                            ..Default::default()
+                        });
+                        brush.SetOpacity(0.72 * a);
+                        t.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: card,
+                                radiusX: r,
+                                radiusY: r,
+                            },
+                            &brush,
+                        );
+                    }
+                }
+            }
+        }
+        let tint = 0.63 + cfg.dock.opacity.min(90) as f32 * 0.002;
+        self.fill_rrect(t, card, r, [0.08, 0.09, 0.12, tint * a]);
+        self.sheen(t, card, r, a);
 
         let menu_dy = lift;
         // The highlight, under the rows.
@@ -272,9 +304,9 @@ impl Painter {
             )
         });
         if hl_alpha > 0.004 {
-            let tone = if lit_danger { DANGER } else { cfg.notch.accent };
-            // The Settings accent wash (0.22), deeper while pressed.
-            let strength = if menu.pressed.is_some() { 0.36 } else { 0.22 };
+            let tone = if lit_danger { DANGER } else { WHITE };
+            // The Dock menu's white wash, deeper while pressed.
+            let strength = if menu.pressed.is_some() { 0.26 } else { 0.17 };
             let hl = menu.highlight();
             self.fill_rrect(
                 t,
@@ -323,7 +355,7 @@ impl Painter {
                     let tone = if *danger && lit_here {
                         DANGER
                     } else if lit_here {
-                        cfg.notch.accent
+                        WHITE
                     } else {
                         colors.text_secondary
                     };
@@ -364,11 +396,7 @@ impl Painter {
                     );
                     for (half, item) in [(0u8, first), (1u8, second)] {
                         let hot = lit.is_some_and(|s| s.row == index && s.half == half);
-                        let tone = if hot {
-                            cfg.notch.accent
-                        } else {
-                            colors.text_secondary
-                        };
+                        let tone = if hot { WHITE } else { colors.text_secondary };
                         let (from, to) = if half == 0 { (left, mid) } else { (mid, right) };
                         let centre = (from + to) * 0.5;
                         if let Some((layout, w, h)) =
@@ -395,6 +423,65 @@ impl Painter {
                 }
             }
             y += menu_model::ROW_H;
+        }
+        unsafe { t.SetTransform(&Matrix3x2::identity()) };
+    }
+
+    /// The Dock's bright lip: a faint wash down the card and a hairline
+    /// edge that is brightest along the top.
+    fn sheen(&self, t: &ID2D1DCRenderTarget, card: D2D_RECT_F, r: f32, a: f32) {
+        use windows::Win32::Graphics::Direct2D::{
+            Common::{D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F},
+            ID2D1LinearGradientBrush, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        };
+        let gradient = |values: [f32; 4]| -> Option<ID2D1LinearGradientBrush> {
+            let stops: Vec<_> = [0.0, 0.19, 0.72, 1.0]
+                .into_iter()
+                .zip(values)
+                .map(|(position, alpha)| D2D1_GRADIENT_STOP {
+                    position,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: alpha * a,
+                    },
+                })
+                .collect();
+            unsafe {
+                let stops = t
+                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                    .ok()?;
+                t.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F {
+                            x: card.left,
+                            y: card.top,
+                        },
+                        endPoint: D2D_POINT_2F {
+                            x: card.left,
+                            y: card.bottom,
+                        },
+                    },
+                    None,
+                    &stops,
+                )
+                .ok()
+            }
+        };
+        let shape = D2D1_ROUNDED_RECT {
+            rect: card,
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            if let Some(b) = gradient([0.14, 0.045, 0.005, 0.075]) {
+                t.FillRoundedRectangle(&shape, &b);
+            }
+            if let Some(b) = gradient([0.69, 0.29, 0.16, 0.38]) {
+                t.DrawRoundedRectangle(&shape, &b, 1.3, None);
+            }
         }
     }
 

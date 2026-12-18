@@ -2453,7 +2453,8 @@ impl AppConfig {
         let mut config = serde_json::from_str::<AppConfig>(content).ok()?;
         let fonts = config.migrate_font_defaults();
         let deck = config.notch.upgrade_deck();
-        Some((config, fonts || deck))
+        let dock = config.dock.migrate_sizes();
+        Some((config, fonts || deck || dock))
     }
 }
 

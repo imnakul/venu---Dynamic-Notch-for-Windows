@@ -20,8 +20,6 @@ pub const ROW_H: f32 = 30.0;
 pub const SEP_H: f32 = 9.0;
 /// Padding inside the card, around the rows.
 pub const PAD: f32 = 6.0;
-/// Card corner radius.
-pub const RADIUS: f32 = 12.0;
 /// Tallest a menu can be; the window frame reserves this much below the top.
 pub const MAX_H: f32 = 440.0;
 
@@ -170,6 +168,8 @@ pub fn place(anchor: (f32, f32), size: (f32, f32), frame: Rect) -> Rect {
 pub struct MenuView {
     pub rows: Vec<MenuRow>,
     pub rect: Rect,
+    /// Where the click was: the card grows out of this point.
+    pub anchor: (f32, f32),
     /// 0 closed, 1 open.
     pub open: Spring,
     pub closing: bool,
@@ -192,6 +192,7 @@ impl MenuView {
         Self {
             rows,
             rect,
+            anchor,
             // Quick and just under critical: it arrives with a soft settle.
             open: Spring::new(0.0, 420.0, 34.0),
             closing: false,
