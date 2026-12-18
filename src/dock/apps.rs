@@ -30,7 +30,22 @@ pub struct Item {
     pub pin: Option<usize>,
     pub windows: Vec<isize>,
 }
+const START: &str = "venu:start";
 impl Item {
+    pub fn start() -> Self {
+        Self {
+            path: START.into(),
+            target: START.into(),
+            name: "Start".into(),
+            icon: None,
+            pin: None,
+            system: false,
+            windows: vec![],
+        }
+    }
+    pub fn is_start(&self) -> bool {
+        self.path == START
+    }
     pub fn divider(&self) -> bool {
         self.path.is_empty()
     }
@@ -45,22 +60,28 @@ impl Item {
 
 pub type Pins = Vec<Option<String>>;
 pub struct Worker {
-    pub request: Sender<Pins>,
-    pub result: Receiver<(Pins, Vec<Item>)>,
+    pub request: Sender<(Pins, bool)>,
+    pub result: Receiver<(Pins, Vec<Item>, super::status::Indicators)>,
 }
 impl Worker {
     pub fn new() -> Self {
-        let (request, inbox) = mpsc::channel::<Pins>();
+        let (request, inbox) = mpsc::channel::<(Pins, bool)>();
         let (out, result) = mpsc::channel();
         std::thread::spawn(move || unsafe {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let mut cache = Roster::default();
             let mut mirror = super::pins::Mirror::default();
-            while let Ok(pins) = inbox.recv() {
+            while let Ok((pins, show_tray)) = inbox.recv() {
                 let mut apps = Vec::<(String, isize, Option<String>)>::new();
                 let _ = EnumWindows(Some(enumerate), LPARAM(&mut apps as *mut _ as isize));
-                let items = cache.merge(&pins, mirror.refresh(), &apps);
-                if out.send((pins, items)).is_err() {
+                let mut items = cache.merge(&pins, mirror.refresh(), &apps);
+                items.insert(0, Item::start());
+                let icons = if show_tray {
+                    super::status::Indicators::read()
+                } else {
+                    Default::default()
+                };
+                if out.send((pins, items, icons)).is_err() {
                     break;
                 }
             }

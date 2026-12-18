@@ -249,8 +249,8 @@ fn reject_incomplete_shell_items() {
 #[ignore = "reads the current user's taskbar"]
 fn mirror_probe() {
     let worker = super::apps::Worker::new();
-    worker.request.send(vec![]).unwrap();
-    let (_, items) = worker
+    worker.request.send((vec![], false)).unwrap();
+    let (_, items, _) = worker
         .result
         .recv_timeout(std::time::Duration::from_secs(12))
         .unwrap();
@@ -264,13 +264,17 @@ fn mirror_probe() {
         pins.iter().filter(|i| !i.windows.is_empty()).count()
     );
     let explorer = super::explorer();
-    worker.request.send(vec![Some(explorer), None]).unwrap();
-    let (_, local) = worker
+    worker
+        .request
+        .send((vec![Some(explorer), None], false))
+        .unwrap();
+    let (_, local, _) = worker
         .result
         .recv_timeout(std::time::Duration::from_secs(12))
         .unwrap();
-    assert_eq!(local[0].pin, Some(0));
-    assert!(local[1].divider());
+    assert!(local[0].is_start());
+    assert_eq!(local[1].pin, Some(0));
+    assert!(local[2].divider());
     eprintln!(
         "Mirrored after local Explorer pin: {}",
         local.iter().filter(|p| p.system).count()

@@ -146,10 +146,8 @@ impl Layer {
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         });
-        let mut ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED;
-        if tray {
-            ex |= WS_EX_TRANSPARENT;
-        }
+        let ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED;
+
         let hwnd = CreateWindowExW(
             ex,
             name,
@@ -167,7 +165,7 @@ impl Layer {
         if !tray {
             windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         }
-        let blur = !tray && exclude_from_capture(hwnd);
+        let blur = exclude_from_capture(hwnd);
         Ok(Self {
             hwnd,
             surface,
@@ -263,30 +261,6 @@ impl Layer {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
         Ok(())
-    }
-    // A translucent surround only. Explorer still owns every pixel of input.
-    pub unsafe fn tray(&mut self, area: RECT, cfg: &Config) -> Result<()> {
-        let size = SIZE {
-            cx: area.right - area.left,
-            cy: area.bottom - area.top,
-        };
-        let t = self.begin(size)?;
-        let r = round(
-            rect(1., 2., size.cx as f32 - 2., size.cy as f32 - 4.),
-            radius(size.cy as f32 - 4., cfg.roundness),
-        );
-        let b = t.CreateSolidColorBrush(&color(1., 0.075), None)?;
-        t.FillRoundedRectangle(&r, &b);
-        b.SetColor(&color(1., 0.24));
-        t.DrawRoundedRectangle(&r, &b, 1., None);
-        t.EndDraw(None, None)?;
-        self.present(
-            POINT {
-                x: area.left,
-                y: area.top,
-            },
-            size,
-        )
     }
     pub unsafe fn draw(
         &mut self,
@@ -420,7 +394,25 @@ impl Layer {
                 b.SetColor(&color(1., 0.31));
                 t.DrawRoundedRectangle(&tile, &b, 1., None);
             }
-            if let Some(bitmap) = &self.icons[i] {
+            if item.is_start() {
+                let k = side * 0.34;
+                let cy = (r.top + r.bottom) * 0.5;
+                let gap = side * 0.022;
+                b.SetColor(&D2D1_COLOR_F {
+                    r: 0.11,
+                    g: 0.67,
+                    b: 1.,
+                    a: if pressed == Some(i) { 0.6 } else { 1. },
+                });
+                for x in [cx - k, cx + gap] {
+                    for y in [cy - k, cy + gap] {
+                        t.FillRoundedRectangle(
+                            &round(rect(x, y, k - gap, k - gap), side * 0.018),
+                            &b,
+                        );
+                    }
+                }
+            } else if let Some(bitmap) = &self.icons[i] {
                 let dims = bitmap.GetSize();
                 let k = side * if cfg.icon_backgrounds { 0.79 } else { 1. }
                     / dims.width.max(dims.height).max(1.);

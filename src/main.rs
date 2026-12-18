@@ -238,6 +238,10 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--dock-taskbar-guard")) {
+        dock::taskbar::run_guard();
+        return;
+    }
     startup_log::install_panic_hook();
 
     // Immediately detach console when launched from Windows Explorer

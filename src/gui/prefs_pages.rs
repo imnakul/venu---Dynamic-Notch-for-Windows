@@ -175,7 +175,7 @@ impl SettingsApp {
         changed |= Self::feature_switch(
             ui,
             "Dock",
-            Some("Pinned items and open apps above the Windows taskbar."),
+            Some("Replace the Windows taskbar with Start, pins and open apps."),
             &mut d.enabled,
         );
         *cx.changed |= changed;
@@ -186,8 +186,8 @@ impl SettingsApp {
         let mut changed = false;
         changed |= Self::feature_switch(
             ui,
-            "Glass tray",
-            Some("Frame the Windows clock and tray. Their controls stay in place."),
+            "Clock and system tray",
+            Some("Show a separate glass panel for the time, date and system controls."),
             &mut d.tray,
         );
         changed |= Self::feature_switch(

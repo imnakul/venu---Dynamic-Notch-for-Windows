@@ -93,7 +93,7 @@ fn dock_probe() {
         eprintln!(
             "process {} tray {:?} refresh {}",
             std::process::id(),
-            tray_bounds(),
+            taskbar::covered(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)),
             crate::frame_rate::screen_hz(0)
         );
         // Match the app with an existing notch renderer before measuring the Dock.
@@ -141,6 +141,7 @@ fn dock_probe() {
                 item.icon = shelf::icon_for(path, 96).map(Arc::new);
             }
         }
+        items.insert(0, Item::start());
         let timer = crate::frame_rate::FrameTimer::new();
         let rate = crate::frame_rate::screen_hz(0).clamp(60, 240);
         let interval = crate::frame_rate::frame_interval(rate);
@@ -213,30 +214,10 @@ fn dock_probe() {
                 .filter(|&&v| v > interval.as_micros())
                 .count()
         );
-        let mut tray = Layer::new(true).unwrap();
-        tray.tray(
-            RECT {
-                left: -30000,
-                top: -30000,
-                right: -29780,
-                bottom: -29952,
-            },
-            &cfg,
-        )
-        .unwrap();
-        tray.surface.read_rgba(220, 48, &mut data);
-        image::save_buffer(
-            out("venu-dock-tray.png"),
-            &data,
-            220,
-            48,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let mut g = gpu::Gpu::new().unwrap();
         g.set_area(-30000, -30000, 1280, 720).unwrap();
-        let img = items[0].icon.as_ref().unwrap();
+        let img = items[1].icon.as_ref().unwrap();
         let rows: Vec<_> = (0..65)
             .map(|i| (0., 1280., i as f64 * 720. / 64.))
             .collect();
@@ -248,8 +229,8 @@ fn dock_probe() {
         eprintln!("idle window begins");
         let worker = Worker::new();
         for i in 0..6 {
-            worker.request.send(cfg.pins.clone()).unwrap();
-            let (_, apps) = worker.result.recv_timeout(Duration::from_secs(5)).unwrap();
+            worker.request.send((cfg.pins.clone(), true)).unwrap();
+            let (_, apps, _) = worker.result.recv_timeout(Duration::from_secs(5)).unwrap();
             if i == 0 {
                 eprintln!(
                     "{} slots, {} running",
@@ -299,8 +280,11 @@ fn reservation_probe() {
 #[ignore = "requires Photos to be open"]
 fn taskbar_window_probe() {
     let worker = Worker::new();
-    worker.request.send(Config::default().pins).unwrap();
-    let (_, items) = worker
+    worker
+        .request
+        .send((Config::default().pins, false))
+        .unwrap();
+    let (_, items, _) = worker
         .result
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
@@ -344,6 +328,52 @@ fn settings_probe() {
         assert!(apps::app_path_for(layer.hwnd, Some(window)).is_none());
         assert!(apps::app_path_for(window, Some(window)).is_some());
         assert!(apps::app_path_for(window, None).is_none());
+        // Exercise the same down/up queue as the real Dock, without sending
+        // mouse events to a user's app or taking over the Windows taskbar.
+        let shared = RwLock::new(AppConfig::default());
+        let mut dock = Dock::new().unwrap();
+        dock.cfg.genie = false;
+        dock.cfg.tray = false;
+        dock.area = RECT {
+            left: -32000,
+            top: -32000,
+            right: -30000,
+            bottom: -30000,
+        };
+        let mut example = sample().remove(0);
+        example.windows = vec![window.0 as isize];
+        dock.items = vec![Item::start(), example];
+        dock.lifts = vec![0.; 2];
+        let frame = |dock: &mut Dock| {
+            dock.refresh = Some(Instant::now());
+            dock.tick(&shared, 1. / 60.);
+        };
+        frame(&mut dock);
+        let icon = Dock::icon_rect(dock.layout.as_ref().unwrap(), 1);
+        let pos = POINT {
+            x: (icon.left + icon.right) / 2,
+            y: (icon.top + icon.bottom) / 2,
+        };
+        let _ = ShowWindow(window, SW_SHOWMINNOACTIVE);
+        assert!(IsIconic(window).as_bool());
+        INPUT.with(|q| {
+            q.borrow_mut().extend([
+                (WM_LBUTTONDOWN, pos),
+                (WM_LBUTTONUP, pos),
+                (WM_CAPTURECHANGED, pos),
+            ])
+        });
+        frame(&mut dock);
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+        assert!(dock.popup.is_none());
+        assert!(!IsIconic(window).as_bool(), "one click restores the app");
+        INPUT.with(|q| q.borrow_mut().push((WM_RBUTTONUP, pos)));
+        frame(&mut dock);
+        assert!(dock.popup.is_some(), "only right-click opens the menu");
+        drop(dock);
         let _ = ShowWindow(window, SW_HIDE);
         assert!(apps::app_path_for(window, Some(window)).is_none());
         let _ = DestroyWindow(window);
@@ -366,29 +396,4 @@ fn shape_and_snow_preferences_round_trip() {
         serde_json::from_str::<Config>(&serde_json::to_string(&edited).unwrap()).unwrap(),
         edited
     );
-}
-
-#[test]
-fn tray_frame_does_not_paint_a_full_width_or_hidden_bar() {
-    let screen = RECT {
-        left: 0,
-        top: 0,
-        right: 2560,
-        bottom: 1440,
-    };
-    let tray = RECT {
-        left: 2340,
-        top: 1392,
-        ..screen
-    };
-    assert!(valid_tray(tray, screen));
-    assert!(!valid_tray(RECT { left: 0, ..tray }, screen));
-    assert!(!valid_tray(
-        RECT {
-            top: 1439,
-            bottom: 1487,
-            ..tray
-        },
-        screen
-    ));
 }

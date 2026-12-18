@@ -4,7 +4,7 @@ use windows::{
     core::w,
     Win32::{
         Foundation::*,
-        Graphics::Gdi::MONITORINFO,
+        Graphics::Gdi::{MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -34,7 +34,7 @@ pub fn release() {
 
 #[derive(Default)]
 pub struct Reservation {
-    requested: Option<(RECT, i32, HWND)>,
+    requested: Option<(RECT, i32, HWND, i32)>,
     granted: RECT,
 }
 impl Drop for Reservation {
@@ -49,9 +49,10 @@ impl Reservation {
         let monitor = info.rcMonitor;
         let height = ((size.clamp(32, 72) as f32 * 1.63 + 8.) * scale).ceil() as i32;
         let shell = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
-        let key = (monitor, height, shell);
+        let covered = super::taskbar::covered(MonitorFromRect(&monitor, MONITOR_DEFAULTTONEAREST));
+        let key = (monitor, height, shell, covered);
         let changed = CHANGED.swap(false, Ordering::Relaxed);
-        if self.requested.is_some_and(|(_, _, last)| last != shell) {
+        if self.requested.is_some_and(|(_, _, last, _)| last != shell) {
             release();
             self.requested = None;
         }
@@ -68,7 +69,8 @@ impl Reservation {
                 ..monitor
             };
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
-            data.rc.top = data.rc.bottom - height;
+            let bottom = bottom_edge(monitor.bottom, data.rc.bottom, covered);
+            data.rc.top = (bottom - height).min(data.rc.bottom - 1);
             // Do not resend SETPOS for the position-change notification we generated.
             if self.requested != Some(key)
                 || data.rc != self.granted
@@ -80,7 +82,23 @@ impl Reservation {
             }
         }
         // rcWork already excludes our strip from the second refresh onward.
-        area.bottom = self.granted.bottom;
+        area.bottom = bottom_edge(monitor.bottom, self.granted.bottom, covered);
         area
     }
+}
+
+fn bottom_edge(edge: i32, granted: i32, covered: i32) -> i32 {
+    if covered > 0 && (0..=covered + 2).contains(&(edge - granted)) {
+        edge
+    } else {
+        granted
+    }
+}
+
+#[test]
+fn shares_only_the_hidden_taskbars_space() {
+    assert_eq!(bottom_edge(1440, 1392, 48), 1440);
+    assert_eq!(bottom_edge(1440, 1438, 48), 1440);
+    assert_eq!(bottom_edge(1440, 1392, 0), 1392);
+    assert_eq!(bottom_edge(1440, 1310, 48), 1310);
 }

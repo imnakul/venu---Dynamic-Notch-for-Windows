@@ -1,5 +1,4 @@
-//! Non-activating Dock menu. Keep the active app in front so a direct
-//! double-click can still minimize it. Reuse the Dock's native glass surface.
+//! A non-activating right-click menu using the Dock's glass surface.
 use super::{
     apps::Item,
     pins, recent,
@@ -7,10 +6,7 @@ use super::{
     shelf, Config, Layer,
 };
 use crate::notch::text::TextEngine;
-use std::{
-    sync::mpsc::{Receiver, TryRecvError},
-    time::Instant,
-};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use windows::{
     core::Result,
     Win32::{
@@ -58,8 +54,6 @@ impl Row {
 
 pub struct Popup {
     pub index: Option<usize>,
-    pub opened: Instant,
-    pub left: bool,
     pub layer: Layer,
     pub at: POINT,
     pub size: SIZE,
@@ -90,7 +84,6 @@ impl Popup {
     pub unsafe fn new(
         item: Option<&Item>,
         index: Option<usize>,
-        left: bool,
         anchor: POINT,
         area: RECT,
         scale: f32,
@@ -101,7 +94,10 @@ impl Popup {
         let mut history = None;
         let mut title = "Dock".to_owned();
         let mut owners = Vec::new();
-        if let Some(app) = item.filter(|a| !a.divider()) {
+        if item.is_some_and(Item::is_start) {
+            title = "Start".into();
+            rows.push(Row::new("Open Start", "\u{e8a7}", Direct));
+        } else if let Some(app) = item.filter(|a| !a.divider()) {
             title = app.name.clone();
             owners = app
                 .windows
@@ -180,8 +176,6 @@ impl Popup {
         let layer = Layer::new(false)?;
         let mut popup = Self {
             index,
-            opened: Instant::now(),
-            left,
             layer,
             at: POINT::default(),
             size: SIZE::default(),
@@ -228,12 +222,6 @@ impl Popup {
             && p.x < self.at.x + self.size.cx
             && p.y >= self.at.y
             && p.y < self.at.y + self.size.cy
-    }
-    pub fn double(&self, hit: Option<usize>) -> bool {
-        self.left
-            && hit == self.index
-            && hit.is_some()
-            && self.opened.elapsed().as_millis() <= unsafe { GetDoubleClickTime() } as u128
     }
     fn hit(&self, p: POINT) -> Option<usize> {
         if !self.contains(p) {
@@ -456,7 +444,6 @@ fn popup_probe() {
         let mut menu = Popup::new(
             Some(&app),
             Some(0),
-            true,
             POINT {
                 x: -29980,
                 y: -29000,
@@ -479,8 +466,6 @@ fn popup_probe() {
         let cfg = Config::default();
         menu.update(POINT::default(), &cfg).unwrap();
         assert_eq!(menu.at.x, area.left);
-        assert!(menu.double(Some(0)));
-        assert!(!menu.double(Some(1)));
         let p = POINT {
             x: menu.at.x + 32,
             y: menu.at.y + 72,

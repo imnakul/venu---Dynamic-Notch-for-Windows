@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-18 — Windows taskbar replacement (docs/specs/dock.md)
+
+- Hide the Windows taskbar even at the screen edge. Put Start first and keep system controls and a larger clock separate from the magnifying icons.
+- Left-click acts on the app immediately. Access the glass menu only by right-clicking. This supersedes the original click assignment below.
+
 ## 2026-12-18 — Dock menus and glass (docs/specs/dock.md)
 
 - Single-click opens app controls. Double-click preserves quick access to the original action. Recent files are read from Windows on demand.

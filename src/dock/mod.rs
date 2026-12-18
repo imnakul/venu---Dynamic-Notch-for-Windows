@@ -1,4 +1,4 @@
-//! Standalone, opt-in companion to the Windows taskbar.
+//! Opt-in Windows taskbar replacement with separate system controls.
 mod apps;
 mod genie;
 mod gpu;
@@ -6,6 +6,8 @@ mod menu;
 mod pins;
 mod recent;
 mod render;
+mod status;
+pub(crate) mod taskbar;
 mod watch;
 mod work_area;
 pub(crate) use watch::note_open;
@@ -179,7 +181,7 @@ impl Manager {
         let index = cfg.notch.monitor_index;
         if dock.cfg != cfg.dock || dock.index != index {
             dock.dirty = true;
-            if dock.cfg.roundness != cfg.dock.roundness {
+            if dock.cfg.roundness != cfg.dock.roundness || dock.cfg.opacity != cfg.dock.opacity {
                 dock.tray = None;
             }
             dock.cfg = cfg.dock.clone();
@@ -197,10 +199,12 @@ impl Manager {
     }
 }
 struct Dock {
+    guard: taskbar::Guard,
     reservation: work_area::Reservation,
     layer: Layer,
-    tray: Option<(Layer, RECT)>,
-    tray_check: Option<Instant>,
+    tray: Option<status::Panel>,
+    icons: status::Indicators,
+    slots: RECT,
     last_front: HWND,
     settled: bool,
     last_pointer: POINT,
@@ -224,46 +228,16 @@ struct Dock {
     watch: watch::Watch,
 }
 
-unsafe fn tray_bounds() -> Option<RECT> {
-    let task = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
-    let notify = FindWindowExW(task, None, w!("TrayNotifyWnd"), None).ok()?;
-    if !IsWindowVisible(notify).as_bool() {
-        return None;
-    }
-    let mut r = RECT::default();
-    GetWindowRect(notify, &mut r).ok()?;
-    if r.right - r.left < 32 || r.bottom - r.top < 12 {
-        return None;
-    }
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !GetMonitorInfoW(MonitorFromWindow(task, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
-        return None;
-    }
-    // Explorer can report transient bounds during auto-hide and monitor
-    // changes. Never stretch the tray frame over the entire work area.
-    valid_tray(r, info.rcMonitor).then_some(r)
-}
-
-fn valid_tray(r: RECT, screen: RECT) -> bool {
-    r.left >= screen.left
-        && r.right <= screen.right
-        && r.top >= screen.top
-        && r.bottom <= screen.bottom
-        && r.right - r.left <= (screen.right - screen.left) / 2
-        && r.bottom - r.top <= (screen.bottom - screen.top) / 4
-}
-
 impl Dock {
     unsafe fn new() -> windows::core::Result<Self> {
         INPUT.with(|q| q.borrow_mut().clear());
         Ok(Self {
+            guard: Default::default(),
             reservation: Default::default(),
             layer: Layer::new(false)?,
             tray: None,
-            tray_check: None,
+            icons: Default::default(),
+            slots: Default::default(),
             last_front: HWND::default(),
             settled: false,
             last_pointer: POINT::default(),
@@ -290,6 +264,7 @@ impl Dock {
 
     unsafe fn refresh(&mut self) {
         self.refresh = Some(Instant::now());
+        self.guard.refresh();
         let monitors = window::monitor_rects();
         if let Some(r) = monitors.get(self.index).or(monitors.first()) {
             let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
@@ -326,9 +301,13 @@ impl Dock {
             self.last_front = front;
             self.dirty = true;
         }
-        self.tray_check = None;
+
         if !self.waiting && !hide {
-            self.waiting = self.worker.request.send(self.cfg.pins.clone()).is_ok();
+            self.waiting = self
+                .worker
+                .request
+                .send((self.cfg.pins.clone(), self.cfg.tray))
+                .is_ok();
         }
     }
 
@@ -348,7 +327,7 @@ impl Dock {
         {
             self.genie.reveal(hwnd, origin);
         }
-        let mut anim = self.genie.tick(enabled, front, |hwnd| {
+        let anim = self.genie.tick(enabled, front, |hwnd| {
             let l = self.layout.as_ref()?;
             let i = self
                 .items
@@ -356,30 +335,6 @@ impl Dock {
                 .position(|item| item.windows.contains(&(hwnd.0 as isize)))?;
             Some(Self::icon_rect(l, i))
         });
-        if self.cfg.tray && !self.hidden {
-            if self
-                .tray_check
-                .is_none_or(|t| t.elapsed().as_millis() >= 32)
-            {
-                self.tray_check = Some(Instant::now());
-                if let Some(r) = tray_bounds() {
-                    if self.tray.is_none() {
-                        self.tray = Layer::new(true).ok().map(|layer| (layer, RECT::default()));
-                    }
-                    if let Some((layer, prev)) = &mut self.tray {
-                        if *prev != r && layer.tray(r, &self.cfg).is_ok() {
-                            *prev = r;
-                            anim = true;
-                            self.tray_check = None;
-                        }
-                    }
-                } else {
-                    self.tray = None;
-                }
-            }
-        } else {
-            self.tray = None;
-        }
         let paths = DROPS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         if !paths.is_empty() {
             self.edit(shared, |cfg| {
@@ -390,7 +345,8 @@ impl Dock {
         }
 
         if self.press.is_none() {
-            if let Ok((pins, items)) = self.worker.result.try_recv() {
+            if let Ok((pins, items, icons)) = self.worker.result.try_recv() {
+                self.icons = icons;
                 self.waiting = false;
                 if enabled && pins == self.cfg.pins {
                     self.watch.sync(&items);
@@ -416,6 +372,37 @@ impl Dock {
                 }
             }
         }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mut slots = self.area;
+        if self.cfg.tray && !self.hidden && self.area.right > self.area.left {
+            if self.tray.is_none() {
+                self.tray = status::Panel::new().ok();
+            }
+            if let Some(panel) = &mut self.tray {
+                if let Ok(edge) = panel.update(
+                    self.area,
+                    self.scale,
+                    &self.cfg,
+                    self.icons,
+                    shared.read().notch.clock_24h,
+                    p,
+                ) {
+                    // Preserve centering until the magnified Dock needs the room.
+                    let gap = self.area.right - edge;
+                    slots.right = edge;
+                    let desired =
+                        (self.items.len() as f32 * 1.22 + 2.8) * self.cfg.size as f32 * self.scale;
+                    slots.left += (slots.right - slots.left - desired.ceil() as i32).clamp(0, gap);
+                }
+            }
+        } else {
+            self.tray = None;
+        }
+        if slots != self.slots {
+            self.slots = slots;
+            self.dirty = true;
+        }
         let input = INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()));
         if self.hidden || self.items.is_empty() || self.area.right <= self.area.left {
             if self.dirty {
@@ -424,8 +411,6 @@ impl Dock {
             }
             return anim;
         }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
         let wheel = WHEEL.with(|v| v.replace(0));
         if let Some(menu) = &mut self.popup {
             if wheel != 0 && menu.contains(p) {
@@ -433,6 +418,11 @@ impl Dock {
             }
         }
         for (msg, pos) in input {
+            if self.press.is_none() && self.tray.as_mut().is_some_and(|t| t.input(msg, pos)) {
+                self.popup = None;
+                self.dirty = true;
+                continue;
+            }
             if let Some(menu) = &mut self.popup {
                 if menu.contains(pos) {
                     if msg == WM_LBUTTONDOWN {
@@ -465,18 +455,12 @@ impl Dock {
                                 });
                             }
                         } else if hit == Some(i) || (from.x == pos.x && from.y == pos.y) {
-                            if self.popup.as_ref().is_some_and(|m| m.double(Some(i))) {
-                                self.popup = None;
-                                self.activate(i);
-                            } else if self.popup.as_ref().is_some_and(|m| m.index == Some(i)) {
-                                self.popup = None;
-                            } else {
-                                self.show_menu(Some(i), pos, true);
-                            }
+                            self.popup = None;
+                            self.activate(i);
                         }
                     }
                 }
-                WM_RBUTTONUP => self.show_menu(hit, pos, false),
+                WM_RBUTTONUP => self.show_menu(hit, pos),
                 _ => self.press = None,
             }
         }
@@ -497,7 +481,7 @@ impl Dock {
         }
 
         let base = self.cfg.size.clamp(32, 72) as f32;
-        let resting = Layout::new(&self.items, self.area, base, self.scale, &[]);
+        let resting = Layout::new(&self.items, self.slots, base, self.scale, &[]);
         let mut moving = false;
         for (i, v) in self.lifts.iter_mut().enumerate() {
             let r = resting.rects[i];
@@ -519,7 +503,7 @@ impl Dock {
             }
         }
         if self.dirty || self.selected != hit {
-            let layout = Layout::new(&self.items, self.area, base, self.scale, &self.lifts);
+            let layout = Layout::new(&self.items, self.slots, base, self.scale, &self.lifts);
             self.selected = layout.hit(p);
             if self
                 .layer
@@ -551,6 +535,10 @@ impl Dock {
 
     unsafe fn activate(&mut self, i: usize) {
         let item = &self.items[i];
+        if item.is_start() {
+            status::start();
+            return;
+        }
         if item.divider() {
             return;
         }
@@ -576,7 +564,7 @@ impl Dock {
             bottom: l.at.y + r.bottom as i32,
         }
     }
-    unsafe fn show_menu(&mut self, hit: Option<usize>, pos: POINT, left: bool) {
+    unsafe fn show_menu(&mut self, hit: Option<usize>, pos: POINT) {
         let Some(layout) = self.layout.as_ref() else {
             return;
         };
@@ -593,8 +581,7 @@ impl Dock {
             x,
             y: layout.at.y + top as i32 - (7. * self.scale) as i32,
         };
-        // Keep the magnified slots still under the pointer for the second
-        // click, but remove the pressed tint and the tooltip behind the menu.
+        // Keep the slots still and remove the tooltip while the menu is open.
         if self
             .layer
             .draw(layout, &self.items, &self.cfg, None, None)
@@ -605,7 +592,6 @@ impl Dock {
         self.popup = menu::Popup::new(
             hit.map(|i| &self.items[i]),
             hit,
-            left,
             anchor,
             self.area,
             self.scale,

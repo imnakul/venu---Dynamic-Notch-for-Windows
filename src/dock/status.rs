@@ -1,0 +1,483 @@
+//! Separate, non-magnifying system controls. Explorer owns the flyouts.
+use super::{
+    render::{color, radius, rect, round},
+    Config, Layer,
+};
+use crate::notch::{text::TextEngine, toggles};
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::{
+    core::{w, Result, VARIANT},
+    Networking::Connectivity::NetworkInformation,
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+        },
+        System::{Com::*, Power::*, SystemInformation::GetLocalTime},
+        UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+fn shortcut(key: Option<VIRTUAL_KEY>) {
+    unsafe {
+        if [VK_LWIN, VK_RWIN, VK_CONTROL, VK_MENU, VK_SHIFT]
+            .iter()
+            .any(|k| GetAsyncKeyState(k.0 as i32) < 0)
+        {
+            return;
+        }
+        let event = |vk, flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let mut events = vec![event(VK_LWIN, KEYBD_EVENT_FLAGS(0))];
+        if let Some(vk) = key {
+            events.extend([event(vk, KEYBD_EVENT_FLAGS(0)), event(vk, KEYEVENTF_KEYUP)]);
+        }
+        events.push(event(VK_LWIN, KEYEVENTF_KEYUP));
+        SendInput(&events, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+pub fn start() {
+    shortcut(None)
+}
+
+fn overflow_name(name: &str) -> bool {
+    [
+        "Show hidden icons",
+        "Show hidden icons Hide",
+        "Show hidden icons Show",
+    ]
+    .iter()
+    .any(|value| name.eq_ignore_ascii_case(value))
+}
+
+#[test]
+fn recognize_expanded_and_collapsed_overflow() {
+    assert!(overflow_name("Show Hidden Icons"));
+    assert!(overflow_name("Show Hidden Icons Hide"));
+    assert!(!overflow_name("Tray Input Indicator English"));
+}
+
+// Use the system button, never replay a click at a guessed screen position.
+unsafe fn chevron(uia: &IUIAutomation) -> Result<IUIAutomationElement> {
+    let task = FindWindowW(w!("Shell_TrayWnd"), None)?;
+    let root = uia.ElementFromHandle(task)?;
+    // On Windows 11, the input switcher and the overflow arrow both use
+    // SystemTray.NormalButton / SystemTrayIcon. Never just pick the first.
+    let buttons = uia.CreatePropertyCondition(
+        UIA_ClassNamePropertyId,
+        &VARIANT::from("SystemTray.NormalButton"),
+    )?;
+    let items = root.FindAll(TreeScope_Descendants, &buttons)?;
+    for i in 0..items.Length()? {
+        let button = items.GetElement(i)?;
+        // Explorer appends " Hide" to the accessible name while the flyout is open.
+        if button.CurrentAutomationId()? == "SystemTrayIcon"
+            && overflow_name(&button.CurrentName()?.to_string())
+        {
+            return Ok(button);
+        }
+    }
+    for class in [
+        "SystemTray.ChevronIconView",
+        "SystemTray.ChevronIcon",
+        "SystemTray.OverflowButton",
+    ] {
+        let condition =
+            uia.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from(class))?;
+        if let Ok(button) = root.FindFirst(TreeScope_Descendants, &condition) {
+            return Ok(button);
+        }
+    }
+    // Classic Explorer uses a normal button in the notification area.
+    let tray = FindWindowExW(task, None, w!("TrayNotifyWnd"), None)?;
+    let button = FindWindowExW(tray, None, w!("Button"), None)?;
+    uia.ElementFromHandle(button)
+}
+pub(super) unsafe fn invoke() -> Result<()> {
+    let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+    let button = chevron(&uia)?;
+    let invoke: IUIAutomationInvokePattern = button.GetCurrentPatternAs(UIA_InvokePatternId)?;
+    invoke.Invoke()
+}
+fn overflow() {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned=std::thread::Builder::new()
+        .name("Dock tray".into())
+        .spawn(||unsafe {
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let opened = com.is_ok() && invoke().is_ok();
+            if com.is_ok() {CoUninitialize();}
+            if !opened {
+                let _ = MessageBoxW(
+                    None,
+                    w!("Venu couldn’t find the hidden icons button. Check the hidden icon menu in Windows taskbar settings."),
+                    w!("Venu Dock"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Indicators {
+    network: Option<bool>,
+    sound: Option<bool>,
+    battery: Option<u8>,
+}
+impl Indicators {
+    pub fn read() -> Self {
+        let network = NetworkInformation::GetInternetConnectionProfile()
+            .and_then(|p| p.IsWlanConnectionProfile())
+            .ok();
+        let mut power = SYSTEM_POWER_STATUS::default();
+        let battery = (unsafe { GetSystemPowerStatus(&mut power) }.is_ok()
+            && power.BatteryFlag & 128 == 0
+            && power.BatteryLifePercent <= 100)
+            .then_some(power.BatteryLifePercent);
+        Self {
+            network,
+            sound: toggles::states().sound,
+            battery,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Control {
+    Tray,
+    Quick,
+    Clock,
+}
+impl Control {
+    fn open(self) {
+        match self {
+            Self::Tray => overflow(),
+            Self::Quick => shortcut(Some(VK_A)),
+            Self::Clock => shortcut(Some(VK_N)),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct View {
+    at: POINT,
+    size: SIZE,
+    scale: f32,
+    minute: [u16; 5],
+    h24: bool,
+    icons: Indicators,
+    hover: Option<Control>,
+    pressed: Option<Control>,
+}
+impl View {
+    fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
+        let now = unsafe { GetLocalTime() };
+        let width = if icons.battery.is_some() { 284. } else { 240. };
+        let scale = scale
+            .min((area.right - area.left) as f32 * 0.45 / width)
+            .max(0.1);
+        let base = cfg.size.clamp(32, 72) as f32;
+        let size = SIZE {
+            cx: (width * scale).ceil() as i32,
+            cy: (base * 1.48).clamp(50., 76.).mul_add(scale, 2.).round() as i32,
+        };
+        let at = POINT {
+            x: area.right - size.cx - (10. * scale) as i32,
+            y: area.bottom - size.cy - ((base * 0.15 + 4.) * scale) as i32 + 1,
+        };
+        Self {
+            at,
+            size,
+            scale,
+            minute: [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute],
+            h24,
+            icons,
+            hover: None,
+            pressed: None,
+        }
+    }
+    fn split(&self) -> f32 {
+        self.size.cx as f32 - 126. * self.scale
+    }
+    fn hit(&self, p: POINT) -> Option<Control> {
+        let x = p.x - self.at.x;
+        let y = p.y - self.at.y;
+        if x < 0 || x >= self.size.cx || y < 0 || y >= self.size.cy {
+            return None;
+        }
+        Some(if (x as f32) < 44. * self.scale {
+            Control::Tray
+        } else if (x as f32) < self.split() {
+            Control::Quick
+        } else {
+            Control::Clock
+        })
+    }
+}
+
+pub struct Panel {
+    layer: Layer,
+    last: Option<View>,
+    pressed: Option<Control>,
+}
+impl Panel {
+    pub unsafe fn new() -> Result<Self> {
+        Ok(Self {
+            layer: Layer::new(true)?,
+            last: None,
+            pressed: None,
+        })
+    }
+    pub unsafe fn update(
+        &mut self,
+        area: RECT,
+        s: f32,
+        cfg: &Config,
+        icons: Indicators,
+        h24: bool,
+        p: POINT,
+    ) -> Result<i32> {
+        let mut v = View::new(area, s, cfg, icons, h24);
+        let edge = v.at.x - (10. * s) as i32;
+        v.hover = v.hit(p);
+        v.pressed = self.pressed;
+        if self.last.as_ref() != Some(&v) {
+            self.draw(&v, cfg)?;
+            self.last = Some(v);
+        }
+        Ok(edge)
+    }
+    pub fn input(&mut self, msg: u32, p: POINT) -> bool {
+        let hit = self.last.as_ref().and_then(|v| v.hit(p));
+        if msg == WM_LBUTTONUP && self.pressed.is_some() {
+            if let Some(action) = self.pressed.take().filter(|c| Some(*c) == hit) {
+                action.open();
+            }
+            return true;
+        }
+        if msg == WM_CAPTURECHANGED {
+            self.pressed = None;
+            return false;
+        }
+        if hit.is_none() {
+            return false;
+        }
+        if msg == WM_LBUTTONDOWN {
+            self.pressed = hit;
+        }
+        true
+    }
+    unsafe fn draw(&mut self, v: &View, cfg: &Config) -> Result<()> {
+        let s = v.scale;
+        let w = v.size.cx as f32;
+        let h = v.size.cy as f32;
+        let t = self.layer.begin(v.size)?;
+        let b = t.CreateSolidColorBrush(&color(1., 0.18), None)?;
+        let r = round(rect(1., 1., w - 2., h - 2.), radius(h - 2., cfg.roundness));
+        self.layer.glass(
+            &t,
+            v.at,
+            v.size,
+            &r,
+            (cfg.opacity.clamp(36, 90) as f32) / 100.,
+        )?;
+        let split = v.split();
+        let mid = h * 0.5;
+        let a = 44. * s;
+        if let Some(hit) = v.hover {
+            let (x, end) = match hit {
+                Control::Tray => (6. * s, a),
+                Control::Quick => (a, split - 3. * s),
+                Control::Clock => (split + 3. * s, w - 6. * s),
+            };
+            b.SetColor(&color(
+                1.,
+                if v.pressed == Some(hit) { 0.19 } else { 0.095 },
+            ));
+            t.FillRoundedRectangle(
+                &round(
+                    rect(x, mid - 20. * s, end - x, 40. * s),
+                    radius(40. * s, cfg.roundness),
+                ),
+                &b,
+            );
+        }
+        b.SetColor(&color(1., 0.25));
+        t.FillRectangle(&rect(split, mid - 17. * s, s, 34. * s), &b);
+        let engine = &self.layer.text;
+        let text = |value: &str, font: &str, pt: f32, x: f32, cy: f32, alpha: f32| -> Result<()> {
+            let fmt = engine.format(
+                font,
+                pt * s,
+                if font == "Segoe UI" {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_NORMAL
+                },
+            )?;
+            let l = engine.layout(value, &fmt, 128. * s, 34. * s)?;
+            let (width, height) = TextEngine::measure(&l);
+            b.SetColor(&color(1., alpha));
+            t.DrawTextLayout(
+                D2D_POINT_2F {
+                    x: x - width * 0.5,
+                    y: cy - height * 0.5,
+                },
+                &l,
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+            Ok(())
+        };
+        let glyphs = "Segoe MDL2 Assets";
+        text("\u{e70e}", glyphs, 14., 25. * s, mid, 1.)?;
+        text(
+            match v.icons.network {
+                Some(true) => "\u{e701}",
+                Some(false) => "\u{e839}",
+                None => "\u{e774}",
+            },
+            glyphs,
+            19.,
+            60. * s,
+            mid,
+            1.,
+        )?;
+        text(
+            toggles::Toggle::Sound.glyph(v.icons.sound != Some(false)),
+            glyphs,
+            19.,
+            91. * s,
+            mid,
+            1.,
+        )?;
+        if let Some(level) = v.icons.battery {
+            text(&format!("{level}%"), "Segoe UI", 14., 131. * s, mid, 1.)?;
+        }
+        let x = (split + w) * 0.5 - 2. * s;
+        let [year, month, day, h, minute] = v.minute;
+
+        let clock = if v.h24 {
+            format!("{h:02}:{:02}", minute)
+        } else {
+            format!(
+                "{}:{:02} {}",
+                (h + 11) % 12 + 1,
+                minute,
+                if h < 12 { "AM" } else { "PM" }
+            )
+        };
+        let months = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let date = format!("{} {} {}", day, months[month as usize - 1], year);
+        text(&clock, "Segoe UI", 21., x, mid - 9. * s, 1.)?;
+        text(&date, "Segoe UI", 14., x, mid + 12. * s, 0.87)?;
+        t.EndDraw(None, None)?;
+        self.layer.present(v.at, v.size)
+    }
+}
+
+#[test]
+#[ignore = "read-only Windows overflow button discovery"]
+fn chevron_probe() {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let b = chevron(&uia).unwrap();
+        let _: IUIAutomationInvokePattern = b.GetCurrentPatternAs(UIA_InvokePatternId).unwrap();
+    }
+}
+
+#[test]
+fn status_targets_do_not_move_on_hover() {
+    let area = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        for battery in [None, Some(100)] {
+            let v = View::new(
+                area,
+                scale,
+                &Config::default(),
+                Indicators {
+                    battery,
+                    ..Default::default()
+                },
+                true,
+            );
+            let hit = |x: f32| {
+                v.hit(POINT {
+                    x: v.at.x + (x * scale) as i32,
+                    y: v.at.y + v.size.cy / 2,
+                })
+            };
+            assert_eq!(hit(24.), Some(Control::Tray));
+            assert_eq!(hit(60.), Some(Control::Quick));
+            assert_eq!(hit(91.), Some(Control::Quick));
+            assert_eq!(hit(190.), Some(Control::Clock));
+            assert!(v.at.x + v.size.cx < area.right);
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen clock panel preview"]
+fn panel_probe() {
+    unsafe {
+        let mut panel = Panel::new().unwrap();
+        for (name, level) in [("clock", None), ("battery", Some(100))] {
+            let area = RECT {
+                left: -32000,
+                top: -32000,
+                right: -30000,
+                bottom: -30000,
+            };
+            let cfg = Config::default();
+            let mut v = View::new(
+                area,
+                1.5,
+                &cfg,
+                Indicators {
+                    network: Some(true),
+                    sound: Some(true),
+                    battery: level,
+                },
+                false,
+            );
+            v.minute = [2026, 12, 18, 23, 58];
+            panel.draw(&v, &cfg).unwrap();
+            let mut data = vec![];
+            let (w, h) = (v.size.cx as u32, v.size.cy as u32);
+            panel.layer.surface.read_rgba(w, h, &mut data);
+            image::save_buffer(
+                std::env::temp_dir().join(format!("venu-dock-{name}.png")),
+                &data,
+                w,
+                h,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+}
