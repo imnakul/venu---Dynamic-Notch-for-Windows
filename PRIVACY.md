@@ -1,5 +1,5 @@
 # Venu Privacy Policy
-Last updated: 14 December 2026
+Last updated: 18 December 2026
 
 Venu is developed by Nakul Srivastava and published by JagatBandhu. This policy describes Venu 0.6.0 and its optional integrations.
 
@@ -28,6 +28,10 @@ If you configure an online iCal feed, Venu downloads it directly from the URL yo
 Outside the Microsoft Store version, Venu asks GitHub (api.github.com) whether a newer version exists shortly after it starts and then once a day, and whenever you press Check for updates. GitHub receives the request and ordinary connection information such as your IP address, plus a User-Agent header naming Venu and its version. If you press Update, Venu downloads the new version from github.com and installs it only if it matches the checksum GitHub publishes. No other data is sent. Turn off automatic checks in Preferences › General › Check automatically; manual checks still work. GitHub's privacy practices apply to these requests.
 
 ## Developer integrations
+Local reading under Widgets › AI usage is off by default. When enabled, displaying the widget starts a background read of recent Claude Code and Codex session files, including any second history folders you choose. These files can contain conversations. Venu keeps counters, timestamps, hashed identifiers for removing duplicates and file positions in memory. It does not save or transmit conversation text. Additional folder paths are saved in preferences. Counts from logins sharing a folder are combined. Disabling local reading clears the local reports.
+
+Refresh limits through Codex is optional and off by default. It starts the installed Codex app server to request current limits for the primary signed-in profile. Codex handles authentication and may contact OpenAI. Venu does not read sign-in secrets.
+
 Optional scripts send selected coding-tool usage metrics or event messages to a local HTTP endpoint, normally 127.0.0.1:18923. Some notification hooks can include an excerpt from tool output. Review the scripts and avoid sending sensitive content. The endpoint is bound to this computer and is not authenticated; other local software can submit events.
 
 ## Your choices and deletion

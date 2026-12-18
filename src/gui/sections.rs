@@ -138,6 +138,12 @@ pub const WIDGETS: &[Section] = &[
         SettingsApp::tab_slides_marquee,
     ),
     section(
+        SectionId::Widget(SlideKind::Usage),
+        "AI usage",
+        "claude code codex ai tokens limits accounts profiles sessions",
+        SettingsApp::tab_slides_usage,
+    ),
+    section(
         SectionId::Widget(SlideKind::Stats),
         "Stats",
         "cpu ram memory gpu power battery system usage monitor",

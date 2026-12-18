@@ -475,6 +475,12 @@ mod native_history_tests {
     }
 }
 
+// PowerShell can send either a JSON number or a quoted epoch time.
+fn reset_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())))
+}
+
 /// JSON payload received over the local HTTP Webhook endpoint.
 #[derive(Debug, Deserialize)]
 pub struct WebhookPayload {
@@ -492,9 +498,9 @@ pub struct UsageSnapshot {
     pub context_used_pct: Option<f32>,
     pub cost_usd: Option<f64>,
     pub rate_5h_pct: Option<f32>,
-    pub rate_5h_resets_at: Option<String>,
+    pub rate_5h_resets_at: Option<u64>,
     pub rate_7d_pct: Option<f32>,
-    pub rate_7d_resets_at: Option<String>,
+    pub rate_7d_resets_at: Option<u64>,
     /// When this snapshot was last updated, so a stale slide can say so.
     pub updated_at_secs: u64,
 }
@@ -505,9 +511,11 @@ pub struct UsagePayload {
     pub context_used_pct: Option<f32>,
     pub cost_usd: Option<f64>,
     pub rate_5h_pct: Option<f32>,
-    pub rate_5h_resets_at: Option<String>,
+    #[serde(default, deserialize_with = "reset_time")]
+    pub rate_5h_resets_at: Option<u64>,
     pub rate_7d_pct: Option<f32>,
-    pub rate_7d_resets_at: Option<String>,
+    #[serde(default, deserialize_with = "reset_time")]
+    pub rate_7d_resets_at: Option<u64>,
 }
 
 static USAGE_STORE: parking_lot::RwLock<Option<Arc<RwLock<UsageSnapshot>>>> =

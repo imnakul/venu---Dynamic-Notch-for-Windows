@@ -46,6 +46,7 @@ pub mod text;
 pub mod theme;
 pub mod timer;
 pub mod toggles;
+pub mod usage;
 pub mod window;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};

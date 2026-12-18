@@ -408,7 +408,7 @@ fn sample(kind: SlideKind) -> &'static str {
         SlideKind::Marquee => "Stay focused...",
         SlideKind::Timer => "FOCUS 24:13",
         SlideKind::Calendar => "12m Standup",
-        SlideKind::Usage => "Context 64%",
+        SlideKind::Usage => "AI usage",
         SlideKind::Notifications => "2 new",
         SlideKind::Status => "Ship the notch",
         SlideKind::Wallpaper => "Photo",
@@ -1084,6 +1084,13 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         let mut motion = preview::Motion::Still;
         let mut image = None;
         if let Some(renderer) = live.renderer.as_mut() {
+            if cfg.notch.usage.local
+                && (input.widget == Some(SlideKind::Usage)
+                    || state.hover_face == Some(SlideKind::Usage)
+                    || live.model.state.split_shows(SlideKind::Usage))
+            {
+                crate::notch::usage::revision(&cfg.notch.usage, true);
+            }
             let picture = renderer.render(cfg, &mut live.model, &geo, scale * ppp);
             if let Ok(picture) = picture {
                 motion = picture.motion;

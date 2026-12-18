@@ -917,6 +917,61 @@ impl SettingsApp {
         }
     }
 
+    // -- Slides › AI usage
+
+    pub(super) fn tab_slides_usage(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let usage = &mut cx.cfg.notch.usage;
+        *cx.changed |= ui
+            .toggle(
+                &mut usage.local,
+                "Read local Claude Code and Codex sessions",
+            )
+            .changed();
+        let help = |ui: &mut egui::Ui, text: &str| {
+            ui.label(
+                RichText::new(text)
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
+        };
+        help(ui, "While the widget is visible, Venu reads recent session files on this PC. Counts include cached input. Conversation text is never saved by Venu.");
+        if !usage.local {
+            return;
+        }
+        ui.add_space(10.0);
+        *cx.changed |= ui
+            .toggle(&mut usage.live_codex, "Refresh limits through Codex")
+            .changed();
+        help(ui, "Lets your installed Codex contact OpenAI for the primary profile. Otherwise Venu shows the last limits recorded locally.");
+        ui.add_space(14.0);
+        Self::section_title(ui, "Second profiles");
+        help(ui, "Choose a separate history folder for each second account. Accounts sharing a folder appear together. The small notch shows the primary profiles.");
+        for (name, folder, path) in [
+            ("Claude Code", "projects", &mut usage.claude_projects),
+            ("Codex", "sessions", &mut usage.codex_sessions),
+        ] {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(name);
+                if controls::button(ui, format!("Choose {folder} folder…")).clicked() {
+                    if let Some(dir) =
+                        filedlg::pick_folder(&format!("Select the second {name} {folder} folder"))
+                    {
+                        *path = dir;
+                        *cx.changed = true;
+                    }
+                }
+                if !path.is_empty() && controls::button(ui, "Remove").clicked() {
+                    path.clear();
+                    *cx.changed = true;
+                }
+            });
+            if !path.is_empty() {
+                help(ui, path);
+            }
+        }
+    }
+
     // -- Slides › Clipboard -----------------------------------------------------
 
     pub(super) fn tab_slides_clipboard(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {

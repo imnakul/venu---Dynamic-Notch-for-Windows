@@ -346,7 +346,7 @@ pub enum SlideKind {
     Media,
     /// Notification Center: alerts, task updates, and messages from allowed apps.
     Notifications,
-    /// Claude Code usage: context window, session cost, and rate limits.
+    /// Claude Code and Codex activity and reported limits.
     Usage,
     /// Live Windows system resource usage and power state.
     Stats,
@@ -397,7 +397,7 @@ impl SlideKind {
             SlideKind::Wallpaper => "Wallpaper",
             SlideKind::Media => "Now playing",
             SlideKind::Notifications => "Notifications",
-            SlideKind::Usage => "Claude usage",
+            SlideKind::Usage => "AI usage",
             SlideKind::Stats => "Stats",
             SlideKind::Timer => "Focus timer",
             SlideKind::Calendar => "Calendar",
@@ -426,7 +426,7 @@ pub enum CollapsedMode {
     Media,
     /// Resets to Notifications unread indicator.
     Notifications,
-    /// Resets to Claude Code usage slide.
+    /// Resets to the AI usage slide.
     Usage,
     /// Resets to system stats slide.
     Stats,
@@ -463,7 +463,7 @@ impl CollapsedMode {
             CollapsedMode::Wallpaper => "Wallpaper",
             CollapsedMode::Media => "Now playing",
             CollapsedMode::Notifications => "Notifications",
-            CollapsedMode::Usage => "Claude usage",
+            CollapsedMode::Usage => "AI usage",
             CollapsedMode::Stats => "Stats",
             CollapsedMode::Timer => "Focus timer",
             CollapsedMode::Calendar => "Calendar",
@@ -1655,8 +1655,19 @@ impl ClipboardConfig {
     pub const MAX: u32 = 30;
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UsageConfig {
+    pub local: bool,
+    pub live_codex: bool,
+    pub claude_projects: String,
+    pub codex_sessions: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NotchConfig {
+    #[serde(default)]
+    pub usage: UsageConfig,
     pub enabled: bool,
     pub monitor_index: usize,
     pub align: NotchAlign,
@@ -1763,6 +1774,7 @@ impl Default for NotchConfig {
             expanded_width: 760,
             expanded_height: 208,
             slides: SlideKind::default_deck(),
+            usage: UsageConfig::default(),
             active_slide: 0,
             default_collapsed: CollapsedMode::LastActive,
             notifications: NotificationConfig::default(),

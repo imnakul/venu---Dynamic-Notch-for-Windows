@@ -122,7 +122,15 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[];
+pub const UNRELEASED: &[Announcement] = &[Announcement {
+    id: "ai-usage-local",
+    version: "",
+    date: "",
+    title: "Claude and Codex in the notch",
+    body: "Turn on local reading to see recent token counts and recorded Codex limits. Add a second history folder to compare profiles.",
+    action: "Open AI usage",
+    target: ControlId("widgets.usage.options"),
+}];
 
 /// How many of `cards` are not in `read`.
 pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {

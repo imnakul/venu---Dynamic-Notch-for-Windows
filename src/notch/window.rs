@@ -1755,7 +1755,7 @@ impl NotchWindow {
             clock: if clock_visible { clock_key() } else { 0 },
             media: self.painter.media.revision(),
             notifications: notification_revision,
-            usage: crate::notch::notify::usage_revision(),
+            usage: crate::notch::usage::revision(&cfg.notch.usage, shows(SlideKind::Usage)),
             // An effect scoped away from the notch's current state draws nothing,
             // so it must not keep the frames coming either.
             effect: self
