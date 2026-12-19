@@ -524,7 +524,10 @@ fn padding_shrinks_icons_but_not_the_dock() {
         assert_eq!(plate, normal.plate.bottom - normal.plate.top);
         // The plate's bottom is the area's bottom, and every icon fits on it.
         assert_eq!(l.at.y + l.plate.bottom as i32, area.bottom);
-        assert!(l.rects.iter().all(|r| r.top > l.plate.top && r.bottom < l.plate.bottom));
+        assert!(l
+            .rects
+            .iter()
+            .all(|r| r.top > l.plate.top && r.bottom < l.plate.bottom));
         // Fully magnified icons still fit inside the window.
         let magnified = side(l) * 1.56;
         assert!(l.rects[0].bottom - magnified >= 0.);

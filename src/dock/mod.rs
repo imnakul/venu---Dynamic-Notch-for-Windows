@@ -1,5 +1,6 @@
 //! Opt-in Windows taskbar replacement with separate system controls.
 mod apps;
+mod center;
 mod floor;
 mod genie;
 mod gpu;
@@ -294,6 +295,7 @@ impl Manager {
             dock.index = index;
             dock.refresh = None;
             dock.press = None;
+            dock.drawer.clear();
             dock.popup = None;
             dock.preview.clear();
             dock.genie.mode = dock.cfg.genie;
@@ -316,6 +318,7 @@ struct Dock {
     layer: Layer,
     floor: Option<floor::Floor>,
     tray: Option<status::Panel>,
+    drawer: center::Drawer,
     icons: status::Indicators,
     slots: RECT,
     last_front: HWND,
@@ -361,6 +364,7 @@ impl Dock {
             layer: Layer::new(false)?,
             floor: None,
             tray: None,
+            drawer: Default::default(),
             icons: Default::default(),
             slots: Default::default(),
             last_front: HWND::default(),
@@ -424,6 +428,7 @@ impl Dock {
                     self.dirty = true;
                 }
                 if self.area != area || self.scale != scale {
+                    self.drawer.clear();
                     self.area = area;
                     self.scale = scale;
                     self.dirty = true;
@@ -482,6 +487,7 @@ impl Dock {
         }
         let reduced = self.system_reduced || shared.read().settings_window.reduce_motion;
         if self.reduced != reduced {
+            self.drawer.clear();
             self.reduced = reduced;
             self.dirty = true;
             self.popup = None;
@@ -595,6 +601,7 @@ impl Dock {
             }
         } else {
             self.tray = None;
+            self.drawer.clear();
         }
         if slots != self.slots {
             self.slots = slots;
@@ -632,10 +639,26 @@ impl Dock {
             self.preview.scroll(wheel);
         }
         for (msg, pos) in input {
-            if self.press.is_none() && self.tray.as_mut().is_some_and(|t| t.input(msg, pos)) {
-                self.popup = None;
-                self.dirty = true;
-                continue;
+            if self.press.is_none() {
+                if self.drawer.input(msg, pos) {
+                    continue;
+                }
+                if let Some(panel) = &mut self.tray {
+                    let (handled, click) = panel.input(msg, pos);
+                    if let Some(tab) = click {
+                        let area = RECT {
+                            bottom: panel.top().unwrap_or(self.area.bottom),
+                            ..self.area
+                        };
+                        self.preview.clear();
+                        self.drawer.open(tab, area, self.scale, self.reduced);
+                    }
+                    if handled {
+                        self.popup = None;
+                        self.dirty = true;
+                        continue;
+                    }
+                }
             }
             if self.preview.contains(pos) {
                 if msg == WM_LBUTTONUP {
@@ -698,7 +721,17 @@ impl Dock {
             }
         }
         let leaving = self.leaving.is_some();
-        let anim = anim || leaving;
+        let drawer_moving = self.tray.as_ref().is_some_and(|panel| {
+            self.drawer.update(
+                p,
+                wheel,
+                panel.hwnd(),
+                self.icons.battery,
+                panel.h24(),
+                &self.cfg,
+            )
+        });
+        let anim = anim || leaving || drawer_moving;
         if let Some(menu) = &mut self.popup {
             if !menu.active(p, self.layer.hwnd) {
                 menu.close_menu();

@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Dock Control Center (docs/specs/dock.md)
+
+- Use one glass drawer with direct entry to Controls, Tray or Notifications from the clock panel. Keep Windows available for unsupported devices, new network passwords and pairing.
+- Show tray apps exposed by Explorer and let Explorer retain ownership of app menus. Taking over the shell can interfere with apps starting while the drawer is open. Dismissals affect Venu history only.
+
 ## 2026-12-19 — Genie restore and Dock fit (docs/specs/dock.md)
 
 - Keep a memory-only picture of every window minimized through Venu (8 pictures, 32 MB) until it is restored or closed, and restore from it with a hold and a short fade into the real window. Without a picture, let Windows restore natively instead of capturing the restored window, which caught it blank and flashed. Follows Muelle (`apps/dock/src/flight.rs`: 4 snapshots, native restore without one, a held last frame) and macdockclone (`src/genie.rs`: 32 MB budget, 0.6 s wait, 50 ms paint, 120 ms fade). Rejected macdockclone's disk storage for privacy.

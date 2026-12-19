@@ -138,7 +138,7 @@ fn overflow() {
 pub struct Indicators {
     network: Option<bool>,
     sound: Option<bool>,
-    battery: Option<u8>,
+    pub(super) battery: Option<u8>,
 }
 impl Indicators {
     pub fn read() -> Self {
@@ -159,13 +159,13 @@ impl Indicators {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Control {
+pub(super) enum Control {
     Tray,
     Quick,
     Clock,
 }
 impl Control {
-    fn open(self) {
+    pub(super) fn open(self) {
         match self {
             Self::Tray => overflow(),
             Self::Quick => shortcut(Some(VK_A)),
@@ -311,25 +311,28 @@ impl Panel {
         }
         Ok(())
     }
-    pub fn input(&mut self, msg: u32, p: POINT) -> bool {
+    pub(super) fn h24(&self) -> bool {
+        self.last.as_ref().is_some_and(|v| v.h24)
+    }
+    pub(super) fn top(&self) -> Option<i32> {
+        self.last.as_ref().map(|v| v.at.y)
+    }
+    pub(super) fn input(&mut self, msg: u32, p: POINT) -> (bool, Option<Control>) {
         let hit = self.last.as_ref().and_then(|v| v.hit(p));
         if msg == WM_LBUTTONUP && self.pressed.is_some() {
-            if let Some(action) = self.pressed.take().filter(|c| Some(*c) == hit) {
-                action.open();
-            }
-            return true;
+            return (true, self.pressed.take().filter(|c| Some(*c) == hit));
         }
         if msg == WM_CAPTURECHANGED {
             self.pressed = None;
-            return false;
+            return (false, None);
         }
         if hit.is_none() {
-            return false;
+            return (false, None);
         }
         if msg == WM_LBUTTONDOWN {
             self.pressed = hit;
         }
-        true
+        (true, None)
     }
     unsafe fn draw(&mut self, v: &View, cfg: &Config) -> Result<()> {
         let s = v.scale;

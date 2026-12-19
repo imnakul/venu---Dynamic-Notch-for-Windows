@@ -1,0 +1,764 @@
+//! One non-activating drawer above the selected monitor's status panel.
+mod devices;
+mod paint;
+mod tray;
+
+use super::{render, status::Control, Config, Layer};
+use crate::{
+    gui::motion::{Bezier, Policy, Tween},
+    notch::{media::MediaWatcher, notify, shelf},
+};
+use devices::{Job, Update, Worker};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::Result,
+    Win32::{
+        Foundation::*,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+
+const WIDTH: f32 = 380.;
+const HEIGHT: f32 = 550.;
+const CURVE: Bezier = Bezier::new(0.32, 0.72, 0., 1.);
+
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Action {
+    Tab(Control),
+    Close,
+    Native(Control),
+    Settings(&'static str),
+    Wifi,
+    Refresh,
+    Network(usize),
+    Bluetooth,
+    Volume,
+    Brightness,
+    Mute,
+    Media(i32),
+    Icon(usize),
+    Page(i32),
+    Month(i32),
+    Dismiss(u64),
+    Read(u64),
+}
+#[derive(Default)]
+struct State {
+    loading_sound: bool,
+    loading_brightness: bool,
+    loading_bluetooth: bool,
+    tray_requested: bool,
+    h24: bool,
+    sound: Option<(u32, bool)>,
+    brightness: Option<u32>,
+    bluetooth: Option<bool>,
+    networks: Option<Vec<devices::Network>>,
+    joining: Option<String>,
+    join_failed: bool,
+    switching: bool,
+    icons: Option<Vec<tray::Entry>>,
+    battery: Option<u8>,
+}
+#[derive(Clone, Copy)]
+struct Spot {
+    action: Action,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Spot {
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    fn percent(self, x: f32) -> u32 {
+        ((x - self.x) * 100. / self.w).round().clamp(0., 100.) as u32
+    }
+}
+struct Center {
+    layer: Layer,
+    at: POINT,
+    size: SIZE,
+    scale: f32,
+    offset: i32,
+    front: HWND,
+    phase: Tween,
+    start: Instant,
+    reduced: bool,
+    closing: bool,
+    dirty: bool,
+    moving: bool,
+    tab: Control,
+    wifi: bool,
+    scroll: usize,
+    limit: usize,
+    month: i32,
+    detail: Option<u64>,
+    spots: Vec<Spot>,
+    hover: Option<Action>,
+    pressed: Option<Spot>,
+    state: State,
+    worker: Option<Worker>,
+    media: Option<Arc<MediaWatcher>>,
+    revision: u64,
+    next_refresh: Option<(Instant, u8)>,
+}
+
+#[derive(Default)]
+pub(super) struct Drawer(Option<Center>);
+impl Drawer {
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+    pub unsafe fn open(&mut self, tab: Control, area: RECT, scale: f32, reduced: bool) {
+        if let Some(panel) = &mut self.0 {
+            if panel.tab == tab && !panel.closing {
+                panel.close();
+                return;
+            }
+            panel.select(tab);
+            panel.transition(true);
+            return;
+        }
+        match Center::new(tab, area, scale, reduced) {
+            Ok(mut panel) => {
+                panel.select(tab);
+                panel.transition(true);
+                self.0 = Some(panel);
+            }
+            Err(_) => tab.open(),
+        }
+    }
+    pub fn input(&mut self, msg: u32, pos: POINT) -> bool {
+        self.0.as_mut().is_some_and(|d| d.input(msg, pos))
+    }
+    pub unsafe fn update(
+        &mut self,
+        p: POINT,
+        wheel: isize,
+        tray: HWND,
+        battery: Option<u8>,
+        h24: bool,
+        cfg: &Config,
+    ) -> bool {
+        let Some(d) = &mut self.0 else { return false };
+        let tab = d.tab;
+        d.dirty |= d.state.h24 != h24;
+        d.state.h24 = h24;
+        match d.update(p, wheel, tray, battery, cfg) {
+            Ok(()) if d.moving => true,
+            Ok(()) if !d.closing => false,
+            result => {
+                if result.is_err() && !d.closing {
+                    tab.open();
+                }
+                self.clear();
+                false
+            }
+        }
+    }
+}
+
+impl Center {
+    unsafe fn new(tab: Control, area: RECT, dpi: f32, reduced: bool) -> Result<Self> {
+        let scale = dpi
+            .min((area.right - area.left) as f32 / (WIDTH + 12.))
+            .min((area.bottom - area.top) as f32 / (HEIGHT + 12.))
+            .max(0.1);
+        let size = SIZE {
+            cx: (WIDTH * scale).ceil() as i32,
+            cy: (HEIGHT * scale).ceil() as i32,
+        };
+        let at = POINT {
+            x: area.right - size.cx - (4. * scale) as i32,
+            y: area.bottom - size.cy - (4. * scale) as i32,
+        };
+        Ok(Self {
+            layer: Layer::new(true)?,
+            at,
+            size,
+            scale,
+            offset: 0,
+            front: GetForegroundWindow(),
+            phase: Tween::settled(0.),
+            start: Instant::now(),
+            reduced,
+            closing: false,
+            dirty: true,
+            moving: true,
+            tab,
+            wifi: false,
+            scroll: 0,
+            limit: 0,
+            month: 0,
+            detail: None,
+            spots: vec![],
+            hover: None,
+            pressed: None,
+            state: Default::default(),
+            worker: None,
+            media: None,
+            revision: 0,
+            next_refresh: None,
+        })
+    }
+    fn transition(&mut self, open: bool) {
+        let policy = Policy {
+            reduced: self.reduced,
+            keyboard: false,
+        };
+        self.phase.retarget(
+            if open { 1. } else { 0. },
+            self.start.elapsed().as_secs_f64(),
+            policy.secs(if open { 0.25 } else { 0.20 }, false),
+            CURVE,
+        );
+        self.moving = true;
+        self.closing = !open;
+        self.pressed = None;
+    }
+    fn close(&mut self) {
+        if !self.closing {
+            self.transition(false);
+        }
+    }
+    fn send(&mut self, job: Job) {
+        if self.worker.is_none() {
+            self.worker = Worker::new(self.at).ok();
+        }
+        if self.worker.as_ref().is_none_or(|w| w.tx.send(job).is_err()) {
+            self.tab.open();
+            self.close();
+        }
+    }
+    fn select(&mut self, tab: Control) {
+        self.tab = tab;
+        self.state.joining = None;
+        self.state.join_failed = false;
+        self.detail = None;
+        self.wifi = false;
+        self.scroll = 0;
+        self.limit = 0;
+        self.pressed = None;
+        self.spots.clear();
+        self.next_refresh = None;
+        self.dirty = true;
+        self.media = (tab == Control::Quick).then(MediaWatcher::shared);
+        match tab {
+            // Keep the worker's button indices tied to one enumeration per drawer.
+            Control::Tray if !self.state.tray_requested => {
+                self.state.tray_requested = true;
+                self.send(Job::Load(tab));
+            }
+            Control::Quick if !self.state.loading_brightness => {
+                self.state.loading_sound = true;
+                self.state.loading_bluetooth = true;
+                self.state.loading_brightness = true;
+                self.send(Job::Load(tab));
+            }
+            _ => {}
+        }
+    }
+    fn page(&mut self, n: i32) {
+        self.scroll = self
+            .scroll
+            .saturating_add_signed(n as isize)
+            .min(self.limit);
+        self.dirty = true;
+    }
+    fn activate(&mut self, a: Action) {
+        use Action::*;
+        self.dirty = true;
+        match a {
+            Close => self.close(),
+            Tab(c) => self.select(c),
+            Native(c) => {
+                self.close();
+                c.open();
+            }
+            Settings(path) => {
+                self.close();
+                shelf::open(path);
+            }
+            Wifi | Refresh => {
+                if self.state.joining.is_some() {
+                    return;
+                }
+                self.state.join_failed = false;
+                self.wifi = true;
+                self.scroll = 0;
+                self.state.networks = None;
+                self.next_refresh = None;
+                self.send(Job::Networks);
+            }
+            Network(i) => {
+                if self.state.joining.is_some() {
+                    return;
+                }
+                if let Some(n) = self.state.networks.as_ref().and_then(|v| v.get(i)) {
+                    if !n.saved() || n.connected {
+                        self.activate(Settings("ms-settings:network-wifi"));
+                    } else {
+                        self.state.join_failed = false;
+                        self.state.joining = Some(n.name.clone());
+                        self.send(Job::Join(n.clone()));
+                        self.next_refresh = Some((Instant::now() + Duration::from_secs(1), 3));
+                    }
+                }
+            }
+            Bluetooth => {
+                if let Some(on) = self.state.bluetooth {
+                    // Permission requests must start on the UI thread. Await on the worker.
+                    if let Ok(access) = windows::Devices::Radios::Radio::RequestAccessAsync() {
+                        self.state.switching = true;
+                        self.send(Job::Bluetooth(!on, access));
+                    } else {
+                        self.activate(Settings("ms-settings:bluetooth"));
+                    }
+                } else {
+                    self.activate(Settings("ms-settings:bluetooth"));
+                }
+            }
+            Mute => self.send(Job::Mute),
+            Media(step) => {
+                if let Some(m) = &self.media {
+                    match step {
+                        -1 => m.previous(),
+                        1 => m.next(),
+                        _ => m.play_pause(),
+                    }
+                }
+            }
+            Icon(i) => {
+                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
+                    self.send(match entry.button {
+                        Some(index) => Job::Invoke(index),
+                        None => Job::Reveal(entry.name.clone()),
+                    });
+                    self.close();
+                }
+            }
+            Month(n) => {
+                self.month = if n == 0 {
+                    0
+                } else {
+                    (self.month + n).clamp(-1200, 1200)
+                }
+            }
+            Read(id) => {
+                notify::global_store().write().mark_read(id);
+                self.detail = Some(id);
+            }
+            Dismiss(id) => {
+                self.detail = None;
+                notify::global_store().write().dismiss_item(id);
+            }
+            Page(n) => self.page(n),
+            Volume | Brightness => {}
+        }
+    }
+    fn point(&self, p: POINT) -> (f32, f32) {
+        (
+            (p.x - self.at.x - self.offset) as f32 / self.scale,
+            (p.y - self.at.y) as f32 / self.scale,
+        )
+    }
+    fn hit(&self, p: POINT) -> Option<Spot> {
+        let (x, y) = self.point(p);
+        self.spots.iter().find(|s| s.contains(x, y)).copied()
+    }
+    fn inside(&self, p: POINT) -> bool {
+        let (x, y) = self.point(p);
+        (0.0..WIDTH).contains(&x) && (0.0..HEIGHT).contains(&y)
+    }
+    fn drag(&mut self, s: Spot, p: POINT, commit: bool) {
+        let value = s.percent(self.point(p).0);
+        match s.action {
+            Action::Volume => {
+                if !commit && self.state.sound.is_some_and(|(v, _)| v == value) {
+                    return;
+                }
+                if let Some((ref mut v, _)) = self.state.sound {
+                    *v = value;
+                }
+                if commit {
+                    self.send(Job::Sound(value));
+                }
+            }
+            Action::Brightness => {
+                if !commit && self.state.brightness == Some(value) {
+                    return;
+                }
+                self.state.brightness = Some(value);
+                if commit {
+                    self.send(Job::Bright(value));
+                }
+            }
+            _ => return,
+        }
+        self.dirty = true;
+    }
+    fn input(&mut self, msg: u32, pos: POINT) -> bool {
+        if msg == WM_CAPTURECHANGED {
+            self.pressed = None;
+            return false;
+        }
+        if self.closing {
+            return false;
+        }
+        if msg == WM_LBUTTONUP {
+            if let Some(s) = self.pressed.take() {
+                self.drag(s, pos, true);
+                if self.hit(pos).is_some_and(|hit| hit.action == s.action) {
+                    self.activate(s.action);
+                }
+                return true;
+            }
+        }
+        if !self.inside(pos) {
+            return false;
+        }
+        if msg == WM_LBUTTONDOWN {
+            self.pressed = self.hit(pos);
+        }
+        if msg == WM_RBUTTONUP && self.tab == Control::Tray {
+            self.activate(Action::Native(Control::Tray));
+        }
+        true
+    }
+    fn receive(&mut self) {
+        while let Some(v) = self.worker.as_ref().and_then(|w| w.rx.try_recv().ok()) {
+            self.dirty = true;
+            match v {
+                Update::Sound(v) => {
+                    self.state.loading_sound = false;
+                    self.state.sound = v;
+                }
+                Update::Bluetooth(v) => {
+                    self.state.loading_bluetooth = false;
+                    self.state.switching = false;
+                    self.state.bluetooth = v;
+                }
+                Update::BluetoothBlocked => {
+                    self.state.switching = false;
+                    if self.tab == Control::Quick && !self.closing {
+                        self.activate(Action::Settings("ms-settings:bluetooth"));
+                    }
+                }
+                Update::Bright(v) => {
+                    self.state.loading_brightness = false;
+                    self.state.brightness = v;
+                }
+                Update::Networks(v) => {
+                    if self
+                        .pressed
+                        .is_some_and(|s| matches!(s.action, Action::Network(_)))
+                    {
+                        self.pressed = None;
+                    }
+                    if let Some(name) = &self.state.joining {
+                        if v.iter().any(|n| n.connected && n.name == *name) {
+                            self.next_refresh = None;
+                            self.state.joining = None;
+                        } else if self.next_refresh.is_none() {
+                            self.state.joining = None;
+                            self.state.join_failed = true;
+                        }
+                    }
+                    self.state.networks = Some(v);
+                }
+                Update::Icons(v) => self.state.icons = Some(v),
+                Update::JoinFailed => {
+                    if self.state.joining.take().is_some() {
+                        self.next_refresh = None;
+                        self.state.join_failed = true;
+                    }
+                }
+            }
+        }
+    }
+    unsafe fn update(
+        &mut self,
+        p: POINT,
+        wheel: isize,
+        tray: HWND,
+        battery: Option<u8>,
+        cfg: &Config,
+    ) -> Result<()> {
+        if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 {
+            self.closing = true;
+            self.moving = false;
+            return Ok(());
+        }
+        let inside = self.inside(p);
+        if self.front != GetForegroundWindow()
+            || (!inside
+                && self.pressed.is_none()
+                && WindowFromPoint(p) != tray
+                && (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
+                    || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0))
+        {
+            self.close();
+        }
+        self.receive();
+        if !self.closing {
+            if let Some((at, n)) = self.next_refresh {
+                if Instant::now() >= at {
+                    self.send(Job::Networks);
+                    self.next_refresh =
+                        (n > 1).then(|| (Instant::now() + Duration::from_secs(2), n - 1));
+                }
+            }
+            if inside && wheel != 0 && self.detail.is_none() {
+                self.page(wheel.signum() as i32);
+            }
+            let hover = self
+                .hit(p)
+                .map(|s| s.action)
+                .filter(|_| super::mouse_hover());
+            let rev = match self.tab {
+                Control::Clock => notify::global_store().read().revision(),
+                Control::Quick if !self.wifi => self.media.as_ref().map_or(0, |m| m.revision()),
+                _ => 0,
+            };
+            self.dirty |=
+                self.hover != hover || self.revision != rev || self.state.battery != battery;
+            self.revision = rev;
+            self.state.battery = battery;
+            self.hover = hover;
+            if let Some(spot) = self.pressed {
+                self.drag(spot, p, false);
+            }
+        }
+        let now = self.start.elapsed().as_secs_f64();
+        let progress = self.phase.value(now);
+        let present = self.moving || self.dirty;
+        self.moving = !self.phase.done(now);
+        if !present || self.closing && !self.moving {
+            return Ok(());
+        }
+        // Paint once, then slide the cached surface. Crop at this monitor's edge.
+        if self.dirty {
+            self.draw(cfg)?;
+            self.dirty = false;
+        }
+        self.offset = if self.reduced {
+            0
+        } else {
+            ((1. - progress) * self.size.cx as f32).round() as i32
+        };
+        let at = POINT {
+            x: self.at.x + self.offset,
+            ..self.at
+        };
+        let size = SIZE {
+            cx: (self.size.cx - self.offset).max(1),
+            ..self.size
+        };
+        self.layer.present_alpha(
+            at,
+            size,
+            (255.
+                * if self.reduced {
+                    progress
+                } else {
+                    (progress * 3.).min(1.)
+                }) as u8,
+        )
+    }
+}
+
+#[test]
+fn slider_bounds_and_hit_edges() {
+    let spot = Spot {
+        action: Action::Brightness,
+        x: 50.,
+        y: 20.,
+        w: 200.,
+        h: 30.,
+    };
+    assert!(spot.contains(50., 20.));
+    assert!(!spot.contains(250., 20.));
+    assert_eq!(
+        [spot.percent(-10.), spot.percent(150.), spot.percent(260.)],
+        [0, 50, 100]
+    );
+}
+#[test]
+#[ignore = "Read-only device and Explorer checks. Does not connect to a network or change settings."]
+fn control_device_probe() {
+    let w = Worker::new(POINT { x: 10, y: 10 }).unwrap();
+    for job in [Job::Load(Control::Quick), Job::Load(Control::Tray)] {
+        w.tx.send(job).unwrap();
+    }
+    for _ in 0..4 {
+        match w
+            .rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("hardware worker")
+        {
+            Update::Sound(v) => eprintln!("audio supported {}", v.is_some()),
+            Update::Bright(v) => eprintln!("monitor brightness supported {}", v.is_some()),
+            Update::Bluetooth(v) => eprintln!("Bluetooth supported {}", v.is_some()),
+            Update::Icons(v) => eprintln!(
+                "tray entries {}, direct {}, pictures {}",
+                v.len(),
+                v.iter().filter(|e| e.button.is_some()).count(),
+                v.iter().filter(|e| e.icon.is_some()).count()
+            ),
+            _ => panic!("unexpected device output"),
+        }
+    }
+}
+#[test]
+#[ignore = "Offscreen drawer renders with synthetic data"]
+fn control_center_probe() {
+    unsafe {
+        let area = RECT {
+            left: -32000,
+            right: -30000,
+            top: -32000,
+            bottom: -30600,
+        };
+        let cfg = Config::default();
+        let mut panel = Center::new(Control::Quick, area, 1.5, false).unwrap();
+        // Control actions must not turn into Windows links during discovery.
+        panel.state.loading_sound = true;
+        panel.state.loading_bluetooth = true;
+        panel.state.loading_brightness = true;
+        panel.draw(&cfg).unwrap();
+        assert!(!panel.spots.iter().any(|s| matches!(
+            s.action,
+            Action::Bluetooth | Action::Settings("ms-settings:sound" | "ms-settings:display")
+        )));
+        panel.state = State::default();
+        panel.state.sound = Some((64, false));
+        panel.state.brightness = Some(78);
+        panel.state.bluetooth = Some(true);
+        panel.state.battery = Some(86);
+        panel.state.icons = Some(
+            (0..10)
+                .map(|i| tray::Entry {
+                    name: ["Music", "Messenger", "Calendar", "Photos", "Notes"][i % 5].into(),
+                    icon: None,
+                    button: Some(i),
+                })
+                .collect(),
+        );
+        panel.state.networks = Some(devices::sample_networks());
+        let store = notify::global_store();
+        for (name, title) in [
+            ("Calendar", "Design review in 15 minutes"),
+            ("Venu", "Your weekly summary is ready"),
+        ] {
+            store
+                .write()
+                .push(name, title, "", notify::NotificationLevel::Info, 2., &[]);
+        }
+        for (tab, name) in [
+            (Control::Quick, "controls"),
+            (Control::Quick, "wifi"),
+            (Control::Tray, "tray"),
+            (Control::Clock, "calendar"),
+        ] {
+            panel.tab = tab;
+            panel.wifi = name == "wifi";
+            panel.draw(&cfg).unwrap();
+            for spot in &panel.spots {
+                let p = POINT {
+                    x: panel.at.x + ((spot.x + spot.w * 0.5) * panel.scale) as i32,
+                    y: panel.at.y + ((spot.y + spot.h * 0.5) * panel.scale) as i32,
+                };
+                assert_eq!(panel.hit(p).map(|s| s.action), Some(spot.action));
+            }
+            let (w, h) = (panel.size.cx as u32, panel.size.cy as u32);
+            let mut data = vec![];
+            panel.layer.surface.read_rgba(w, h, &mut data);
+            image::save_buffer(
+                std::env::temp_dir().join(format!("venu-center-{name}.png")),
+                &data,
+                w,
+                h,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        // Open and return from a notification via the real input path.
+        let click = |panel: &mut Center, x: f32, y: f32| {
+            let pos = POINT {
+                x: panel.at.x + (panel.scale * x) as i32,
+                y: panel.at.y + (panel.scale * y) as i32,
+            };
+            assert!(panel.input(WM_LBUTTONDOWN, pos));
+            assert!(panel.input(WM_LBUTTONUP, pos));
+            panel.draw(&cfg).unwrap();
+        };
+        click(&mut panel, 125., 384.);
+        assert!(panel.detail.is_some());
+        click(&mut panel, 41., 135.);
+        assert!(panel.detail.is_none());
+
+        // Exercise the cached presentation path at 120 evenly spaced sample times.
+        panel.start = Instant::now();
+        panel.transition(true);
+        let mut times = vec![];
+        for step in 1..=30 {
+            panel.start = Instant::now() - Duration::from_secs_f64(step as f64 / 120.);
+            let before = Instant::now();
+            panel
+                .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+                .unwrap();
+            times.push(before.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        eprintln!(
+            "drawer presentation, 150% scale, 30 samples, median {} us, p95 {} us",
+            times[15], times[28]
+        );
+        panel.phase = Tween::settled(0.);
+        panel.start = Instant::now();
+        panel.transition(true);
+        panel.start -= Duration::from_millis(65);
+        panel
+            .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+            .unwrap();
+        assert!(panel.offset > 0 && panel.offset < panel.size.cx);
+        let t = panel.start.elapsed().as_secs_f64();
+        let mid = panel.phase.value(t);
+        panel.close();
+        assert!((panel.phase.value(t) - mid).abs() < 0.05);
+        panel.reduced = true;
+        panel.transition(true);
+        panel
+            .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+            .unwrap();
+        assert_eq!(panel.offset, 0);
+
+        // Switching tabs while Explorer is busy must not replace the list of
+        // action indices underneath a pending click. Use a controlled mailbox.
+        let (tx, jobs) = std::sync::mpsc::channel();
+        let (updates, rx) = std::sync::mpsc::channel();
+        panel.worker = Some(Worker { tx, rx });
+        panel.select(Control::Tray);
+        panel.select(Control::Clock);
+        panel.select(Control::Tray);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Load(Control::Tray))));
+        assert!(jobs.try_recv().is_err());
+        panel.state.joining = Some("Home".to_string());
+        updates
+            .send(Update::Networks(devices::sample_networks()))
+            .unwrap();
+        panel.receive();
+        assert!(panel.state.join_failed);
+        panel.state.join_failed = false;
+        panel.state.joining = Some("Studio".to_string());
+        updates
+            .send(Update::Networks(devices::sample_networks()))
+            .unwrap();
+        panel.receive();
+        assert!(panel.state.joining.is_none() && !panel.state.join_failed);
+    }
+}

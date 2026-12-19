@@ -146,7 +146,7 @@ pub fn flip(toggle: Toggle) {
     *CACHE.lock() = None;
 }
 
-fn endpoint(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
+pub(crate) fn endpoint(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
     unsafe {
         let devices: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;

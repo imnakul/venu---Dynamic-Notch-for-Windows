@@ -187,7 +187,7 @@ impl SettingsApp {
         changed |= Self::feature_switch(
             ui,
             "Clock and system tray",
-            Some("Show a separate glass panel for the time, date and system controls."),
+            Some("Show the clock and tray. Click them to open notifications, quick controls or tray apps."),
             &mut d.tray,
         );
         use crate::dock::{GenieMode, Spacing};
