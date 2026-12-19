@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with your pinned apps and open windows. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
+    body:"Replace the Windows taskbar with your pinned apps and open windows. Magnified icons stay above the active window while you hover. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {

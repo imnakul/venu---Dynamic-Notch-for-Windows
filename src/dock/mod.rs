@@ -349,6 +349,7 @@ struct Dock {
     icons: status::Indicators,
     slots: RECT,
     last_front: HWND,
+    hover_front: Option<HWND>,
     // Windows most recently brought forward, newest first. A plain icon
     // click returns to the one used last instead of the first in the list.
     used: Vec<isize>,
@@ -395,6 +396,7 @@ impl Dock {
             icons: Default::default(),
             slots: Default::default(),
             last_front: HWND::default(),
+            hover_front: None,
             used: Vec::new(),
             settled: false,
             last_pointer: POINT::default(),
@@ -639,6 +641,7 @@ impl Dock {
         }
         let input = INPUT.with(|q| std::mem::take(&mut *q.borrow_mut()));
         if self.hidden || self.items.is_empty() || self.area.right <= self.area.left {
+            self.hover_front = None;
             self.preview.clear();
             self.layout = None;
             if self.dirty {
@@ -802,6 +805,31 @@ impl Dock {
             .preview
             .holding(p, &self.items)
             .filter(|_| hit.is_none() && mouse_hover());
+        let focused = hit.is_some() || held.is_some();
+        // Windows can place an app above the registered taskbar even while
+        // WS_EX_TOPMOST is set. Restore the plate's order before the first
+        // lift and on app switches, even when the pointer hasn't moved.
+        let hover_front = (focused && !self.reduced).then(|| {
+            if enabled {
+                front
+            } else {
+                GetForegroundWindow()
+            }
+        });
+        if self.hover_front != hover_front {
+            self.hover_front = hover_front;
+            if hover_front.is_some() {
+                let _ = SetWindowPos(
+                    self.layer.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
+        }
         let slot = hit
             .or(held)
             .filter(|_| self.cfg.previews && self.press.is_none());
@@ -843,7 +871,6 @@ impl Dock {
             }
             _ => (p.x - resting.at.x) as f32,
         };
-        let focused = hit.is_some() || held.is_some();
         for (i, v) in self.lifts.iter_mut().enumerate() {
             let r = resting.rects[i];
             let dist =

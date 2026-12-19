@@ -399,6 +399,106 @@ fn shape_and_snow_preferences_round_trip() {
 }
 
 #[test]
+#[ignore = "uses two overlapping offscreen Windows surfaces without changing the taskbar"]
+fn magnified_icons_stay_in_front() {
+    unsafe {
+        let shared = RwLock::new(AppConfig::default());
+        let mut dock = Dock::new().unwrap();
+        dock.cfg.tray = false;
+        dock.cfg.previews = false;
+        dock.cfg.genie = GenieMode::Instant;
+        dock.cfg.size = 48;
+        dock.area = RECT {
+            left: -16000,
+            top: -16000,
+            right: -14000,
+            bottom: -15000,
+        };
+        dock.items = vec![Item::start()];
+        dock.lifts = vec![0.];
+        let away = POINT::default();
+        dock.tick_at(&shared, 1. / 120., away);
+        let layout = dock.layout.as_ref().unwrap();
+        let icon = Dock::icon_rect(layout, 0);
+        let pointer = POINT {
+            x: (icon.left + icon.right) / 2,
+            y: (icon.top + icon.bottom) / 2,
+        };
+        let boundary = layout.at.y + layout.plate.top as i32 - 4;
+        assert!(icon.top > boundary);
+        // Reproduce a window above the plate that covers only the lifted icon.
+        let app = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("Dock overlap test"),
+            WS_POPUP | WS_VISIBLE,
+            dock.area.left,
+            dock.area.top,
+            dock.area.right - dock.area.left,
+            boundary - dock.area.top,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let plate = dock.layer.hwnd;
+        let foreground = GetForegroundWindow();
+        assert_eq!(floor::lower(plate, app), plate);
+        for _ in 0..40 {
+            dock.tick_at(&shared, 1. / 120., pointer);
+        }
+        let lifted = Dock::icon_rect(dock.layout.as_ref().unwrap(), 0);
+        assert!(lifted.top < boundary);
+        assert_eq!(
+            floor::lower(plate, app),
+            app,
+            "the lifted icon is behind the app"
+        );
+        let cover = || {
+            SetWindowPos(
+                app,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            )
+            .unwrap();
+            assert_eq!(floor::lower(plate, app), plate);
+        };
+        cover();
+        dock.tick_at(&shared, 1. / 120., pointer);
+        assert_eq!(
+            floor::lower(plate, app),
+            plate,
+            "no repeated raises on a steady hover"
+        );
+        // Simulate a different previous foreground without activating a
+        // test window on the user's desktop. The pointer stays still.
+        dock.hover_front = Some(app);
+        dock.tick_at(&shared, 1. / 120., pointer);
+        assert_eq!(floor::lower(plate, app), app, "app switch during hover");
+        cover();
+        dock.tick_at(&shared, 1. / 120., away);
+        dock.tick_at(&shared, 1. / 120., pointer);
+        assert_eq!(floor::lower(plate, app), app, "second hover");
+        let mut bounds = RECT::default();
+        GetWindowRect(app, &mut bounds).unwrap();
+        assert_eq!(
+            bounds,
+            RECT {
+                bottom: boundary,
+                ..dock.area
+            }
+        );
+        assert_eq!(GetForegroundWindow(), foreground);
+        let _ = DestroyWindow(app);
+    }
+}
+
+#[test]
 #[ignore = "live frame timing through Dock tick including the separate panel, no taskbar changes"]
 fn hover_probe() {
     use crate::frame_rate::*;
