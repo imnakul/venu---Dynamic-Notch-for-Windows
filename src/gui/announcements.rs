@@ -135,7 +135,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Open Control Center with or without the Dock",
-    body:"Turn on Control Center under Preferences › Features. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it or right-click a tray icon for available actions. What’s new now opens once after installation and each update.",
+    body:"Turn on Control Center under Preferences › Features. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. In Tray, right-click an icon and choose Open app menu for the app’s own commands. What’s new now opens once after installation and each update.",
     action:"Explore new features",
     target:ControlId("settings.features.control_center"),
 },Announcement {

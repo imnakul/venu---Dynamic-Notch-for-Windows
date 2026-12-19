@@ -170,6 +170,7 @@ pub enum Job {
     Networks,
     Join(Network),
     Invoke(usize),
+    AppMenu(Option<usize>, String, tray::Identity),
     Reveal(String),
 }
 pub enum Update {
@@ -212,11 +213,18 @@ unsafe fn serve(point: POINT, requests: Receiver<Job>, send: Sender<Update>) {
                 Update::Icons(entries)
             }
             Reveal(name) => {
-                tray::reveal(&name);
+                tray::reveal(&name, None);
+                continue;
+            }
+            AppMenu(index, name, identity) => {
+                tray::app_menu(index.and_then(|i| buttons.get(i)), &name, &identity);
                 continue;
             }
             Invoke(i) => {
-                if buttons.get(i).is_some_and(|b| b.Invoke().is_ok()) {
+                if buttons
+                    .get(i)
+                    .is_some_and(|(_, b)| b.invoke.Invoke().is_ok())
+                {
                     continue;
                 }
                 Control::Tray.open();

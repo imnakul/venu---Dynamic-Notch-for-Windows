@@ -48,6 +48,7 @@ pub(super) enum Action {
     Mute,
     Media(i32),
     Icon(usize),
+    AppMenu(usize),
     ShowWindow(usize),
     Venu(usize),
     Page(i32),
@@ -413,6 +414,16 @@ impl Center {
                     }
                 }
             }
+            AppMenu(i) => {
+                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
+                    self.send(Job::AppMenu(
+                        entry.button,
+                        entry.name.clone(),
+                        entry.identity.clone(),
+                    ));
+                    self.close();
+                }
+            }
             ShowWindow(i) => {
                 if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
                     unsafe { entry.show_window() };
@@ -516,7 +527,7 @@ impl Center {
                 })
                 .collect()
         } else {
-            let mut rows = Vec::new();
+            let mut rows = vec![("Open app menu", "\u{e712}", Action::AppMenu(i))];
             if entry.button.is_some() {
                 rows.push(("Open", "\u{e8a7}", Action::Icon(i)));
             } else if entry.window.is_some() {
@@ -826,6 +837,7 @@ fn control_center_probe() {
         panel.state.icons = Some(
             (0..10)
                 .map(|i| tray::Entry {
+                    identity: tray::Identity::default(),
                     venu: i == 0,
                     window: None,
                     name: ["Venu", "Messenger", "Calendar", "Photos", "Notes"][i % 5].into(),
@@ -1029,15 +1041,39 @@ fn control_center_probe() {
         assert!(!panel.closing);
         panel.menu = None;
         assert!(panel.input(WM_RBUTTONUP, point(145., 213.)));
-        let popup = panel.menu.as_ref().unwrap();
+        let popup = panel.menu.as_mut().unwrap();
         let open = POINT {
             x: popup.at.x + (75. * panel.scale) as i32,
             y: popup.at.y + (59. * panel.scale) as i32,
         };
+        popup.update(open, &cfg).unwrap();
+        std::thread::sleep(Duration::from_millis(240));
+        popup.update(open, &cfg).unwrap();
+        let (w, h) = (popup.size.cx as u32, popup.size.cy as u32);
+        popup.layer.surface.read_rgba(w, h, &mut data);
+        image::save_buffer(
+            std::env::temp_dir().join("venu-center-app-menu.png"),
+            &data,
+            w,
+            h,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        let second = POINT {
+            y: open.y + (31. * panel.scale) as i32,
+            ..open
+        };
+        popup.down(second);
+        assert_eq!(
+            popup.up(second),
+            Some(menu::Action::Center(Action::Icon(1)))
+        );
         assert!(panel.input(WM_LBUTTONDOWN, open));
         assert!(panel.input(WM_LBUTTONUP, open));
         assert!(matches!(jobs.try_recv(), Ok(Job::Load(Control::Tray))));
-        assert!(matches!(jobs.try_recv(), Ok(Job::Invoke(1))));
+        assert!(
+            matches!(jobs.try_recv(), Ok(Job::AppMenu(Some(1), name, _)) if name == "Messenger")
+        );
         assert!(panel.closing && panel.menu.is_none());
         assert!(jobs.try_recv().is_err());
         panel.state.joining = Some("Home".to_string());

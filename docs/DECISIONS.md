@@ -2,6 +2,11 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Tray app menus
+
+- Keep the first right-click in Venu’s glass menu. Open app menu hands off to the app for commands it owns. Explorer may show the hidden icons during this step. If Venu cannot verify the target, leave selection to the user.
+- Reuse Explorer’s live buttons without moving the pointer, guessing a click position or opening an app as a substitute for its menu.
+
 ## 2026-12-19 — Separate Control Center and update discovery
 
 - Keep the Dock and Control Center switches independent. Open Control Center from Venu’s Windows tray menu without replacing the taskbar. With Control Center off the optional Dock clock still opens the Windows panels.
