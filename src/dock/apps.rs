@@ -72,8 +72,7 @@ impl Worker {
             let mut cache = Roster::default();
             let mut mirror = super::pins::Mirror::default();
             while let Ok((pins, show_tray)) = inbox.recv() {
-                let mut apps = Vec::<(String, isize, Option<String>)>::new();
-                let _ = EnumWindows(Some(enumerate), LPARAM(&mut apps as *mut _ as isize));
+                let apps = running_windows();
                 let mut items = cache.merge(&pins, mirror.refresh(), &apps);
                 items.insert(0, Item::start());
                 let icons = if show_tray {
@@ -245,6 +244,12 @@ unsafe fn resolve(path: &str) -> Option<String> {
     link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
     let n = buf.iter().position(|v| *v == 0)?;
     (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
+pub(super) unsafe fn running_windows() -> Vec<(String, isize, Option<String>)> {
+    let mut apps = Vec::new();
+    let _ = EnumWindows(Some(enumerate), LPARAM(&mut apps as *mut _ as isize));
+    apps
 }
 
 unsafe extern "system" fn enumerate(h: HWND, data: LPARAM) -> BOOL {

@@ -335,12 +335,7 @@ impl Canvas<'_> {
         limit: usize,
     ) -> Result<()> {
         self.label("Tray apps", 30., 137., 288.)?;
-        self.sub(
-            "Running apps with current or past tray icons.",
-            30.,
-            160.,
-            322.,
-        )?;
+        self.sub("Right-click an icon for actions.", 30., 160., 322.)?;
         if icons.is_none_or(|v| v.is_empty()) {
             self.sub(
                 if icons.is_none() {
@@ -608,6 +603,11 @@ impl Center {
         }
         c.button(Action::Close, "\u{e711}", 337., 36.)?;
         c.fill([22., 60., 336., 39.], 14., color(0., 0.19));
+        c.fill(
+            [25. + 110. * self.indicator_pos, 63., 110., 33.],
+            11.,
+            color(1., 0.17),
+        );
         for (i, (tab, name)) in [
             (Control::Quick, "Controls"),
             (Control::Tray, "Tray"),
@@ -618,18 +618,9 @@ impl Center {
         {
             let x = 25. + 110. * i as f32;
             let area = [x, 63., 110., 33.];
-            let selected = self.tab == *tab;
-            if selected {
-                c.fill(area, 11., color(1., 0.17));
-            }
+            let emphasis = (1. - (self.indicator_pos - i as f32).abs()).max(0.);
             c.spot(Action::Tab(*tab), area);
-            c.text(
-                name,
-                &c.body,
-                [x, 79., 110.],
-                true,
-                if selected { 1. } else { 0.75 },
-            )?;
+            c.text(name, &c.body, [x, 79., 110.], true, 0.75 + 0.25 * emphasis)?;
         }
         match self.tab {
             Control::Quick if self.wifi => {

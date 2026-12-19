@@ -24,6 +24,7 @@ use windows::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Center(super::center::Action),
     Heading,
     Direct,
     New,
@@ -185,9 +186,37 @@ impl Popup {
             .unwrap_or(rows.len());
         rows.insert(insert, Row::new("Add separator", "\u{e90e}", Separator));
         rows.insert(insert + 1, Row::new("Dock settings", "\u{e713}", Settings));
+        let mut popup = Self::from_rows(title, rows, anchor, area, scale, reduced)?;
+        popup.index = index;
+        popup.history = history;
+        popup.owners = owners;
+        Ok(popup)
+    }
+    pub(super) unsafe fn for_center(
+        title: String,
+        actions: Vec<(&str, &'static str, super::center::Action)>,
+        anchor: POINT,
+        area: RECT,
+        scale: f32,
+        reduced: bool,
+    ) -> Result<Self> {
+        let rows = actions
+            .into_iter()
+            .map(|(name, glyph, action)| Row::new(name, glyph, Action::Center(action)))
+            .collect();
+        Self::from_rows(title, rows, anchor, area, scale, reduced)
+    }
+    unsafe fn from_rows(
+        title: String,
+        rows: Vec<Row>,
+        anchor: POINT,
+        area: RECT,
+        scale: f32,
+        reduced: bool,
+    ) -> Result<Self> {
         let layer = Layer::new(false)?;
         let mut popup = Self {
-            index,
+            index: None,
             layer,
             at: POINT::default(),
             size: SIZE::default(),
@@ -196,14 +225,14 @@ impl Popup {
             area,
             title,
             rows,
-            history,
+            history: None,
             hover: None,
             pressed: None,
             scroll: 0,
             capacity: 0,
             dirty: true,
-            front,
-            owners,
+            front: GetForegroundWindow(),
+            owners: Vec::new(),
             clock: Instant::now(),
             phase: Tween::settled(0.),
             highlight: Tween::settled(0.),
@@ -265,9 +294,21 @@ impl Popup {
             GetWindowLongW(h, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as i32,
         );
     }
+    fn in_center(&self) -> bool {
+        self.rows
+            .first()
+            .is_some_and(|r| matches!(r.action, Action::Center(_)))
+    }
     fn layout(&mut self) {
         let s = self.scale;
-        let room = (self.anchor.y - self.area.top) as f32 / s;
+        let above = self.anchor.y - self.area.top;
+        let below = self.area.bottom - self.anchor.y;
+        // Open downwards on the first tray row when opening upwards would
+        // put the last command under the cursor.
+        let down = self.in_center()
+            && below > above
+            && (above as f32) < (TOP + BOTTOM + ROW * self.rows.len() as f32) * s;
+        let room = (if down { below } else { above }) as f32 / s;
         self.capacity = (((room - TOP - BOTTOM) / ROW).floor() as usize)
             .max(1)
             .min(self.rows.len());
@@ -282,7 +323,11 @@ impl Popup {
                 self.area.left,
                 (self.area.right - width).max(self.area.left),
             ),
-            y: self.anchor.y - height,
+            y: if down {
+                self.anchor.y
+            } else {
+                self.anchor.y - height
+            },
         };
         self.dirty = true;
     }
@@ -428,12 +473,12 @@ impl Popup {
         let height = self.size.cy as f32;
         let t = self.layer.begin(self.size)?;
         let progress = self.phase.value(now);
-        // Grow out of the icon and shrink back into it. The pivot is the
-        // bottom centre, just above the clicked icon.
+        // Tray menus stay close to full size and pivot at the click.
+        let from = if self.in_center() { 0.95 } else { GROW_FROM };
         let k = if self.policy.reduced {
             1.
         } else {
-            GROW_FROM + (1. - GROW_FROM) * progress
+            from + (1. - from) * progress
         };
         // Fade in over the first part of the growth so the small menu is
         // already readable as it leaves the icon.
@@ -447,7 +492,7 @@ impl Popup {
             M11: k,
             M22: k,
             M31: pivot * (1. - k),
-            M32: height * (1. - k),
+            M32: (self.anchor.y - self.at.y) as f32 * (1. - k),
             ..Default::default()
         });
         let b = t.CreateSolidColorBrush(&color(0., 0.1), None)?;

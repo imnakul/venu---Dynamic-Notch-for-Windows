@@ -3,9 +3,9 @@ mod devices;
 mod paint;
 mod tray;
 
-use super::{render, status::Control, Config, Layer};
+use super::{menu, render, status::Control, Config, Layer};
 use crate::{
-    gui::motion::{Bezier, Policy, Tween},
+    gui::motion::{Bezier, Policy, Tween, GLIDE, TABS_SECS},
     notch::{media::MediaWatcher, notify, shelf},
 };
 use devices::{Job, Update, Worker};
@@ -25,8 +25,16 @@ const WIDTH: f32 = 380.;
 const HEIGHT: f32 = 550.;
 const CURVE: Bezier = Bezier::new(0.32, 0.72, 0., 1.);
 
+fn tab_index(tab: Control) -> f32 {
+    match tab {
+        Control::Quick => 0.,
+        Control::Tray => 1.,
+        Control::Clock => 2.,
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Debug)]
-enum Action {
+pub(super) enum Action {
     Tab(Control),
     Close,
     Native(Control),
@@ -40,6 +48,8 @@ enum Action {
     Mute,
     Media(i32),
     Icon(usize),
+    ShowWindow(usize),
+    Venu(usize),
     Page(i32),
     Month(i32),
     Dismiss(u64),
@@ -80,12 +90,15 @@ impl Spot {
 }
 struct Center {
     layer: Layer,
+    menu: Option<menu::Popup>,
     at: POINT,
     size: SIZE,
     scale: f32,
     offset: i32,
     front: HWND,
     phase: Tween,
+    indicator: Tween,
+    indicator_pos: f32,
     start: Instant,
     reduced: bool,
     closing: bool,
@@ -202,7 +215,7 @@ impl Drawer {
         d.dirty |= d.state.h24 != h24;
         d.state.h24 = h24;
         match d.update(p, wheel, tray, battery, cfg) {
-            Ok(()) if d.moving => true,
+            Ok(()) if d.moving || d.menu.as_ref().is_some_and(|m| m.moving) => true,
             Ok(()) if !d.closing => false,
             result => {
                 if result.is_err() && !d.closing {
@@ -231,12 +244,15 @@ impl Center {
         };
         Ok(Self {
             layer: Layer::new(true)?,
+            menu: None,
             at,
             size,
             scale,
             offset: 0,
             front: GetForegroundWindow(),
             phase: Tween::settled(0.),
+            indicator: Tween::settled(tab_index(tab)),
+            indicator_pos: tab_index(tab),
             start: Instant::now(),
             reduced,
             closing: false,
@@ -274,6 +290,7 @@ impl Center {
         self.pressed = None;
     }
     fn close(&mut self) {
+        self.menu = None;
         if !self.closing {
             self.transition(false);
         }
@@ -288,6 +305,17 @@ impl Center {
         }
     }
     fn select(&mut self, tab: Control) {
+        self.menu = None;
+        let policy = Policy {
+            reduced: self.reduced,
+            keyboard: false,
+        };
+        self.indicator.retarget(
+            tab_index(tab),
+            self.start.elapsed().as_secs_f64(),
+            policy.secs(TABS_SECS, true),
+            GLIDE,
+        );
         self.tab = tab;
         self.state.joining = None;
         self.state.join_failed = false;
@@ -385,8 +413,23 @@ impl Center {
                     }
                 }
             }
+            ShowWindow(i) => {
+                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
+                    unsafe { entry.show_window() };
+                    self.close();
+                }
+            }
+            Venu(id) => {
+                self.close();
+                crate::tray::run_command(id);
+            }
             Icon(i) => {
                 if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
+                    if entry.venu {
+                        self.close();
+                        crate::tray::request_settings_window();
+                        return;
+                    }
                     self.send(match entry.button {
                         Some(index) => Job::Invoke(index),
                         None => Job::Reveal(entry.name.clone()),
@@ -415,17 +458,20 @@ impl Center {
     }
     fn point(&self, p: POINT) -> (f32, f32) {
         (
-            (p.x - self.at.x - self.offset) as f32 / self.scale,
-            (p.y - self.at.y) as f32 / self.scale,
+            (p.x - self.at.x) as f32 / self.scale,
+            (p.y - self.at.y - self.offset) as f32 / self.scale,
         )
     }
     fn hit(&self, p: POINT) -> Option<Spot> {
+        if !self.inside(p) {
+            return None;
+        }
         let (x, y) = self.point(p);
         self.spots.iter().find(|s| s.contains(x, y)).copied()
     }
     fn inside(&self, p: POINT) -> bool {
         let (x, y) = self.point(p);
-        (0.0..WIDTH).contains(&x) && (0.0..HEIGHT).contains(&y)
+        (0.0..WIDTH).contains(&x) && (0.0..HEIGHT).contains(&y) && p.y < self.at.y + self.size.cy
     }
     fn drag(&mut self, s: Spot, p: POINT, commit: bool) {
         let value = s.percent(self.point(p).0);
@@ -454,6 +500,54 @@ impl Center {
         }
         self.dirty = true;
     }
+    fn show_tray_menu(&mut self, i: usize, pos: POINT) {
+        let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) else {
+            return;
+        };
+        let actions = if entry.venu {
+            crate::tray::commands()
+                .map(|(id, label, glyph)| {
+                    let action = if id == crate::tray::ID_TRAY_CENTER {
+                        Action::Tab(Control::Quick)
+                    } else {
+                        Action::Venu(id)
+                    };
+                    (label, glyph, action)
+                })
+                .collect()
+        } else {
+            let mut rows = Vec::new();
+            if entry.button.is_some() {
+                rows.push(("Open", "\u{e8a7}", Action::Icon(i)));
+            } else if entry.window.is_some() {
+                rows.push(("Show window", "\u{e8a7}", Action::ShowWindow(i)));
+            }
+            rows.push((
+                "Taskbar settings",
+                "\u{e713}",
+                Action::Settings("ms-settings:taskbar"),
+            ));
+            rows
+        };
+        let area = RECT {
+            left: self.at.x,
+            top: self.at.y,
+            right: self.at.x + self.size.cx,
+            bottom: self.at.y + self.size.cy,
+        };
+        self.pressed = None;
+        self.menu = unsafe {
+            menu::Popup::for_center(
+                entry.name.clone(),
+                actions,
+                pos,
+                area,
+                self.scale,
+                self.reduced,
+            )
+            .ok()
+        };
+    }
     fn input(&mut self, msg: u32, pos: POINT) -> bool {
         if msg == WM_CAPTURECHANGED {
             self.pressed = None;
@@ -461,6 +555,25 @@ impl Center {
         }
         if self.closing {
             return false;
+        }
+        if let Some(menu) = self.menu.as_mut().filter(|m| !m.closing) {
+            if menu.contains(pos) {
+                if msg == WM_LBUTTONDOWN {
+                    menu.down(pos);
+                } else if msg == WM_LBUTTONUP {
+                    if let Some(menu::Action::Center(action)) = menu.up(pos) {
+                        self.menu = None;
+                        self.activate(action);
+                    }
+                }
+                return true;
+            }
+            if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONUP) {
+                unsafe { menu.close_menu() };
+                if msg == WM_LBUTTONDOWN && self.inside(pos) {
+                    return true;
+                }
+            }
         }
         if msg == WM_LBUTTONUP {
             if let Some(s) = self.pressed.take() {
@@ -478,7 +591,9 @@ impl Center {
             self.pressed = self.hit(pos);
         }
         if msg == WM_RBUTTONUP && self.tab == Control::Tray {
-            self.activate(Action::Native(Control::Tray));
+            if let Some(Action::Icon(i)) = self.hit(pos).map(|s| s.action) {
+                self.show_tray_menu(i, pos);
+            }
         }
         true
     }
@@ -541,6 +656,14 @@ impl Center {
         battery: Option<u8>,
         cfg: &Config,
     ) -> Result<()> {
+        if let Some(menu) = &mut self.menu {
+            if !menu.active(p, self.layer.hwnd) {
+                menu.close_menu();
+            }
+            if menu.update(p, cfg).is_err() || menu.closing && !menu.moving {
+                self.menu = None;
+            }
+        }
         if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 {
             self.closing = true;
             self.moving = false;
@@ -550,7 +673,7 @@ impl Center {
         if self.front != GetForegroundWindow()
             || (!inside
                 && self.pressed.is_none()
-                && WindowFromPoint(p) != tray
+                && (tray.is_invalid() || WindowFromPoint(p) != tray)
                 && (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
                     || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0))
         {
@@ -565,13 +688,13 @@ impl Center {
                         (n > 1).then(|| (Instant::now() + Duration::from_secs(2), n - 1));
                 }
             }
-            if inside && wheel != 0 && self.detail.is_none() {
+            if inside && wheel != 0 && self.detail.is_none() && self.menu.is_none() {
                 self.page(wheel.signum() as i32);
             }
             let hover = self
                 .hit(p)
                 .map(|s| s.action)
-                .filter(|_| super::mouse_hover());
+                .filter(|_| self.menu.is_none() && super::mouse_hover());
             let rev = match self.tab {
                 Control::Clock => notify::global_store().read().revision(),
                 Control::Quick if !self.wifi => self.media.as_ref().map_or(0, |m| m.revision()),
@@ -588,12 +711,18 @@ impl Center {
         }
         let now = self.start.elapsed().as_secs_f64();
         let progress = self.phase.value(now);
+        if !self.closing {
+            let indicator_pos = self.indicator.value(now);
+            self.dirty |= self.indicator_pos != indicator_pos;
+            self.indicator_pos = indicator_pos;
+        }
         let present = self.moving || self.dirty;
-        self.moving = !self.phase.done(now);
+        self.moving = !self.phase.done(now) || (!self.closing && !self.indicator.done(now));
         if !present || self.closing && !self.moving {
             return Ok(());
         }
-        // Paint once, then slide the cached surface. Crop at this monitor's edge.
+        // Slide the cached image. Clip at the bottom of the usable area so
+        // it never covers the clock, Windows taskbar or a monitor below.
         if self.dirty {
             self.draw(cfg)?;
             self.dirty = false;
@@ -601,14 +730,14 @@ impl Center {
         self.offset = if self.reduced {
             0
         } else {
-            ((1. - progress) * self.size.cx as f32).round() as i32
+            ((1. - progress) * self.size.cy as f32).round() as i32
         };
         let at = POINT {
-            x: self.at.x + self.offset,
+            y: self.at.y + self.offset,
             ..self.at
         };
         let size = SIZE {
-            cx: (self.size.cx - self.offset).max(1),
+            cy: (self.size.cy - self.offset).max(1),
             ..self.size
         };
         self.layer.present_alpha(
@@ -657,10 +786,12 @@ fn control_device_probe() {
             Update::Bright(v) => eprintln!("monitor brightness supported {}", v.is_some()),
             Update::Bluetooth(v) => eprintln!("Bluetooth supported {}", v.is_some()),
             Update::Icons(v) => eprintln!(
-                "tray entries {}, direct {}, pictures {}",
+                "tray entries {}, direct {}, pictures {}, matched windows {}, Venu {}",
                 v.len(),
                 v.iter().filter(|e| e.button.is_some()).count(),
-                v.iter().filter(|e| e.icon.is_some()).count()
+                v.iter().filter(|e| e.icon.is_some()).count(),
+                v.iter().filter(|e| e.window.is_some()).count(),
+                v.iter().filter(|e| e.venu).count()
             ),
             _ => panic!("unexpected device output"),
         }
@@ -695,7 +826,9 @@ fn control_center_probe() {
         panel.state.icons = Some(
             (0..10)
                 .map(|i| tray::Entry {
-                    name: ["Music", "Messenger", "Calendar", "Photos", "Notes"][i % 5].into(),
+                    venu: i == 0,
+                    window: None,
+                    name: ["Venu", "Messenger", "Calendar", "Photos", "Notes"][i % 5].into(),
                     icon: None,
                     button: Some(i),
                 })
@@ -718,6 +851,8 @@ fn control_center_probe() {
             (Control::Clock, "calendar"),
         ] {
             panel.tab = tab;
+            panel.indicator_pos = tab_index(tab);
+            panel.indicator = Tween::settled(panel.indicator_pos);
             panel.wifi = name == "wifi";
             panel.draw(&cfg).unwrap();
             for spot in &panel.spots {
@@ -778,11 +913,32 @@ fn control_center_probe() {
         panel
             .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
             .unwrap();
-        assert!(panel.offset > 0 && panel.offset < panel.size.cx);
+        assert!(panel.offset > 0 && panel.offset < panel.size.cy);
+        let mut visible = RECT::default();
+        GetWindowRect(panel.layer.hwnd, &mut visible).unwrap();
+        assert_eq!(visible.left, panel.at.x);
+        assert_eq!(visible.right - visible.left, panel.size.cx);
+        assert_eq!(visible.top, panel.at.y + panel.offset);
+        assert_eq!(visible.bottom, panel.at.y + panel.size.cy);
+        let close = POINT {
+            x: visible.left + (337. * panel.scale) as i32,
+            y: visible.top + (36. * panel.scale) as i32,
+        };
+        assert_eq!(panel.hit(close).map(|s| s.action), Some(Action::Close));
+        assert!(!panel.inside(POINT {
+            y: visible.bottom,
+            ..close
+        }));
         let t = panel.start.elapsed().as_secs_f64();
         let mid = panel.phase.value(t);
         panel.close();
         assert!((panel.phase.value(t) - mid).abs() < 0.05);
+        let before_close = panel.offset;
+        panel.start -= Duration::from_millis(50);
+        panel
+            .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+            .unwrap();
+        assert!(panel.offset > before_close);
         panel.reduced = true;
         panel.transition(true);
         panel
@@ -796,9 +952,93 @@ fn control_center_probe() {
         let (updates, rx) = std::sync::mpsc::channel();
         panel.worker = Some(Worker { tx, rx });
         panel.select(Control::Tray);
+        assert_eq!(
+            panel.indicator.value(panel.start.elapsed().as_secs_f64()),
+            1.
+        );
+        panel.reduced = false;
         panel.select(Control::Clock);
+        panel.start -= Duration::from_millis(100);
+        let pos = panel.indicator.value(panel.start.elapsed().as_secs_f64());
+        assert!(pos > 1. && pos < 2.);
         panel.select(Control::Tray);
+        assert!((pos - panel.indicator.value(panel.start.elapsed().as_secs_f64())).abs() < 0.05);
+        panel.start -= Duration::from_millis(210);
+        panel
+            .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+            .unwrap();
+        assert_eq!(panel.indicator_pos, 1.);
+        assert!(!panel.moving);
+        let mut samples = Vec::new();
+        for tab in [Control::Clock, Control::Tray] {
+            panel.select(tab);
+            for _ in 0..24 {
+                panel.start -= Duration::from_secs_f64(1. / 120.);
+                let before = Instant::now();
+                panel
+                    .update(POINT::default(), 0, HWND::default(), Some(86), &cfg)
+                    .unwrap();
+                samples.push(before.elapsed().as_micros());
+            }
+            assert_eq!(panel.indicator_pos, tab_index(tab));
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "two tab changes, 150% scale, 48 samples, median {} us, p95 {} us",
+            samples[24], samples[45]
+        );
+        // A blank right-click must never forward to the Windows tray.
+        let point = move |x: f32, y: f32| POINT {
+            x: panel.at.x + (x * panel.scale) as i32,
+            y: panel.at.y + (y * panel.scale) as i32,
+        };
+        let blank = point(290., 155.);
+        assert!(panel.input(WM_RBUTTONUP, blank));
+        assert!(!panel.closing && panel.menu.is_none());
+        let icon = point(64., 212.);
+        assert!(panel.input(WM_RBUTTONUP, icon));
+        assert!(!panel.closing);
+        let popup = panel.menu.as_mut().unwrap();
+        std::thread::sleep(Duration::from_millis(240));
+        popup.update(blank, &cfg).unwrap();
+        assert!(popup.at.x >= panel.at.x && popup.at.y >= panel.at.y);
+        assert!(popup.at.y + popup.size.cy <= panel.at.y + panel.size.cy);
+        assert!(popup.at.x + popup.size.cx <= panel.at.x + panel.size.cx);
+        let first = POINT {
+            x: popup.at.x + (75. * panel.scale) as i32,
+            y: popup.at.y + (59. * panel.scale) as i32,
+        };
+        popup.down(first);
+        assert!(matches!(
+            popup.up(first),
+            Some(menu::Action::Center(Action::Venu(_)))
+        ));
+        let (w, h) = (popup.size.cx as u32, popup.size.cy as u32);
+        let mut data = vec![];
+        popup.layer.surface.read_rgba(w, h, &mut data);
+        image::save_buffer(
+            std::env::temp_dir().join("venu-center-menu.png"),
+            &data,
+            w,
+            h,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        panel.input(WM_LBUTTONDOWN, point(344., 468.));
+        assert!(panel.menu.as_ref().unwrap().closing);
+        assert!(!panel.closing);
+        panel.menu = None;
+        assert!(panel.input(WM_RBUTTONUP, point(145., 213.)));
+        let popup = panel.menu.as_ref().unwrap();
+        let open = POINT {
+            x: popup.at.x + (75. * panel.scale) as i32,
+            y: popup.at.y + (59. * panel.scale) as i32,
+        };
+        assert!(panel.input(WM_LBUTTONDOWN, open));
+        assert!(panel.input(WM_LBUTTONUP, open));
         assert!(matches!(jobs.try_recv(), Ok(Job::Load(Control::Tray))));
+        assert!(matches!(jobs.try_recv(), Ok(Job::Invoke(1))));
+        assert!(panel.closing && panel.menu.is_none());
         assert!(jobs.try_recv().is_err());
         panel.state.joining = Some("Home".to_string());
         updates

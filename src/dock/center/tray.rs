@@ -14,6 +14,22 @@ pub struct Entry {
     pub name: String,
     pub icon: Option<Icon>,
     pub button: Option<usize>,
+    pub venu: bool,
+    pub window: Option<(isize, String)>,
+}
+
+impl Entry {
+    pub unsafe fn show_window(&self) {
+        let Some((id, path)) = &self.window else {
+            return;
+        };
+        let hwnd = HWND(*id as _);
+        if super::super::apps::app_path(hwnd)
+            .is_some_and(|(current, _)| current.eq_ignore_ascii_case(path))
+        {
+            super::super::genie::restore(hwnd);
+        }
+    }
 }
 
 unsafe fn running() -> HashSet<String> {
@@ -123,6 +139,8 @@ unsafe fn saved() -> Vec<Entry> {
         return vec![];
     }
     let mut paths = running();
+    let windows = super::super::apps::running_windows();
+    let own = std::env::current_exe().ok();
     let mut entries = vec![];
     for i in 0..1024 {
         let mut buf = [0u16; 256];
@@ -178,6 +196,13 @@ unsafe fn saved() -> Vec<Entry> {
         }
         entries.push(Entry {
             name: name.into(),
+            window: windows
+                .iter()
+                .find(|(p, _, _)| path.eq_ignore_ascii_case(p))
+                .map(|(p, id, _)| (*id, p.clone())),
+            venu: own
+                .as_ref()
+                .is_some_and(|exe| path.eq_ignore_ascii_case(&exe.to_string_lossy())),
             icon: snapshot(root, &key),
             button: None,
         });
@@ -191,6 +216,9 @@ pub unsafe fn read() -> (Vec<Entry>, Vec<IUIAutomationInvokePattern>) {
     let mut entries = saved();
     let mut buttons = vec![];
     for (name, button) in live(false) {
+        if name == "Venu - Dynamic Notch for Windows" && entries.iter().any(|e| e.venu) {
+            continue;
+        }
         let index = buttons.len();
         buttons.push(button);
         if let Some(entry) = entries
@@ -200,6 +228,8 @@ pub unsafe fn read() -> (Vec<Entry>, Vec<IUIAutomationInvokePattern>) {
             entry.button = Some(index);
         } else {
             entries.push(Entry {
+                window: None,
+                venu: name == "Venu - Dynamic Notch for Windows",
                 name,
                 icon: None,
                 button: Some(index),

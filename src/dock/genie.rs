@@ -306,7 +306,7 @@ impl Drop for Genie {
 unsafe fn minimize(h: HWND) {
     let _ = ShowWindowAsync(h, SW_MINIMIZE);
 }
-unsafe fn restore(h: HWND) {
+pub(super) unsafe fn restore(h: HWND) {
     if IsIconic(h).as_bool() {
         let _ = ShowWindowAsync(h, SW_RESTORE);
     }
