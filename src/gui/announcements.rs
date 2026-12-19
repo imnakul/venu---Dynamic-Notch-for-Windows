@@ -127,9 +127,17 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Click the clock, sound icon or tray arrow for a glass Control Center with notifications, device controls and tray apps. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
+    body:"Replace the Windows taskbar with your pinned apps and open windows. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
+},Announcement {
+    id:"control-center",
+    version:"",
+    date:"",
+    title:"Open Control Center with or without the Dock",
+    body:"Turn on Control Center under Preferences › Features. Open it from Venu’s tray menu or the Dock clock for quick controls, tray apps and notifications. What’s new now opens once after installation and each update.",
+    action:"Explore new features",
+    target:ControlId("settings.features.control_center"),
 },Announcement {
     id: "ai-usage-local",
     version: "",

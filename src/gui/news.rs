@@ -22,6 +22,8 @@ impl SettingsApp {
     pub(super) fn draw_news(&mut self, ctx: &egui::Context, cfg: &mut AppConfig) -> NewsAction {
         let mut action = NewsAction::None;
         let cards = announcements::RELEASES;
+        let discover_features = !cfg.settings_window.dock_features_seen
+            && !cards.iter().any(|card| card.id == "control-center");
         let read = &mut cfg.settings_window.read_announcement_ids;
         let unread = announcements::unread_count(cards, read);
         let screen = ctx.screen_rect();
@@ -114,6 +116,34 @@ impl SettingsApp {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.set_width(width);
+                                // A shortcut to unseen settings, independent of the published
+                                // release cards and their unread count.
+                                if discover_features {
+                                    Frame::none()
+                                        .fill(theme::card())
+                                        .rounding(9.)
+                                        .inner_margin(Margin::same(14.))
+                                        .stroke(Stroke::new(1., theme::accent()))
+                                        .show(ui, |ui| {
+                                            ui.set_width(width - 32.);
+                                            ui.label(
+                                                RichText::new("Explore Dock and Control Center")
+                                                    .font(theme::semibold(15.))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            ui.label(
+                                                RichText::new("Choose a new taskbar, quick controls or both in Preferences.")
+                                                    .size(13.)
+                                                    .color(theme::text_secondary()),
+                                            );
+                                            if controls::button(ui, "See new features").clicked() {
+                                                action = NewsAction::Go(navigation::ControlId(
+                                                    "settings.features.control_center",
+                                                ));
+                                            }
+                                        });
+                                    ui.add_space(4.);
+                                }
                                 for card in cards {
                                     let is_new = !announcements::is_read(card, read);
                                     Frame::none()

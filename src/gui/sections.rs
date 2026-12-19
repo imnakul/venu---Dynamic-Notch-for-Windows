@@ -265,7 +265,7 @@ pub const DOCK: &[Section] = &[
 pub const FEATURES: Section = section(
     SectionId::Features,
     "Features",
-    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar control center centre tray quick settings notifications",
     SettingsApp::tab_settings_features,
 );
 

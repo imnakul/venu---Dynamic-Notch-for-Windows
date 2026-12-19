@@ -2,6 +2,12 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-19 — Separate Control Center and update discovery
+
+- Keep the Dock and Control Center switches independent. Open Control Center from Venu’s Windows tray menu without replacing the taskbar. With Control Center off the optional Dock clock still opens the Windows panels.
+- Open What’s new once on first launch and each version change. Let a background sign-in defer this until Settings opens. Keep the first visit to Features and individual announcement reads independent so closing the panel never marks a card read.
+- Park the Arc discussion in [Parked.md](../Parked.md).
+
 ## 2026-12-19 — Dock Control Center (docs/specs/dock.md)
 
 - Use one glass drawer with direct entry to Controls, Tray or Notifications from the clock panel. Keep Windows available for unsupported devices, new network passwords and pairing.

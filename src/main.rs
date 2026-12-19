@@ -279,6 +279,8 @@ fn main() {
     }
 
     let config = Arc::new(RwLock::new(AppConfig::load()));
+    let show_settings =
+        show_settings || launch::open_release_news(&args, config.read().settings_window.news_due());
     updates::clean_up_after_update();
     updates::start(Arc::clone(&config));
 

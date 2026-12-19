@@ -110,6 +110,59 @@ struct Center {
 #[derive(Default)]
 pub(super) struct Drawer(Option<Center>);
 impl Drawer {
+    pub(super) unsafe fn tick_standalone(&mut self, cfg: &crate::config::AppConfig) -> Option<u32> {
+        use windows::Win32::{
+            Graphics::Gdi::*,
+            System::Power::*,
+            UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        };
+        if super::CENTER_REQUESTED.swap(false, super::Ordering::AcqRel) {
+            let monitors = super::window::monitor_rects();
+            let r = monitors.get(cfg.notch.monitor_index).or(monitors.first())?;
+            let monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return None;
+            }
+            let (mut x, mut y) = (96, 96);
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            self.open(
+                Control::Quick,
+                info.rcWork,
+                x as f32 / 96.,
+                cfg.settings_window.reduce_motion || crate::gui::motion::system_reduced(),
+            );
+        }
+        if !self.is_open() {
+            return None;
+        }
+        for (msg, pos) in super::INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
+            self.input(msg, pos);
+        }
+        let wheel = super::WHEEL.with(|v| v.replace(0));
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mut power = SYSTEM_POWER_STATUS::default();
+        let battery = (GetSystemPowerStatus(&mut power).is_ok()
+            && power.BatteryFlag & 128 == 0
+            && power.BatteryLifePercent <= 100)
+            .then_some(power.BatteryLifePercent);
+        self.update(
+            p,
+            wheel,
+            HWND::default(),
+            battery,
+            cfg.notch.clock_24h,
+            &cfg.dock,
+        )
+        .then(|| crate::frame_rate::target_fps(cfg))
+    }
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
     pub fn clear(&mut self) {
         self.0 = None;
     }

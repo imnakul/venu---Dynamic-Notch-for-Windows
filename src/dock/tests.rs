@@ -533,3 +533,27 @@ fn padding_shrinks_icons_but_not_the_dock() {
         assert!(l.rects[0].bottom - magnified >= 0.);
     }
 }
+
+#[test]
+fn control_center_preserves_existing_clock_users_and_independent_switches() {
+    for dock in [false, true] {
+        for tray in [false, true] {
+            let mut cfg = AppConfig::default();
+            cfg.dock.enabled = dock;
+            cfg.dock.tray = tray;
+            let mut old = serde_json::to_value(&cfg).unwrap();
+            old.as_object_mut().unwrap().remove("control_center");
+            let (loaded, _) = AppConfig::from_saved_json(&old.to_string()).unwrap();
+            assert_eq!(loaded.control_center, dock && tray);
+            for active in [false, true] {
+                cfg.control_center = active;
+                let (loaded, _) =
+                    AppConfig::from_saved_json(&serde_json::to_string(&cfg).unwrap()).unwrap();
+                assert_eq!(
+                    (loaded.dock.enabled, loaded.dock.tray, loaded.control_center),
+                    (dock, tray, active)
+                );
+            }
+        }
+    }
+}

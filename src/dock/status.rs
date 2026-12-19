@@ -311,9 +311,6 @@ impl Panel {
         }
         Ok(())
     }
-    pub(super) fn h24(&self) -> bool {
-        self.last.as_ref().is_some_and(|v| v.h24)
-    }
     pub(super) fn top(&self) -> Option<i32> {
         self.last.as_ref().map(|v| v.at.y)
     }

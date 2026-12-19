@@ -24,6 +24,7 @@ const ID_TRAY_EXIT: usize = 2002;
 const ID_TRAY_OPEN_NOTCH: usize = 2003;
 const ID_TRAY_CLICK_THROUGH: usize = 2004;
 const ID_TRAY_RESET: usize = 2005;
+const ID_TRAY_CENTER: usize = 2006;
 
 static TRAY_CLASS_NAME: &str = "VenuTrayClass";
 
@@ -226,6 +227,14 @@ impl SystemTray {
                         ID_TRAY_SETTINGS,
                         PCWSTR(HSTRING::from("⚙ Open Settings").as_ptr()),
                     );
+                    if crate::dock::center_enabled() {
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            ID_TRAY_CENTER,
+                            PCWSTR(HSTRING::from("Open Control Center").as_ptr()),
+                        );
+                    }
                     let _ = AppendMenuW(
                         menu,
                         MF_STRING,
@@ -275,6 +284,8 @@ impl SystemTray {
                 let id = wparam.0 & 0xffff;
                 if id == ID_TRAY_SETTINGS {
                     restore_settings_window();
+                } else if id == ID_TRAY_CENTER {
+                    crate::dock::request_center();
                 } else if id == ID_TRAY_OPEN_NOTCH {
                     crate::notch::rescue::request(crate::notch::rescue::OPEN);
                 } else if id == ID_TRAY_CLICK_THROUGH {

@@ -259,18 +259,45 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+static CENTER_ENABLED: AtomicBool = AtomicBool::new(false);
+static CENTER_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub fn center_enabled() -> bool {
+    CENTER_ENABLED.load(Ordering::Relaxed)
+}
+pub fn request_center() {
+    CENTER_REQUESTED.store(true, Ordering::Release);
+}
+
+// The standalone drawer must never create a Dock, reserve space or touch Explorer.
 #[derive(Default)]
 pub struct Manager {
+    standalone: center::Drawer,
     dock: Option<Dock>,
     retry: Option<Instant>,
 }
 impl Manager {
     pub fn tick(&mut self, shared: &RwLock<AppConfig>, dt: f32) -> Option<u32> {
         let cfg = shared.read();
+        CENTER_ENABLED.store(cfg.control_center, Ordering::Relaxed);
+        if !cfg.control_center {
+            CENTER_REQUESTED.store(false, Ordering::Release);
+            if let Some(dock) = &mut self.dock {
+                dock.drawer.clear();
+            }
+        }
+        if cfg.dock.enabled || !cfg.control_center {
+            self.standalone.clear();
+        }
         if !cfg.dock.enabled {
             watch::discard_open();
             if self.dock.take().is_some() {
                 WINDOWS_PINS.write().clear();
+                INPUT.with(|q| q.borrow_mut().clear());
+                WHEEL.with(|v| v.set(0));
+            }
+            if cfg.control_center {
+                return unsafe { self.standalone.tick_standalone(&cfg) };
             }
             return None;
         }
@@ -601,7 +628,9 @@ impl Dock {
             }
         } else {
             self.tray = None;
-            self.drawer.clear();
+            if self.hidden {
+                self.drawer.clear();
+            }
         }
         if slots != self.slots {
             self.slots = slots;
@@ -638,6 +667,21 @@ impl Dock {
         if wheel != 0 && self.preview.contains(p) {
             self.preview.scroll(wheel);
         }
+        let use_center = shared.read().control_center;
+        if use_center && CENTER_REQUESTED.swap(false, Ordering::AcqRel) {
+            self.popup = None;
+            self.preview.clear();
+            let area = RECT {
+                bottom: self
+                    .tray
+                    .as_ref()
+                    .and_then(|v| v.top())
+                    .unwrap_or(self.area.bottom),
+                ..self.area
+            };
+            self.drawer
+                .open(status::Control::Quick, area, self.scale, self.reduced);
+        }
         for (msg, pos) in input {
             if self.press.is_none() {
                 if self.drawer.input(msg, pos) {
@@ -651,7 +695,11 @@ impl Dock {
                             ..self.area
                         };
                         self.preview.clear();
-                        self.drawer.open(tab, area, self.scale, self.reduced);
+                        if use_center {
+                            self.drawer.open(tab, area, self.scale, self.reduced);
+                        } else {
+                            tab.open();
+                        }
                     }
                     if handled {
                         self.popup = None;
@@ -721,16 +769,17 @@ impl Dock {
             }
         }
         let leaving = self.leaving.is_some();
-        let drawer_moving = self.tray.as_ref().is_some_and(|panel| {
-            self.drawer.update(
+        let drawer_moving = self.drawer.is_open()
+            && self.drawer.update(
                 p,
                 wheel,
-                panel.hwnd(),
+                self.tray
+                    .as_ref()
+                    .map_or(HWND::default(), |panel| panel.hwnd()),
                 self.icons.battery,
-                panel.h24(),
+                shared.read().notch.clock_24h,
                 &self.cfg,
-            )
-        });
+            );
         let anim = anim || leaving || drawer_moving;
         if let Some(menu) = &mut self.popup {
             if !menu.active(p, self.layer.hwnd) {

@@ -51,6 +51,8 @@ impl<T: Clone + Send + Sync + 'static> Slot<T> {
 /// two page tables.
 pub(super) const SWITCH_VIEW: Slot<SettingsView> = Slot::new("switch_view_request");
 /// Open What's new on the next frame.
+pub(super) const NEW_SWITCHES: Slot<()> = Slot::new("new_switches");
+pub(super) const SWITCHES_IN_VIEW: Slot<bool> = Slot::new("switches_in_view");
 pub(super) const OPEN_NEWS: Slot<()> = Slot::new("whats_new_open");
 /// The widget the stage shows, as picked on the Widgets page or the stage.
 pub(super) const DECK_PREVIEW: Slot<SlideKind> = Slot::new("deck_preview_kind");

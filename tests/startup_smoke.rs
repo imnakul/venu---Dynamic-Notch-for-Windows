@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, WM_CLOSE, WM_LBUTTONUP, WM_USER,
+    PostMessageW, WM_CLOSE, WM_COMMAND, WM_LBUTTONUP, WM_USER,
 };
 
 const TRAY_TITLE: &str = "VenuTray";
@@ -74,6 +74,9 @@ impl Drop for SoftwareOpenGlRuntime {
 
 impl ChildProcess {
     fn launch(args: &[&str], label: &str) -> Self {
+        Self::launch_with_config(args, label, None)
+    }
+    fn launch_with_config(args: &[&str], label: &str, config: Option<&[u8]>) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -90,6 +93,11 @@ impl ChildProcess {
         fs::create_dir_all(&local_app_data).expect("create isolated LocalAppData");
         fs::create_dir_all(&roaming_app_data).expect("create isolated AppData");
 
+        if let Some(bytes) = config {
+            let dir = roaming_app_data.join("venu");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.json"), bytes).unwrap();
+        }
         let stdout = File::create(diagnostic_dir.join("stdout.log")).expect("create stdout log");
         let stderr = File::create(diagnostic_dir.join("stderr.log")).expect("create stderr log");
         let child = Command::new(env!("CARGO_BIN_EXE_venu"))
@@ -375,7 +383,39 @@ fn close_settings(child: &mut ChildProcess, phase: &str) {
 #[test]
 fn tray_default_startup_and_settings_restore_work_at_runtime() {
     let _software_opengl = SoftwareOpenGlRuntime::install();
-    let mut app = ChildProcess::launch(&[], "tray");
+    let mut first = ChildProcess::launch(&[], "first");
+    wait_for_window(
+        &mut first,
+        SETTINGS_TITLE,
+        "fresh install opens What’s new in Settings",
+    );
+    let path = first.diagnostic_dir.join("AppData/venu/config.json");
+    let deadline = Instant::now() + WINDOW_TIMEOUT;
+    let saved = loop {
+        if let Some(data) = fs::read(&path)
+            .ok()
+            .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
+        {
+            if data["settings_window"]["last_news_version"] == env!("CARGO_PKG_VERSION") {
+                break data;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "first launch did not record the release"
+        );
+        thread::sleep(POLL_INTERVAL);
+    };
+    first.stop();
+    first.clean_after_success();
+    let mut standalone = saved.clone();
+    standalone["control_center"] = serde_json::json!(true);
+    standalone["dock"]["enabled"] = serde_json::json!(false);
+    let mut app = ChildProcess::launch_with_config(
+        &[],
+        "tray",
+        Some(&serde_json::to_vec(&standalone).unwrap()),
+    );
     // The tray owner HWND is intentionally hidden; Shell_NotifyIcon renders
     // its icon separately in Explorer's notification area.
     let tray = wait_for_window_handle(&mut app, TRAY_TITLE, "ordinary launch creates tray HWND");
@@ -384,6 +424,32 @@ fn tray_default_startup_and_settings_restore_work_at_runtime() {
         SETTINGS_TITLE,
         QUIET_START_OBSERVATION,
         "ordinary launch stays tray-only",
+    );
+
+    // Send the Windows tray command without opening Explorer's own menu.
+    // The drawer is the only Dock surface allowed in standalone mode.
+    let center_request = || unsafe {
+        PostMessageW(tray, WM_COMMAND, WPARAM(2006), LPARAM(0)).expect("post Open Control Center")
+    };
+    assert!(find_process_window(app.id(), "Venu Dock").is_none());
+    center_request();
+    wait_for_window(
+        &mut app,
+        "Venu Dock",
+        "standalone tray command shows Control Center",
+    );
+    assert_eq!(
+        process_windows(app.id())
+            .iter()
+            .filter(|w| w.title == "Venu Dock")
+            .count(),
+        1
+    );
+    center_request();
+    wait_for_no_window(
+        &mut app,
+        "Venu Dock",
+        "second command closes Control Center",
     );
 
     // A sign-in style launch stays quiet when another copy is already running.
@@ -424,6 +490,20 @@ fn tray_default_startup_and_settings_restore_work_at_runtime() {
     direct_settings.assert_running("first-instance Settings window opened");
     direct_settings.stop();
 
+    let mut older = saved;
+    older["settings_window"]["last_news_version"] = serde_json::json!("previous-release");
+    let mut updated = ChildProcess::launch_with_config(
+        &["--updated"],
+        "updated",
+        Some(&serde_json::to_vec(&older).unwrap()),
+    );
+    wait_for_window(
+        &mut updated,
+        SETTINGS_TITLE,
+        "update restart opens Settings",
+    );
+    updated.stop();
+    updated.clean_after_success();
     app.clean_after_success();
     direct_settings.clean_after_success();
 }

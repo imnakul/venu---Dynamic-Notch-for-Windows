@@ -2688,3 +2688,81 @@ fn dock_sliders_use_switch_label_height() {
         assert_eq!(text_rect(&rows, name).height(), reference, "{name}");
     }
 }
+
+#[test]
+fn installation_news_and_feature_badges_are_independent_of_card_reads() {
+    let ctx = egui::Context::default();
+    let mut data = AppConfig::default();
+    data.settings_window.view_switch_tried = true;
+    data.settings_window
+        .read_announcement_ids
+        .push("future-id".into());
+    let cfg = Arc::new(RwLock::new(data));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
+    app.news_open = cfg.read().settings_window.news_due();
+    assert!(app.news_open);
+    let mut time = 0.;
+    let mut frame = |app: &mut SettingsApp| {
+        time += 0.1;
+        let out = ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1140., 820.),
+                )),
+                ..Default::default()
+            },
+            |c| app.render_settings(c, |_| Ok(())),
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    frame(&mut app);
+    let labels = frame(&mut app);
+    assert!(labels.iter().any(|s| s == "Mark all as read"));
+    assert!(!cfg.read().settings_window.news_due());
+    assert!(!cfg.read().settings_window.dock_features_seen);
+    app.news_open = false;
+    app.active = prefs_page(SettingsView::New);
+    frame(&mut app);
+    let count = |labels: Vec<String>| labels.iter().filter(|s| *s == "New").count();
+    assert_eq!(count(frame(&mut app)), 2, "rail and Features tab");
+    app.go_to(
+        &ctx,
+        &cfg.read(),
+        navigation::ControlId("settings.features.control_center"),
+    );
+    for _ in 0..5 {
+        frame(&mut app);
+    }
+    let switches = frame(&mut app);
+    assert!(switches.iter().any(|s| s == "Control Center"));
+    assert_eq!(
+        count(switches),
+        4,
+        "all four badges stay in place during the first visit"
+    );
+    assert!(cfg.read().settings_window.dock_features_seen);
+    app.active = 0;
+    frame(&mut app);
+    app.go_to(
+        &ctx,
+        &cfg.read(),
+        navigation::ControlId("settings.features.dock"),
+    );
+    frame(&mut app);
+    assert_eq!(count(frame(&mut app)), 0);
+    let (mut loaded, _) =
+        AppConfig::from_saved_json(&serde_json::to_string(&*cfg.read()).unwrap()).unwrap();
+    assert_eq!(loaded.settings_window.read_announcement_ids, ["future-id"]);
+    assert!(!loaded.settings_window.news_due());
+    assert!(loaded.settings_window.dock_features_seen);
+    loaded.settings_window.last_news_version = "previous".into();
+    assert!(loaded.settings_window.news_due());
+}

@@ -303,12 +303,20 @@ pub struct SettingsWindowConfig {
     pub reduce_motion: bool,
     /// IDs of release cards already read. Unknown IDs are kept untouched.
     pub read_announcement_ids: Vec<String>,
+    /// Last build whose What's New panel actually appeared.
+    pub last_news_version: String,
+    /// First visit to the Dock and Control Center switches.
+    pub dock_features_seen: bool,
     /// Whether the layout has ever been switched. Until it has, a small
     /// "New" badge points at the switcher in the title bar.
     pub view_switch_tried: bool,
 }
 
 impl SettingsWindowConfig {
+    pub fn news_due(&self) -> bool {
+        self.last_news_version != env!("CARGO_PKG_VERSION")
+    }
+
     /// Below this, light text over a bright desktop stops being legible.
     pub const MIN_GLASS: f32 = 0.15;
 }
@@ -324,6 +332,8 @@ impl Default for SettingsWindowConfig {
             interaction_sounds: true,
             reduce_motion: false,
             read_announcement_ids: Vec::new(),
+            last_news_version: String::new(),
+            dock_features_seen: false,
             view_switch_tried: false,
         }
     }
@@ -2297,6 +2307,8 @@ pub struct AppConfig {
     pub frame_rate: FrameRateConfig,
     #[serde(default)]
     pub dock: crate::dock::Config,
+    #[serde(default)]
+    pub control_center: bool,
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2331,6 +2343,7 @@ impl Default for AppConfig {
             check_for_updates: true,
             frame_rate: FrameRateConfig::default(),
             dock: Default::default(),
+            control_center: false,
         }
     }
 }
@@ -2454,7 +2467,18 @@ impl AppConfig {
         let fonts = config.migrate_font_defaults();
         let deck = config.notch.upgrade_deck();
         let dock = config.dock.migrate_sizes();
-        Some((config, fonts || deck || dock))
+        // The original clock panel always included Control Center. Preserve
+        // that behaviour for users who had both the Dock and clock enabled.
+        let legacy_center = config.dock.enabled
+            && config.dock.tray
+            && !serde_json::from_str::<serde_json::Value>(content)
+                .ok()?
+                .as_object()?
+                .contains_key("control_center");
+        if legacy_center {
+            config.control_center = true;
+        }
+        Some((config, fonts || deck || dock || legacy_center))
     }
 }
 

@@ -1116,6 +1116,10 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 }
 
 impl SettingsApp {
+    pub(super) fn show_feature_badges(ctx: &egui::Context, cfg: &AppConfig) -> bool {
+        !cfg.settings_window.dock_features_seen || slots::NEW_SWITCHES.get(ctx).is_some()
+    }
+
     /// `on_screen` is false when Venu was started into the tray, which is what
     /// the sign-in entry does.
     pub fn new(
@@ -1131,7 +1135,10 @@ impl SettingsApp {
         );
         *EGUI_CTX.write() = Some(cc.egui_ctx.clone());
         remember_settings_hwnd(cc);
-        Self::with_context(&cc.egui_ctx, config, on_screen)
+        let show_news = on_screen && config.read().settings_window.news_due();
+        let mut app = Self::with_context(&cc.egui_ctx, config, on_screen);
+        app.news_open = show_news;
+        app
     }
 
     fn with_context(ctx: &egui::Context, config: Arc<RwLock<AppConfig>>, on_screen: bool) -> Self {
@@ -1639,6 +1646,7 @@ impl eframe::App for SettingsApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.on_screen = false;
+            self.news_open = false;
         }
 
         if crate::tray::SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -1897,6 +1905,7 @@ impl SettingsApp {
                         self.sound.cancel();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         self.on_screen = false;
+                        self.news_open = false;
                     }
                     TitleAction::Minimize => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -2032,7 +2041,13 @@ impl SettingsApp {
                 }
                 if !page.tabs.is_empty() {
                     let labels: Vec<&str> = page.tabs.iter().map(|(label, _)| *label).collect();
-                    if let Some(index) = controls::tabs(ui, tab_id, &labels, tab) {
+                    let badge = page
+                        .tabs
+                        .iter()
+                        .position(|(_, i)| page.sections[*i].id == SectionId::Features)
+                        .filter(|_| Self::show_feature_badges(ctx, &cfg_guard));
+                    if let Some(index) = controls::tabs_with_badge(ui, tab_id, &labels, tab, badge)
+                    {
                         tab = index;
                     }
                     ctx.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -2136,6 +2151,15 @@ impl SettingsApp {
                                                 glows[index],
                                                 reveal,
                                             );
+                                            if section.id == SectionId::Features
+                                                && Self::show_feature_badges(ctx, cx.cfg)
+                                            {
+                                                Self::new_badge(
+                                                    ui.painter(),
+                                                    heading.rect.left_center()
+                                                        + Vec2::new(119., -2.),
+                                                );
+                                            }
                                             if heading.clicked() {
                                                 open = !open;
                                             }
@@ -2161,6 +2185,17 @@ impl SettingsApp {
                     });
             });
 
+        // Keep the pills on both switches for the entire first visit, including
+        // while scrolling. Only acknowledge once the last switch is in view.
+        match slots::SWITCHES_IN_VIEW.take(ctx) {
+            Some(true) if self.on_screen && !self.news_open && self.finder.is_none() => {
+                slots::NEW_SWITCHES.set(ctx, ());
+                config_changed |= !cfg_guard.settings_window.dock_features_seen;
+                cfg_guard.settings_window.dock_features_seen = true;
+            }
+            None if slots::NEW_SWITCHES.take(ctx).is_some() => ctx.request_repaint(),
+            _ => {}
+        }
         if self.active != before {
             self.slide = 0.0;
         }
@@ -2226,6 +2261,10 @@ impl SettingsApp {
             );
         }
         if self.news_open {
+            if self.on_screen && cfg_guard.settings_window.news_due() {
+                cfg_guard.settings_window.last_news_version = env!("CARGO_PKG_VERSION").into();
+                config_changed = true;
+            }
             match self.draw_news(ctx, &mut cfg_guard) {
                 NewsAction::None => {}
                 NewsAction::Close => self.news_open = false,

@@ -171,13 +171,31 @@ impl SettingsApp {
         let mut changed = Self::feature_switch(ui, "Notch", None, &mut cfg.notch.enabled);
         changed |= Self::feature_switch(ui, "Banner", Some(BANNER_BLURB), &mut cfg.overlay_enabled);
         changed |= Self::feature_switch(ui, "Flash", Some(FLASH_BLURB), &mut cfg.flash.enabled);
-        let d = &mut cfg.dock;
-        changed |= Self::feature_switch(
-            ui,
-            "Dock",
-            Some("Replace the Windows taskbar with Start, pins and open apps."),
-            &mut d.enabled,
-        );
+        let show_new = Self::show_feature_badges(ui.ctx(), cfg);
+        let switches = [
+            (
+                "Dock",
+                "Replace the Windows taskbar with Start, pins and open apps.",
+                &mut cfg.dock.enabled,
+            ),
+            (
+                "Control Center",
+                "Open quick controls, tray apps and notifications from Venu’s tray menu or the Dock clock.",
+                &mut cfg.control_center,
+            ),
+        ];
+        for (title, help, on) in switches {
+            let width = if show_new { 88. } else { 40. };
+            Self::setting_row(ui, title, Some(help), width, 12., |ui| {
+                let toggle = ui.toggle(on, "");
+                changed |= toggle.changed();
+                if show_new {
+                    Self::new_badge(ui.painter(), toggle.rect.left_center() - Vec2::new(19., 2.));
+                    // The last switch determines when the pair has been seen.
+                    slots::SWITCHES_IN_VIEW.set(ui.ctx(), ui.is_rect_visible(toggle.rect));
+                }
+            });
+        }
         *cx.changed |= changed;
     }
 
@@ -187,7 +205,7 @@ impl SettingsApp {
         changed |= Self::feature_switch(
             ui,
             "Clock and system tray",
-            Some("Show the clock and tray. Click them to open notifications, quick controls or tray apps."),
+            Some("Show the time, date and system tray. Clicks open Windows panels when Control Center is off."),
             &mut d.tray,
         );
         use crate::dock::{GenieMode, Spacing};

@@ -1202,6 +1202,16 @@ pub fn tabs(
     labels: &[&str],
     picked: usize,
 ) -> Option<usize> {
+    tabs_with_badge(ui, id, labels, picked, None)
+}
+
+pub(super) fn tabs_with_badge(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    labels: &[&str],
+    picked: usize,
+    badge: Option<usize>,
+) -> Option<usize> {
     let id = egui::Id::new(id);
     let font = theme::medium(theme::SIZE_LABEL);
     let mut clicked = None;
@@ -1215,6 +1225,8 @@ pub fn tabs(
                 .layout_no_wrap((*label).to_owned(), font.clone(), theme::text_primary())
                 .size()
                 .x;
+            let extra = if badge == Some(index) { 40. } else { 0. };
+            let width = width + extra;
             let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let ctx = ui.ctx();
@@ -1240,7 +1252,7 @@ pub fn tabs(
                 lit.max(hover * 0.7),
             );
             ui.painter().text(
-                rect.center() - Vec2::new(0.0, 2.0),
+                rect.center() - Vec2::new(extra * 0.5, 2.0),
                 Align2::CENTER_CENTER,
                 *label,
                 font.clone(),
@@ -1248,6 +1260,12 @@ pub fn tabs(
             );
             if response.clicked() && index != picked {
                 clicked = Some(index);
+            }
+            if badge == Some(index) {
+                super::SettingsApp::new_badge(
+                    ui.painter(),
+                    rect.right_center() - Vec2::new(9., 4.),
+                );
             }
             cells.push(rect);
         }
