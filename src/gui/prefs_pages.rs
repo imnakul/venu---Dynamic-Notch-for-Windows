@@ -196,6 +196,33 @@ impl SettingsApp {
                 }
             });
         }
+        use crate::swipe::Trigger;
+        changed |= Self::feature_switch(
+            ui, "Window Swipe",
+            Some("Hold the shortcut and drag left through recent windows on all screens. Release to switch or drag back to cancel."),
+            &mut cfg.window_swipe,
+        );
+        if cfg.window_swipe {
+            let help = match cfg.swipe_trigger {
+                Trigger::AltLeft => "Hold Alt while dragging with the left mouse button.",
+                _ => "This button replaces its usual Back or Forward action while Window Swipe is on.",
+            };
+            Self::row_select(ui, "Swipe shortcut", Some(help), |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "swipe_trigger",
+                    cfg.swipe_trigger,
+                    &[
+                        (Trigger::AltLeft, "Alt + left drag"),
+                        (Trigger::Back, "Back button"),
+                        (Trigger::Forward, "Forward button"),
+                    ],
+                ) {
+                    cfg.swipe_trigger = value;
+                    changed = true;
+                }
+            });
+        }
         *cx.changed |= changed;
     }
 

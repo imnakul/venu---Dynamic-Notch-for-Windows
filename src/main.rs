@@ -13,6 +13,7 @@ mod overlay;
 mod startup_log;
 mod stats;
 mod stats_math;
+mod swipe;
 mod tray;
 mod updates;
 
@@ -179,6 +180,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
     let mut notch = NotchManager::new(Arc::clone(&overlay_config));
     let mut flash = FlashManager::new();
     let mut dock = dock::Manager::default();
+    let mut swipe = swipe::Manager::default();
     let timer = frame_rate::FrameTimer::new();
     let mut last_instant = Instant::now();
     let mut next_tick = last_instant;
@@ -205,7 +207,7 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Input wakes the message pump, not the renderer. Rendering on
         // every wake lets mouse traffic (or our own window messages) run
         // the animation faster than the intended frame rate.
-        if dock::take_input_wake() && next_tick > now {
+        if (dock::take_input_wake() | swipe::take_input_wake()) && next_tick > now {
             // Idle sleeps are much longer than a frame at 120+ Hz. Mouse
             // traffic may shorten that sleep, but never bypass the FPS cap.
             let interval =
@@ -226,7 +228,9 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
             let cfg = overlay_config.read();
             let overlays = manager.render_tick(&cfg, dt);
             let flashing = flash.tick(&cfg, dt);
-            (overlays || flashing, frame_rate::target_fps(&cfg))
+            let swiping = swipe.tick(&cfg);
+            let fps = swiping.unwrap_or_else(|| frame_rate::target_fps(&cfg));
+            (overlays || flashing || swiping.is_some(), fps)
         };
 
         // Takes its own lock: inline editing writes back into the config.

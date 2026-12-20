@@ -13,6 +13,8 @@ mod status;
 pub(crate) mod taskbar;
 mod watch;
 mod work_area;
+pub(crate) use apps::window_pid;
+pub(crate) use genie::{allowed as preview_allowed, restore};
 pub(crate) use watch::note_open;
 
 pub fn prepare_exit() {

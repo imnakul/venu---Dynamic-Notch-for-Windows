@@ -123,6 +123,14 @@ pub const RELEASES: &[Announcement] = &[
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
 pub const UNRELEASED: &[Announcement] = &[Announcement {
+    id:"window-swipe",
+    version:"",
+    date:"",
+    title:"Swipe through recent windows",
+    body:"Turn on Window Swipe and drag left with Alt and the left mouse button or a chosen side button. Preview open and minimized windows across screens. Release to switch or drag back to cancel.",
+    action:"Set up Window Swipe",
+    target:ControlId("settings.features.window_swipe"),
+},Announcement {
     id:"glass-dock",
     version:"",
     date:"",

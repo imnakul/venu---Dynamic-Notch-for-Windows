@@ -2,6 +2,12 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-20 — Window Swipe
+
+- Keep the slide exclusive to a deliberate swipe. Ordinary Dock switches, Genie and Alt + Tab retain their current behavior.
+- Offer Alt + left drag and either side button, preserving the two-button gesture over the notch. Enable independently in Preferences › Features.
+- Freeze recent window order during a swipe. Include minimized windows and other screens. Preview on the starting screen and activate only on release, leaving each window on its own screen.
+
 ## 2026-12-19 — Tray app menus
 
 - Keep the first right-click in Venu’s glass menu. Open app menu hands off to the app for commands it owns. Explorer may show the hidden icons during this step. If Venu cannot verify the target, leave selection to the user.

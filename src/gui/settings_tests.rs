@@ -2675,6 +2675,25 @@ fn dock_alone_keeps_on_screen_heading() {
 }
 
 #[test]
+fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.dock.enabled = false;
+    let page = SettingsApp::tab_settings_features;
+    let off = texts_of(&mut cfg, page);
+    assert!(off.iter().any(|t| t == "Window Swipe"));
+    assert!(!off.iter().any(|t| t == "Swipe shortcut"));
+    cfg.window_swipe = true;
+    assert!(texts_of(&mut cfg, page)
+        .iter()
+        .any(|t| t == "Alt + left drag"));
+    cfg.swipe_trigger = crate::swipe::Trigger::Back;
+    let on = texts_of(&mut cfg, page);
+    assert!(on.iter().any(|t| t.contains("Back or Forward")));
+    assert!(!cfg.notch.enabled && !cfg.dock.enabled);
+}
+
+#[test]
 fn dock_sliders_use_switch_label_height() {
     let mut cfg = AppConfig::default();
     let rows = new_view_texts_at(&mut cfg, 860., SettingsApp::dock_appearance);

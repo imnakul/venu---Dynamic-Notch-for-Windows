@@ -2309,6 +2309,10 @@ pub struct AppConfig {
     pub dock: crate::dock::Config,
     #[serde(default)]
     pub control_center: bool,
+    #[serde(default)]
+    pub window_swipe: bool,
+    #[serde(default)]
+    pub swipe_trigger: crate::swipe::Trigger,
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2344,6 +2348,8 @@ impl Default for AppConfig {
             frame_rate: FrameRateConfig::default(),
             dock: Default::default(),
             control_center: false,
+            window_swipe: false,
+            swipe_trigger: Default::default(),
         }
     }
 }

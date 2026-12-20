@@ -208,7 +208,7 @@ pub struct Genie {
     retry: Option<(HWND, Origin, Instant, u8)>,
 }
 
-pub(super) unsafe fn allowed(h: HWND) -> bool {
+pub(crate) unsafe fn allowed(h: HWND) -> bool {
     let mut flags = 0;
     GetWindowDisplayAffinity(h, &mut flags).is_ok() && flags == 0
 }
@@ -306,7 +306,7 @@ impl Drop for Genie {
 unsafe fn minimize(h: HWND) {
     let _ = ShowWindowAsync(h, SW_MINIMIZE);
 }
-pub(super) unsafe fn restore(h: HWND) {
+pub(crate) unsafe fn restore(h: HWND) {
     if IsIconic(h).as_bool() {
         let _ = ShowWindowAsync(h, SW_RESTORE);
     }

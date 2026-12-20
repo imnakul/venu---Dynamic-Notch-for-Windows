@@ -130,6 +130,7 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.features.flash", S::Features),
     both("settings.features.dock", S::Features),
     both("settings.features.control_center", S::Features),
+    both("settings.features.window_swipe", S::Features),
     both("dock.appearance", S::DockAppearance),
     both("dock.pins", S::DockPins),
     both("settings.theme", S::Theme),

@@ -267,6 +267,19 @@ pub(super) unsafe fn app_path_for(
     h: HWND,
     settings: Option<HWND>,
 ) -> Option<(String, Option<String>)> {
+    let pid = window_pid(h, settings)?;
+    if pid == std::process::id() {
+        return Some((
+            std::env::current_exe().ok()?.to_string_lossy().into_owned(),
+            None,
+        ));
+    }
+    process_path(pid)
+}
+
+// Shared eligibility check. Window Swipe needs individual windows, without
+// opening every process or resolving package identities on the render thread.
+pub(crate) unsafe fn window_pid(h: HWND, settings: Option<HWND>) -> Option<u32> {
     let mut pid = 0;
     GetWindowThreadProcessId(h, Some(&mut pid));
     if pid == 0 {
@@ -279,14 +292,7 @@ pub(super) unsafe fn app_path_for(
     if pid == std::process::id() {
         // eframe owns just the Settings viewport. Comparing its handle excludes
         // all of our tool windows without a cross-thread title lookup.
-        return if settings == Some(h) {
-            Some((
-                std::env::current_exe().ok()?.to_string_lossy().into_owned(),
-                None,
-            ))
-        } else {
-            None
-        };
+        return (settings == Some(h)).then_some(pid);
     }
     if ex & WS_EX_TOOLWINDOW.0 != 0
         || GetWindowTextLengthW(h) == 0
@@ -299,6 +305,22 @@ pub(super) unsafe fn app_path_for(
     if hidden != 0 {
         return None;
     }
+    let mut class = [0; 64];
+    let len = GetClassNameW(h, &mut class).max(0) as usize;
+    if matches!(
+        String::from_utf16_lossy(&class[..len]).as_str(),
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+            | "Shell_SecondaryTrayWnd"
+    ) {
+        return None;
+    }
+    Some(pid)
+}
+
+unsafe fn process_path(pid: u32) -> Option<(String, Option<String>)> {
     let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
     let mut buf = [0; 2048];
     let mut n = buf.len() as u32;
@@ -322,18 +344,6 @@ pub(super) unsafe fn app_path_for(
     let _ = CloseHandle(process);
     ok.ok()?;
     let path = String::from_utf16_lossy(&buf[..n as usize]);
-    let mut class = [0; 64];
-    let len = GetClassNameW(h, &mut class).max(0) as usize;
-    if matches!(
-        String::from_utf16_lossy(&class[..len]).as_str(),
-        "Progman"
-            | "WorkerW"
-            | "Shell_TrayWnd"
-            | "Windows.UI.Core.CoreWindow"
-            | "Shell_SecondaryTrayWnd"
-    ) {
-        return None;
-    }
     Some((path, appid))
 }
 
