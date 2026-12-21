@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Swipe or scroll through recent windows",
-    body:"Enable Switch Windows in Preferences, then open its page to choose a key and adjust sensitivity for swiping or scrolling. Choose a glass, tinted, clear or solid background. Hold the key for a hint or start moving immediately. Release to switch or press Esc to cancel.",
+    body:"Enable Switch Windows in Preferences and choose your key, sensitivity and background. Hold the key for a hint or start swiping or scrolling immediately. Previews slide smoothly into the center and the border stays steady between windows. Release to switch or press Esc to cancel.",
     action:"Set up Switch Windows",
     target:ControlId("window_swipe.controls"),
 },Announcement {

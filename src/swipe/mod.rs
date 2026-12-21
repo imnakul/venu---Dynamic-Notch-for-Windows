@@ -268,12 +268,67 @@ fn scroll_target(current: usize, steps: i32, count: usize) -> usize {
     (current as i32 - steps).clamp(0, count as i32 - 1) as usize
 }
 
+// Keep the current selection in a narrow band around each midpoint.
+// Only the outline and release choice use this. The previews track dx directly.
+fn swipe_selection(current: usize, pos: f32, pixels_to_position: impl FnOnce(i32) -> f32) -> usize {
+    const MARGIN: f32 = 0.05;
+    let delta = pos - current as f32;
+    if delta.abs() <= 0.5 + MARGIN {
+        return current;
+    }
+    // At the screen edge a whole window can be only a few pixels away.
+    // Require two pixels past halfway unless we already reached the center.
+    let direction = delta.signum();
+    if delta.abs() < 1. {
+        let behind = pixels_to_position(-2 * direction as i32);
+        if (behind - current as f32) * direction <= 0.5 {
+            return current;
+        }
+    }
+    (pos - direction * MARGIN).round() as usize
+}
+
+/// Each wheel step contributes its remaining distance over the existing
+/// switch interval. Overlapping steps add speed without restarting the slide.
+#[derive(Default)]
+struct WheelSlide {
+    pending: Vec<(f64, f32)>,
+}
+
+impl WheelSlide {
+    fn advance(&mut self, from: usize, to: usize, now: f64) -> f32 {
+        let mut remaining = 0.;
+        self.pending.retain(|&(start, distance)| {
+            let elapsed = (now - start) / motion::SWITCH_SECS;
+            if elapsed >= 1. {
+                return false;
+            }
+            remaining += distance * notch::anim::smoothstep(0., 1., (1. - elapsed) as f32);
+            true
+        });
+        let shown = from as f32 - remaining;
+        if from != to {
+            let mut distance = to as f32 - from as f32;
+            if distance * remaining < 0. {
+                // Reverse from the displayed position. Don't finish an old
+                // step first, or let its momentum carry past the new target.
+                self.pending.clear();
+                distance = to as f32 - shown;
+            }
+            if distance != 0. {
+                self.pending.push((now, distance));
+            }
+        }
+        shown
+    }
+}
+
 struct Session {
     windows: Vec<Window>,
     preview: preview::Panel,
     fps: u32,
     target: usize,
-    slide: motion::Tween,
+    slide: WheelSlide,
     started: Instant,
 }
 
@@ -293,7 +348,7 @@ impl Session {
             preview,
             fps,
             target: 1,
-            slide: motion::Tween::settled(1.),
+            slide: WheelSlide::default(),
             started: Instant::now(),
         })
     }
@@ -308,39 +363,41 @@ impl Session {
     ) {
         let pos = match mode {
             Trigger::Swipe => {
-                let pos = position(
-                    dx,
-                    180. * self.preview.scale,
-                    start.x - self.preview.screen.left,
-                    self.preview.screen.right - 1 - start.x,
-                    self.windows.len(),
-                    sensitivity,
-                );
-                self.target = pos.round() as usize;
+                let at = |offset| {
+                    position(
+                        dx + offset,
+                        180. * self.preview.scale,
+                        start.x - self.preview.screen.left,
+                        self.preview.screen.right - 1 - start.x,
+                        self.windows.len(),
+                        sensitivity,
+                    )
+                };
+                let pos = at(0);
+                self.target = swipe_selection(self.target, pos, at);
                 pos
             }
             Trigger::Scroll => {
                 let now = self.started.elapsed().as_secs_f64();
-                self.target = scroll_target(self.target, steps, self.windows.len());
-                self.slide.retarget(
-                    self.target as f32,
-                    now,
-                    motion::SWITCH_SECS,
-                    motion::FEEDBACK,
-                );
+                let previous = self.target;
+                self.target = scroll_target(previous, steps, self.windows.len());
                 if self.preview.reduced {
                     self.target as f32
                 } else {
-                    self.slide.value(now)
+                    self.slide.advance(previous, self.target, now)
                 }
             }
         };
         self.preview.show(&self.windows, pos, self.target);
     }
 
+    fn into_selection(self) -> Window {
+        self.windows[self.target]
+    }
+
     unsafe fn finish(self, front: HWND) {
-        let selected = self.windows[self.target];
-        drop(self);
+        // Destroy the preview before checking focus and restoring the window.
+        let selected = self.into_selection();
         if selected.hwnd != front
             && GetForegroundWindow() == front
             && Window::eligible(selected.hwnd) == Some(selected)
@@ -531,6 +588,72 @@ mod tests {
         }
         assert!(!shortcut_keys(VK_F4.0).any(|v| v == VK_F4));
         assert!(!shortcut_keys(ALT).any(|v| v == VK_LMENU || v == VK_MENU));
+    }
+
+    #[test]
+    fn swipe_border_ignores_midpoint_jitter_in_both_directions() {
+        let mut selected = 1;
+        let mut advance = |pos| {
+            selected = swipe_selection(selected, pos, |px| pos + px as f32 / 180.);
+            selected
+        };
+        for p in [1.49, 1.51, 1.48, 1.54] {
+            assert_eq!(advance(p), 1);
+        }
+        assert_eq!(advance(1.56), 2);
+        for p in [1.5, 1.46, 1.51, 1.49] {
+            assert_eq!(advance(p), 2);
+        }
+        assert_eq!(advance(1.44), 1);
+        assert_eq!(advance(0.), 0);
+        assert_eq!(advance(4.7), 5);
+        assert_eq!(advance(1.), 1);
+    }
+
+    #[test]
+    fn swipe_near_either_screen_edge_resists_one_pixel_reversals() {
+        for sign in [-1, 1] {
+            let mut selected = 1;
+            let side = (1 + sign) as usize;
+            for (dx, expected) in [
+                (9, side),
+                (5, side),
+                (4, side),
+                (5, side),
+                (4, side),
+                (0, 1),
+                (4, 1),
+                (5, 1),
+                (9, side),
+            ] {
+                let at = |offset| position(dx * sign + offset, 180., 9, 9, 3, 100);
+                selected = swipe_selection(selected, at(0), at);
+                assert_eq!(selected, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_bursts_and_reversals_continue_from_the_visible_position() {
+        let mut slide = WheelSlide::default();
+        let duration = motion::SWITCH_SECS;
+        assert_eq!(slide.advance(1, 2, 0.), 1.);
+        let halfway = slide.advance(2, 5, duration / 2.);
+        assert_eq!(halfway, 1.5);
+        let mut last = halfway;
+        for frame in 1..=8 {
+            let pos = slide.advance(5, 5, duration * (0.5 + frame as f64 / 16.));
+            assert!(pos > last && pos < 5.);
+            last = pos;
+        }
+        assert_eq!(slide.advance(5, 0, duration), last);
+        for frame in 1..=16 {
+            let pos = slide.advance(0, 0, duration * (1. + frame as f64 / 16.));
+            assert!(pos < last && pos >= 0.);
+            last = pos;
+        }
+        assert_eq!(last, 0.);
+        assert!(slide.pending.is_empty());
     }
 
     #[test]

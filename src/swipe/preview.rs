@@ -8,7 +8,14 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::{
+                BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint,
+                BPBF_COMPATIBLEBITMAP,
+            },
+            HiDpi::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -65,10 +72,13 @@ impl Slide {
         }
     }
 
-    unsafe fn place(&mut self, viewport: RECT, pos: f32) {
-        let distance = self.index as f32 - pos;
+    unsafe fn place(&mut self, viewport: RECT, distance: f32, clip: RECT) {
         let (card, emphasis) = layout(viewport, distance);
-        self.rect = card;
+        self.rect = RECT {
+            left: card.left.max(clip.left),
+            right: card.right.min(clip.right),
+            ..card
+        };
         let Some((thumb, size)) = &self.image else {
             return;
         };
@@ -76,8 +86,8 @@ impl Slide {
             dwFlags: DWM_TNP_VISIBLE,
             ..Default::default()
         };
-        if let Some((src, dst)) = fit(card, viewport, *size) {
-            self.rect = dst;
+        let fitted = fit(card, clip, *size);
+        if let Some((src, dst)) = fitted {
             props.dwFlags |= DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY;
             props.rcDestination = dst;
             props.rcSource = src;
@@ -86,7 +96,8 @@ impl Slide {
         }
         if DwmUpdateThumbnailProperties(thumb.0, &props).is_err() {
             self.image = None;
-            self.rect = card;
+        } else {
+            self.rect = fitted.map_or_else(RECT::default, |(_, dst)| dst);
         }
     }
 }
@@ -94,7 +105,9 @@ impl Slide {
 // Adjacent cards trade the same amount of width. The gap stays constant
 // even halfway through a reversal. The two outer cards peek in at the edges.
 fn layout(view: RECT, distance: f32) -> (RECT, f32) {
-    let strength = (1. - distance.abs()).max(0.);
+    // Zero slope at the center and at either side prevents a hard reversal
+    // in scale and brightness when a card passes through the middle.
+    let strength = crate::notch::anim::smoothstep(0., 1., 1. - distance.abs());
     let width = (view.right - view.left) as f32;
     let height = (view.bottom - view.top) as f32;
     let x = (view.left + view.right) as f32 * 0.5 + width * 0.365 * distance;
@@ -141,6 +154,7 @@ fn fit(card: RECT, view: RECT, size: SIZE) -> Option<(RECT, RECT)> {
 }
 
 struct Paint {
+    buffered: bool,
     font: HFONT,
     accent: COLORREF,
     unit: i32,
@@ -155,7 +169,7 @@ impl Paint {
         let region = CreateRectRgn(0, 0, 0, 0);
         let dc = GetDC(hwnd);
         let old = SelectObject(dc, self.font);
-        for slide in &self.slides {
+        for slide in self.visible() {
             let r = slide.rect;
             let pad = (self.unit / 4).max(2) + 2;
             let frame = CreateRoundRectRgn(
@@ -214,6 +228,7 @@ impl Paint {
             w!("Segoe UI"),
         );
         Self {
+            buffered: BufferedPaintInit().is_ok(),
             font,
             accent: COLORREF(r | g << 8 | b << 16),
             unit,
@@ -222,10 +237,38 @@ impl Paint {
         }
     }
 
+    // Publish the background, outlines and captions together. Windows keeps
+    // compositing the live thumbnails separately, without copying their pixels.
+    unsafe fn present(&self, dc: HDC, rect: &RECT) {
+        let mut scratch = HDC::default();
+        let buffer = if self.buffered {
+            BeginBufferedPaint(dc, rect, BPBF_COMPATIBLEBITMAP, None, &mut scratch)
+        } else {
+            0
+        };
+        let draw = |target| {
+            let brush = CreateSolidBrush(COLORREF(0x271e20));
+            FillRect(target, rect, brush);
+            let _ = DeleteObject(brush);
+            self.draw(target);
+        };
+        if buffer != 0 {
+            draw(scratch);
+            if EndBufferedPaint(buffer, true).is_ok() {
+                return;
+            }
+        }
+        draw(dc);
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Slide> {
+        self.slides.iter().filter(|s| s.rect.right > s.rect.left)
+    }
+
     unsafe fn draw(&self, dc: HDC) {
         let old = SelectObject(dc, self.font);
         SetBkMode(dc, TRANSPARENT);
-        for slide in &self.slides {
+        for slide in self.visible() {
             let r = slide.rect;
             let active = slide.index == self.selected;
             let stroke = if active {
@@ -315,6 +358,9 @@ impl Drop for Panel {
             self.paint.slides.clear();
             let _ = DeleteObject(self.paint.font);
             let _ = DestroyWindow(self.hwnd);
+            if self.paint.buffered {
+                let _ = BufferedPaintUnInit();
+            }
         }
     }
 }
@@ -422,34 +468,55 @@ impl Panel {
         let pos = if self.reduced {
             selected as f32
         } else {
-            // Keep a rapid wheel destination visible even when more than one
-            // notch arrived before this frame. Release always commits the outline.
-            position.clamp(selected as f32 - 1., selected as f32 + 1.)
+            // The wheel destination may still be entering from offscreen.
+            // Never teleport the strip or flash an outline on intervening apps.
+            position.clamp(0., (windows.len() - 1) as f32)
         };
         if self.last == Some(pos) && self.paint.selected == selected {
             return true;
         }
-        let first = (pos.floor() as usize).saturating_sub(1);
-        let last = (pos.ceil() as usize + 1).min(windows.len() - 1);
+        let mut first = (pos.floor() as usize).saturating_sub(1);
+        let mut last = (pos.ceil() as usize + 1).min(windows.len() - 1);
+        // When several notches arrive together, reserve the leading side
+        // slot for the actual release target. Crop passing cards behind it.
+        // Swap out the outermost neighbor to stay within four thumbnails.
+        let delta = selected as f32 - pos;
+        let mut clip = self.viewport;
+        if delta.abs() > 1. {
+            let center = layout(self.viewport, 0.).0;
+            if delta > 0. {
+                last = pos.ceil() as usize;
+                clip.right = center.right;
+            } else {
+                first = pos.floor() as usize;
+                clip.left = center.left;
+            }
+        }
         // A Win32 call can synchronously dispatch paint while changing slides.
         // Reattach the immutable state only after the layout is complete.
         SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         let p = &mut self.paint;
         p.selected = selected;
-        p.slides.retain(|s| (first..=last).contains(&s.index));
-        for (index, &window) in windows.iter().enumerate().take(last + 1).skip(first) {
+        p.slides
+            .retain(|s| (first..=last).contains(&s.index) || s.index == selected);
+        let extra = (delta.abs() > 1.).then_some(selected);
+        for index in (first..=last).chain(extra) {
             if !p.slides.iter().any(|s| s.index == index) {
-                p.slides.push(Slide::new(self.hwnd, window, index));
+                p.slides.push(Slide::new(self.hwnd, windows[index], index));
             }
         }
         for slide in &mut p.slides {
-            slide.place(self.viewport, pos);
-        }
-        if self.background != Background::Solid {
-            p.clip(self.hwnd);
+            if slide.index == selected {
+                slide.place(self.viewport, delta.clamp(-1., 1.), self.viewport);
+            } else {
+                slide.place(self.viewport, slide.index as f32 - pos, clip);
+            }
         }
         // Stable address for synchronous paint on this thread. Cleared before destruction.
         SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, (&**p as *const Paint) as isize);
+        if self.background != Background::Solid {
+            p.clip(self.hwnd);
+        }
         let _ = InvalidateRect(self.hwnd, None, false);
         if self.last.is_none() {
             if matches!(self.background, Background::Frosted | Background::Tint) {
@@ -529,14 +596,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut paint);
-            let mut rect = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rect);
-            let brush = CreateSolidBrush(COLORREF(0x271e20));
-            FillRect(dc, &rect, brush);
-            let _ = DeleteObject(brush);
             let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Paint;
             if let Some(data) = state.as_ref() {
-                data.draw(dc);
+                data.present(dc, &paint.rcPaint);
             }
             let _ = EndPaint(hwnd, &paint);
             return LRESULT(0);
@@ -696,11 +758,41 @@ mod tests {
             let scratch = CreateCompatibleDC(dc);
             let bitmap = CreateCompatibleBitmap(dc, panel.viewport.right, panel.viewport.bottom);
             let old = SelectObject(scratch, bitmap);
-            panel.paint.draw(scratch);
+            panel.paint.present(scratch, &panel.viewport);
             for slide in &panel.paint.slides {
                 let rect = slide.rect;
                 let pixel = GetPixel(scratch, rect.left - 2, (rect.top + rect.bottom) / 2);
                 assert_eq!(pixel == panel.paint.accent, slide.index == 1);
+            }
+            let mut selection = 1;
+            for (pos, expected) in [
+                (1.49, 1),
+                (1.51, 1),
+                (1.56, 2),
+                (1.51, 2),
+                (1.49, 2),
+                (1.44, 1),
+                (1.5, 1),
+            ] {
+                selection =
+                    super::super::swipe_selection(selection, pos, |px| pos + px as f32 / 180.);
+                panel.show(&windows, pos, selection);
+                panel.paint.present(scratch, &panel.viewport);
+                for index in [1, 2] {
+                    let r = panel
+                        .paint
+                        .slides
+                        .iter()
+                        .find(|s| s.index == index)
+                        .unwrap()
+                        .rect;
+                    let pixel = GetPixel(scratch, r.left - 2, (r.top + r.bottom) / 2);
+                    assert_eq!(
+                        pixel == panel.paint.accent,
+                        index == expected,
+                        "position {pos}"
+                    );
+                }
             }
             SelectObject(scratch, old);
             let _ = DeleteObject(bitmap);
@@ -719,12 +811,35 @@ mod tests {
                 assert_eq!(GetForegroundWindow(), before);
                 assert_eq!(windows.map(rect), original);
             }
-            // Reversing before the animation moves must still update the border.
+            // A burst or reversal updates the destination immediately but
+            // must not move the strip until the next animation frame.
             for target in [0, 2, 3, 1] {
                 panel.show(&windows, 1., target);
                 assert_eq!(panel.paint.selected, target);
+                assert_eq!(panel.last, Some(1.));
+                assert!(panel.paint.visible().any(|s| s.index == target));
+                panel.show(&windows, target as f32, target);
                 assert!(panel.paint.slides.iter().any(|s| s.index == target));
-                assert!((panel.last.unwrap() - target as f32).abs() <= 1.);
+                assert_eq!(panel.last, Some(target as f32));
+            }
+            // A multiple-notch jump keeps the outlined window visible at
+            // the leading edge without covering the cards passing through.
+            for (start, target) in [(0., 3), (3., 0)] {
+                for i in 0..=36 {
+                    let pos = start + (target as f32 - start) * (i as f32 / 36.);
+                    panel.show(&windows, pos, target);
+                    assert_eq!(panel.last, Some(pos));
+                    assert!(panel.paint.slides.len() <= 4);
+                    let chosen = panel
+                        .paint
+                        .visible()
+                        .find(|s| s.index == target)
+                        .unwrap()
+                        .rect;
+                    for other in panel.paint.visible().filter(|s| s.index != target) {
+                        assert!(other.rect.right <= chosen.left || other.rect.left >= chosen.right);
+                    }
+                }
             }
             let mut samples = Vec::new();
             for i in 0..120 {
@@ -755,6 +870,38 @@ mod tests {
             let popup = panel.hwnd;
             drop(panel);
             assert!(!IsWindow(popup).as_bool());
+            for (steps, expected) in [(vec![-2], 3), (vec![-2, 1], 2)] {
+                let mut preview =
+                    Panel::new(POINT::default(), &Default::default(), Background::None).unwrap();
+                SetWindowPos(
+                    preview.hwnd,
+                    None,
+                    -27000,
+                    -27000,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                )
+                .unwrap();
+                preview.reduced = false;
+                let mut session = super::super::Session {
+                    windows: windows.to_vec(),
+                    preview,
+                    fps: 120,
+                    target: 1,
+                    slide: Default::default(),
+                    started: Instant::now(),
+                };
+                for step in steps {
+                    session.update(POINT::default(), 0, step, Trigger::Scroll, 100);
+                    assert!(session
+                        .preview
+                        .paint
+                        .visible()
+                        .any(|s| s.index == session.target));
+                }
+                assert_eq!(session.into_selection(), windows[expected]);
+            }
             assert_eq!(original, windows.map(rect));
             assert!(IsIconic(windows[1].hwnd).as_bool());
             for w in windows {
@@ -809,6 +956,20 @@ mod tests {
         );
         assert_eq!((a.top, a.bottom), (60, 560));
         assert!(moved(-1000).is_none());
+    }
+
+    #[test]
+    fn scale_and_opacity_level_off_at_center_and_on_the_sides() {
+        let strength = |distance| layout(RECT::default(), distance).1;
+        assert_eq!(strength(0.), 1.);
+        assert_eq!(strength(1.), 0.);
+        assert!(1. - strength(0.01) < 0.001);
+        assert!(strength(0.99) < 0.001);
+        for i in 1..=100 {
+            let p = i as f32 / 100.;
+            assert!(strength(p) <= strength(p - 0.01));
+            assert_eq!(strength(p), strength(-p));
+        }
     }
 
     #[test]

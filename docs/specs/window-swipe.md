@@ -2,6 +2,7 @@
 
 Snapshot before the dedicated page and sensitivity update — `a7ef9cb`.
 Snapshot before the Switch Windows rename, hint and backgrounds — `ae5e7aa`.
+Snapshot before the slide and border fixes — `fca7197`.
 Decisions — [2026-12-21](../DECISIONS.md#2026-12-21--window-swipe-controls-and-previews).
 
 1. Switch Windows starts off under Preferences › Features and works independently of the Dock and Notch. Show New on Preferences, Features and the Switch Windows row through the first visible visit. Track it separately from the Dock and Control Center badges.
@@ -15,3 +16,4 @@ Decisions — [2026-12-21](../DECISIONS.md#2026-12-21--window-swipe-controls-and
 9. Above 100%, speed up consecutive wheel notches. Keep an isolated notch and the first notch after reversing at one window so every window stays reachable.
 10. Holding the key alone for 300 ms shows an optional hint near the pointer. Default to on. Start any gesture immediately. Release, other shortcuts or a foreground change dismiss the hint without selecting anything.
 11. Default to Frosted glass. Offer Transparent tint, None (previews and captions only) and Solid. Keep the old saved feature and shortcut keys. Sample glass once per gesture. Solid keeps the original painted background.
+12. Keep the larger center preview. Ease its magnification at both ends and keep horizontal movement continuous through fast scrolling and reversals. Small pointer movements around halfway must leave the outline stable, including near screen edges. Keep a distant wheel destination visible in the leading side slot until it slides into place. Release uses the selected swipe preview or the requested wheel destination even during a slide. Keep reduced motion immediate.

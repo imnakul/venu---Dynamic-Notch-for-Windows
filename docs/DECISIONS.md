@@ -4,6 +4,8 @@ Trade-offs the owner decided, newest first. Each entry says what was chosen, wha
 
 ## 2026-12-21 — Switch Windows and Dock ordering
 
+Keep the larger center preview to make the selected window easy to recognize. Follow the pointer directly but require a deliberate crossing before changing the outline. When several wheel steps arrive together, keep the destination visible at the side so an early release selects the outlined app.
+
 Use a delayed, optional hint to make the shortcut discoverable while leaving short key taps alone. Allow four backgrounds and keep live previews independent of the background. Keep Windows taskbar pins in sync and store custom order in Venu. Lock the Dock by default to avoid accidental drags and drops. Preserve separate pinned and running sections so moving an app never changes whether it is pinned.
 
 ## 2026-12-21 — Window Swipe controls and previews
