@@ -84,6 +84,64 @@ fn persistent_pins_and_separators() {
 }
 
 #[test]
+#[ignore = "exercises drag and lock on an offscreen Dock without writing settings"]
+fn dock_drag_probe() {
+    unsafe {
+        let shared = RwLock::new(AppConfig::default());
+        let mut dock = Dock::new().unwrap();
+        dock.cfg.tray = false;
+        dock.cfg.genie = GenieMode::Instant;
+        dock.applied = dock.cfg.pins.clone();
+        dock.items = sample();
+        dock.lifts = vec![0.; dock.items.len()];
+        dock.area = RECT {
+            left: -16000,
+            top: -16000,
+            right: -14000,
+            bottom: -15000,
+        };
+        let tick = |dock: &mut Dock, msg, p| {
+            if msg != 0 {
+                INPUT.with(|q| q.borrow_mut().push((msg, p)));
+            }
+            dock.tick_at(&shared, 1. / 120., p);
+        };
+        DROPS.with(|q| q.borrow_mut().push("locked.txt".into()));
+        tick(&mut dock, 0, POINT::default());
+        assert_eq!(shared.read().dock.pins, dock.applied);
+        let center = |dock: &Dock, i| {
+            let r = Dock::icon_rect(dock.layout.as_ref().unwrap(), i);
+            POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            }
+        };
+        for (locked, end) in [
+            (true, WM_LBUTTONUP),
+            (false, WM_CAPTURECHANGED),
+            (false, WM_LBUTTONUP),
+            (true, WM_LBUTTONUP),
+        ] {
+            shared.write().dock.locked = locked;
+            dock.cfg.locked = locked;
+            let a = center(&dock, 7);
+            let b = center(&dock, 8);
+            let before = dock.items[7].path.clone();
+            dock.show_menu(Some(7), a);
+            assert!(dock.popup.is_some());
+            tick(&mut dock, WM_LBUTTONDOWN, a);
+            tick(&mut dock, 0, b);
+            assert!(dock.popup.is_none());
+            assert_eq!(dock.drag.is_some(), !locked);
+            tick(&mut dock, end, b);
+            assert!(dock.drag.is_none() && dock.press.is_none());
+            assert_eq!(dock.items[7].path != before, !locked && end == WM_LBUTTONUP);
+        }
+        assert_eq!(dock.running_order, ["Editor", "Browser"]);
+    }
+}
+
+#[test]
 #[ignore = "Local Windows graphics and timing probe"]
 fn dock_probe() {
     use std::{sync::Arc, time::Duration};

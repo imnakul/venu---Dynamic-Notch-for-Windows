@@ -34,6 +34,7 @@ pub enum Action {
     Pin,
     Unpin,
     Separator,
+    ToggleLock,
     Settings,
     Close(isize),
     Exit,
@@ -104,6 +105,7 @@ impl Popup {
         area: RECT,
         scale: f32,
         reduced: bool,
+        locked: bool,
     ) -> Result<Self> {
         use Action::*;
         let front = GetForegroundWindow();
@@ -185,7 +187,13 @@ impl Popup {
             .position(|r| matches!(r.action, Close(_)))
             .unwrap_or(rows.len());
         rows.insert(insert, Row::new("Add separator", "\u{e90e}", Separator));
-        rows.insert(insert + 1, Row::new("Dock settings", "\u{e713}", Settings));
+        let lock = if locked {
+            Row::new("Unlock Dock", "\u{e785}", ToggleLock)
+        } else {
+            Row::new("Lock Dock", "\u{e72e}", ToggleLock)
+        };
+        rows.insert(insert + 1, lock);
+        rows.insert(insert + 2, Row::new("Dock settings", "\u{e713}", Settings));
         let mut popup = Self::from_rows(title, rows, anchor, area, scale, reduced)?;
         popup.index = index;
         popup.history = history;
@@ -632,8 +640,18 @@ fn popup_probe() {
             area,
             1.25,
             false,
+            true,
         )
         .unwrap();
+        assert!(menu
+            .rows
+            .iter()
+            .any(|r| r.label == "Unlock Dock" && r.action == Action::ToggleLock));
+        let unlocked = Popup::new(None, None, menu.at, area, 1.25, false, false).unwrap();
+        assert!(unlocked
+            .rows
+            .iter()
+            .any(|r| r.label == "Lock Dock" && r.action == Action::ToggleLock));
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(vec![
             r"C:\Samples\Snowfall.png".into(),

@@ -251,7 +251,7 @@ mod tests {
         ("Flash", "Animation"),
         ("Dock", "Appearance"),
         ("Dock", "Pinned items"),
-        ("Window Swipe", "Controls"),
+        ("Switch Windows", "Controls"),
         ("Settings", "Features"),
         ("Settings", "Theme"),
         ("Settings", "General"),

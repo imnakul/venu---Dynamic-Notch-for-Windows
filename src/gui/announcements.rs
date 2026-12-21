@@ -127,15 +127,15 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Swipe or scroll through recent windows",
-    body:"Enable Window Swipe in Preferences, then open its page to choose a key and adjust sensitivity for swiping or scrolling. Hold the key to browse windows, release to switch or press Esc to cancel.",
-    action:"Set up Window Swipe",
+    body:"Enable Switch Windows in Preferences, then open its page to choose a key and adjust sensitivity for swiping or scrolling. Choose a glass, tinted, clear or solid background. Hold the key for a hint or start moving immediately. Release to switch or press Esc to cancel.",
+    action:"Set up Switch Windows",
     target:ControlId("window_swipe.controls"),
 },Announcement {
     id:"glass-dock",
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with your pinned apps and open windows. Magnified icons stay above the active window while you hover. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
+    body:"Replace the Windows taskbar with your pinned apps and open windows. Magnified icons stay above the active window while you hover. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files or choose Unlock Dock to reorder pinned and running apps within their sections. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {

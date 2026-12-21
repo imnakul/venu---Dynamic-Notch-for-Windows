@@ -5,6 +5,7 @@ mod floor;
 mod genie;
 mod gpu;
 mod menu;
+mod order;
 mod pins;
 mod preview;
 mod recent;
@@ -28,6 +29,7 @@ use crate::{
 };
 use apps::{Item, Worker};
 use parking_lot::RwLock;
+pub(crate) use render::Layer as SwitchPlate;
 use render::{Layer, Layout};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, time::Instant};
@@ -120,6 +122,9 @@ pub struct Config {
     pub christmas: bool,
     /// None is an editable separator. The running section isn't persisted.
     pub pins: apps::Pins,
+    pub locked: bool,
+    /// None takes the next local pin. Paths identify Windows pins without copying them.
+    pub mirrored_slots: Vec<Option<String>>,
 }
 fn explorer() -> String {
     std::env::var("WINDIR")
@@ -146,11 +151,26 @@ impl Default for Config {
             icon_backgrounds: false,
             christmas: false,
             pins: vec![Some(explorer())],
+            locked: true,
+            mirrored_slots: Vec::new(),
         }
     }
 }
 pub(crate) static OPEN_SETTINGS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+pub(crate) static SAVE_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn save_dock(cfg: &AppConfig) {
+    // Use Settings' existing retry UI. Keep the write serialized with its edits.
+    if cfg.try_save().is_err() {
+        SAVE_FAILED.store(true, Ordering::Release);
+        OPEN_SETTINGS.store(true, Ordering::Release);
+        crate::tray::request_settings_window();
+    } else if let Some(ctx) = crate::gui::get_egui_context() {
+        ctx.request_repaint();
+    }
+}
 static WINDOWS_PINS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 pub fn windows_pins() -> Vec<(String, String)> {
     WINDOWS_PINS.read().clone()
@@ -324,6 +344,10 @@ impl Manager {
             dock.index = index;
             dock.refresh = None;
             dock.press = None;
+            dock.drag = None;
+            unsafe {
+                windows::Win32::UI::Shell::DragAcceptFiles(dock.layer.hwnd, !dock.cfg.locked);
+            }
             dock.drawer.clear();
             dock.popup = None;
             dock.preview.clear();
@@ -373,6 +397,8 @@ struct Dock {
     system_reduced: bool,
     refresh: Option<Instant>,
     press: Option<(usize, POINT)>,
+    drag: Option<order::Drag>,
+    running_order: Vec<String>,
     popup: Option<menu::Popup>,
     /// A menu shrinking back into its icon while another one opens.
     leaving: Option<menu::Popup>,
@@ -418,6 +444,8 @@ impl Dock {
             system_reduced: false,
             refresh: None,
             press: None,
+            drag: None,
+            running_order: Vec::new(),
             popup: None,
             leaving: None,
             preview: Default::default(),
@@ -476,6 +504,7 @@ impl Dock {
                 self.popup = None;
                 self.leaving = None;
                 self.press = None;
+                self.drag = None;
             }
         }
         if hide {
@@ -568,7 +597,7 @@ impl Dock {
             Some(Self::icon_rect(l, i))
         });
         let paths = DROPS.with(|q| std::mem::take(&mut *q.borrow_mut()));
-        if !paths.is_empty() {
+        if !self.cfg.locked && !paths.is_empty() {
             self.edit(shared, |cfg| {
                 for path in paths {
                     cfg.pin(path);
@@ -578,7 +607,14 @@ impl Dock {
 
         let mut rebuild = false;
         if self.press.is_none() {
-            if let Ok((pins, items, icons)) = self.worker.result.try_recv() {
+            if let Ok((pins, mut items, icons)) = self.worker.result.try_recv() {
+                if pins == self.cfg.pins {
+                    order::arrange(
+                        &mut items,
+                        &self.cfg.mirrored_slots,
+                        &mut self.running_order,
+                    );
+                }
                 self.icons = icons;
                 self.waiting = false;
                 if pins != self.cfg.pins {
@@ -688,6 +724,13 @@ impl Dock {
                 .open(status::Control::Quick, area, self.scale, self.reduced);
         }
         for (msg, pos) in input {
+            // A release can be delivered over a menu, preview or a different
+            // window. Capture loss always ends the original press.
+            if msg == WM_CAPTURECHANGED {
+                self.dirty |= self.press.take().is_some();
+                self.drag = None;
+                continue;
+            }
             if self.press.is_none() {
                 if self.drawer.input(msg, pos) {
                     continue;
@@ -713,7 +756,7 @@ impl Dock {
                     }
                 }
             }
-            if self.preview.contains(pos) {
+            if self.press.is_none() && self.preview.contains(pos) {
                 if msg == WM_LBUTTONUP {
                     if let Some((h, i)) = self.preview.pick(pos) {
                         self.preview.clear();
@@ -744,17 +787,19 @@ impl Dock {
             let hit = layout.hit(pos);
             self.dirty = true;
             match msg {
-                WM_LBUTTONDOWN => self.press = hit.map(|i| (i, pos)),
+                WM_LBUTTONDOWN => {
+                    if let Some(mut menu) = self.popup.take() {
+                        menu.close_menu();
+                        self.leaving = Some(menu);
+                    }
+                    self.drag = None;
+                    self.press = hit.map(|i| (i, pos));
+                }
                 WM_LBUTTONUP => {
                     if let Some((i, from)) = self.press.take() {
-                        if (from.x - pos.x).abs() > 6 || (from.y - pos.y).abs() > 6 {
-                            if let (Some(a), Some(b)) =
-                                (self.items[i].pin, hit.and_then(|j| self.items[j].pin))
-                            {
-                                self.edit(shared, |cfg| {
-                                    let pin = cfg.pins.remove(a);
-                                    cfg.pins.insert(b, pin);
-                                });
+                        if self.drag.take().is_some() || order::moved(from, pos) {
+                            if let Some(j) = hit {
+                                self.reorder(shared, i, j);
                             }
                         } else if hit == Some(i) || (from.x == pos.x && from.y == pos.y) {
                             if let Some(menu) = &mut self.popup {
@@ -764,8 +809,11 @@ impl Dock {
                         }
                     }
                 }
-                WM_RBUTTONUP => self.show_menu(hit, pos),
-                _ => self.press = None,
+                WM_RBUTTONUP if self.press.is_none() => self.show_menu(hit, pos),
+                _ => {
+                    self.press = None;
+                    self.drag = None;
+                }
             }
         }
         if let Some(old) = &mut self.leaving {
@@ -795,6 +843,44 @@ impl Dock {
             }
             self.popup = None;
             self.dirty = true;
+        }
+        if let (Some((i, origin)), Some(layout)) = (self.press, &self.layout) {
+            if !self.cfg.locked
+                && order::can_move(&self.items, i, i)
+                && (self.drag.is_some() || order::moved(origin, p))
+            {
+                self.preview.clear();
+                let drag = self.drag.get_or_insert_with(Default::default);
+                if drag.settled && self.last_pointer == p && !self.dirty {
+                    return anim;
+                }
+                self.last_pointer = p;
+                let mut frame = layout.clone();
+                let target = layout
+                    .hit(p)
+                    .filter(|&j| order::can_move(&self.items, i, j))
+                    .unwrap_or(i);
+                drag.position(
+                    &mut frame,
+                    i,
+                    target,
+                    p.x - origin.x,
+                    if self.reduced || !mouse_hover() {
+                        None
+                    } else {
+                        Some(dt)
+                    },
+                );
+                if self
+                    .layer
+                    .draw(&frame, &self.items, &self.cfg, None, None)
+                    .is_ok()
+                {
+                    let _ = self.layer.present(frame.at, frame.size);
+                }
+                self.dirty = false;
+                return anim || !drag.settled;
+            }
         }
         let hit = self
             .layout
@@ -932,7 +1018,7 @@ impl Dock {
         let mut cfg = shared.write();
         if cfg.dock.pins == self.applied {
             change(&mut cfg.dock);
-            cfg.save();
+            save_dock(&cfg);
         }
     }
 
@@ -1037,6 +1123,7 @@ impl Dock {
             self.area,
             self.scale,
             self.reduced,
+            self.cfg.locked,
         )
         .ok();
     }
@@ -1070,7 +1157,7 @@ impl Dock {
             Unpin => {
                 if let Some(i) = pin {
                     self.edit(shared, |d| {
-                        d.pins.remove(i);
+                        d.remove_pin(i);
                     });
                 }
             }
@@ -1087,9 +1174,12 @@ impl Dock {
                     });
                 }
             }
-            Separator => self.edit(shared, |d| {
-                d.pins.insert(pin.map_or(d.pins.len(), |i| i + 1), None)
-            }),
+            Separator => self.edit(shared, |d| d.insert_separator(pin)),
+            ToggleLock => {
+                let mut cfg = shared.write();
+                cfg.dock.locked = !self.cfg.locked;
+                save_dock(&cfg);
+            }
             Settings => {
                 OPEN_SETTINGS.store(true, std::sync::atomic::Ordering::Release);
                 crate::tray::request_settings_window();

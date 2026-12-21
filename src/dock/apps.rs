@@ -277,7 +277,7 @@ pub(super) unsafe fn app_path_for(
     process_path(pid)
 }
 
-// Shared eligibility check. Window Swipe needs individual windows, without
+// Shared eligibility check. Switch Windows needs individual windows, without
 // opening every process or resolving package identities on the render thread.
 pub(crate) unsafe fn window_pid(h: HWND, settings: Option<HWND>) -> Option<u32> {
     let mut pid = 0;

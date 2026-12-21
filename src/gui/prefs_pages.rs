@@ -183,7 +183,7 @@ impl SettingsApp {
                 &mut cfg.dock.enabled, dock_new, slots::SWITCHES_IN_VIEW),
             ("Control Center", "Open quick controls, tray apps and notifications from Venu’s tray menu or the Dock clock.",
                 &mut cfg.control_center, dock_new, slots::SWITCHES_IN_VIEW),
-            ("Window Swipe", "Browse recent windows across screens. Release the key to switch or press Esc to cancel.",
+            ("Switch Windows", "Browse recent windows across screens. Release the key to switch or press Esc to cancel.",
                 &mut cfg.window_swipe, swipe_new, slots::SWIPE_IN_VIEW),
         ];
         for (title, help, on, show_new, seen) in switches {
@@ -318,6 +318,31 @@ impl SettingsApp {
                 )
                 .changed();
         });
+        use crate::swipe::Background;
+        Self::row_select(
+            ui,
+            "Background",
+            Some("Choose what appears behind the window previews."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "switch_background",
+                    cfg.switch_background,
+                    &[
+                        (Background::Frosted, "Frosted glass"),
+                        (Background::Tint, "Transparent tint"),
+                        (Background::None, "None"),
+                        (Background::Solid, "Solid"),
+                    ],
+                ) {
+                    cfg.switch_background = value;
+                    changed = true;
+                }
+            },
+        );
+        changed |= Self::feature_switch(ui,"Show activation hint",
+            Some("Show a hint beside the pointer after holding the key for 300 ms. You can start moving or scrolling immediately."),
+            &mut cfg.switch_hint);
         *cx.changed |= changed;
     }
 
@@ -458,7 +483,9 @@ impl SettingsApp {
 
     pub(super) fn dock_pins(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let d = &mut cx.cfg.dock;
-        let mut changed = false;
+        let mut changed = Self::feature_switch(
+            ui, "Lock Dock", Some("Prevent dragging items and dropping files on the Dock. You can still edit pins here."), &mut d.locked,
+        );
         ui.horizontal_wrapped(|ui| {
             if controls::button(ui, "Pin apps or files…").clicked() {
                 for path in filedlg::pick_files("Pin to Dock") {
@@ -476,7 +503,11 @@ impl SettingsApp {
             }
         });
         ui.label(
-                RichText::new("Drop files and folders onto the Dock to pin them. Drag pins to reorder, or right-click a running app to keep it.")
+                RichText::new(if d.locked {
+                    "You can also unlock the Dock from its right-click menu."
+                } else {
+                    "Drag within the pinned or running section to reorder. Drop files and folders to pin them."
+                })
                     .size(theme::SIZE_HELP)
                     .color(theme::text_secondary()),
             );
@@ -534,7 +565,7 @@ impl SettingsApp {
             ui.label(include_str!("../../THIRD_PARTY_NOTICES.md"));
         });
         if let Some(i) = remove {
-            d.pins.remove(i);
+            d.remove_pin(i);
             changed = true;
         }
         if let Some((a, b)) = swap {

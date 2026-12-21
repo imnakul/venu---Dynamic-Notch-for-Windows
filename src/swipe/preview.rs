@@ -1,6 +1,7 @@
 //! One non-activating preview surface. Windows composites the visible
 //! windows directly. No desktop capture, pixel copies or image cache.
-use super::Window;
+use super::{Background, Trigger, Window};
+use crate::dock::SwitchPlate;
 use windows::{
     core::w,
     Win32::{
@@ -148,6 +149,52 @@ struct Paint {
 }
 
 impl Paint {
+    /// Keep the thumbnail host opaque. Cut out the gaps so the separate
+    /// backdrop (or the actual desktop) shows through between the cards.
+    unsafe fn clip(&self, hwnd: HWND) {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let dc = GetDC(hwnd);
+        let old = SelectObject(dc, self.font);
+        for slide in &self.slides {
+            let r = slide.rect;
+            let pad = (self.unit / 4).max(2) + 2;
+            let frame = CreateRoundRectRgn(
+                r.left - pad,
+                r.top - pad,
+                r.right + pad + 1,
+                r.bottom + pad + 1,
+                self.unit,
+                self.unit,
+            );
+            CombineRgn(region, region, frame, RGN_OR);
+            let _ = DeleteObject(frame);
+            if slide.image.is_some() {
+                let mut measured = SIZE::default();
+                let _ = GetTextExtentPoint32W(dc, &slide.title, &mut measured);
+                let cx = (r.left + r.right) / 2;
+                let half = (measured.cx.min(r.right - r.left) / 2 + self.unit).max(1);
+                let cy = r.bottom + (self.unit * 4 + pad - 2) / 2;
+                let height = (measured.cy / 2 + self.unit / 2).max(self.unit);
+                let label = CreateRoundRectRgn(
+                    cx - half,
+                    cy - height,
+                    cx + half + 1,
+                    cy + height + 1,
+                    height * 2,
+                    height * 2,
+                );
+                CombineRgn(region, region, label, RGN_OR);
+                let _ = DeleteObject(label);
+            }
+        }
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        // Windows owns a successfully installed region.
+        if SetWindowRgn(hwnd, region, false) == 0 {
+            let _ = DeleteObject(region);
+        }
+    }
+
     unsafe fn new(unit: i32, accent: [f32; 4]) -> Self {
         let [r, g, b, _] = accent.map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
         let font = CreateFontW(
@@ -250,6 +297,8 @@ impl Paint {
 
 pub(super) struct Panel {
     hwnd: HWND,
+    background: Background,
+    plate: Option<SwitchPlate>,
     viewport: RECT,
     pub monitor: usize,
     pub screen: RECT,
@@ -295,6 +344,7 @@ impl Panel {
     pub unsafe fn new(
         start: POINT,
         settings: &crate::config::SettingsWindowConfig,
+        background: Background,
     ) -> Option<Self> {
         let screen = MonitorFromPoint(start, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
@@ -356,6 +406,8 @@ impl Panel {
         );
         Some(Self {
             hwnd,
+            background,
+            plate: None,
             viewport,
             monitor,
             screen: info.rcMonitor,
@@ -393,16 +445,80 @@ impl Panel {
         for slide in &mut p.slides {
             slide.place(self.viewport, pos);
         }
+        if self.background != Background::Solid {
+            p.clip(self.hwnd);
+        }
         // Stable address for synchronous paint on this thread. Cleared before destruction.
         SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, (&**p as *const Paint) as isize);
         let _ = InvalidateRect(self.hwnd, None, false);
         if self.last.is_none() {
+            if matches!(self.background, Background::Frosted | Background::Tint) {
+                let mut r = RECT::default();
+                if GetWindowRect(self.hwnd, &mut r).is_ok() {
+                    self.plate = SwitchPlate::switch_plate(
+                        POINT {
+                            x: r.left,
+                            y: r.top,
+                        },
+                        SIZE {
+                            cx: r.right - r.left,
+                            cy: r.bottom - r.top,
+                        },
+                        self.scale,
+                        self.background == Background::Frosted,
+                        None,
+                    )
+                    .ok();
+                }
+            }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
         }
         let _ = UpdateWindow(self.hwnd);
         self.last = Some(pos);
         true
     }
+}
+
+pub(super) unsafe fn hint(at: POINT, mode: Trigger) -> Option<SwitchPlate> {
+    let screen = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !GetMonitorInfoW(screen, &mut info).as_bool() {
+        return None;
+    }
+    let (mut x, mut y) = (96, 96);
+    let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    let scale = x as f32 / 96.;
+    let size = SIZE {
+        cx: (206. * scale).round() as i32,
+        cy: (38. * scale).round() as i32,
+    };
+    let gap = (20. * scale) as i32;
+    let r = info.rcWork;
+    let pos = POINT {
+        x: (at.x + gap).min(r.right - size.cx).max(r.left),
+        y: if at.y + gap + size.cy <= r.bottom {
+            at.y + gap
+        } else {
+            (at.y - gap - size.cy).max(r.top)
+        },
+    };
+    let label = match mode {
+        Trigger::Swipe => "↔  Move to switch windows",
+        Trigger::Scroll => "↕  Scroll to switch windows",
+    };
+    SwitchPlate::switch_plate(pos, size, scale, true, Some(label)).ok()
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -517,7 +633,49 @@ mod tests {
             assert_eq!(desktop.pid, 0);
             let from_desktop = super::super::candidates(desktop, &windows);
             assert_eq!(&from_desktop[..3], &[desktop, windows[0], windows[1]]);
-            let mut panel = Panel::new(POINT::default(), &Default::default()).unwrap();
+            for mode in [
+                Background::Tint,
+                Background::None,
+                Background::Solid,
+                Background::Frosted,
+            ] {
+                let mut probe = Panel::new(POINT::default(), &Default::default(), mode).unwrap();
+                SetWindowPos(
+                    probe.hwnd,
+                    None,
+                    -27000,
+                    -27000,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                )
+                .unwrap();
+                assert!(probe.show(&windows, 1., 1));
+                assert_eq!(
+                    probe.plate.is_some(),
+                    matches!(mode, Background::Tint | Background::Frosted)
+                );
+                if mode != Background::Solid {
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    GetWindowRgn(probe.hwnd, region);
+                    assert!(!PtInRegion(region, 1, 1).as_bool());
+                    let r = probe
+                        .paint
+                        .slides
+                        .iter()
+                        .find(|s| s.index == 1)
+                        .unwrap()
+                        .rect;
+                    assert!(
+                        PtInRegion(region, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                            .as_bool()
+                    );
+                    let _ = DeleteObject(region);
+                }
+                assert_eq!(GetForegroundWindow(), before);
+            }
+            let mut panel =
+                Panel::new(POINT::default(), &Default::default(), Background::Frosted).unwrap();
             SetWindowPos(
                 panel.hwnd,
                 None,

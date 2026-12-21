@@ -39,7 +39,9 @@ impl Drop for Layer {
         }
     }
 }
+#[derive(Clone)]
 pub struct Layout {
+    pub dragging: Option<usize>,
     pub at: POINT,
     pub size: SIZE,
     pub rects: Vec<D2D_RECT_F>,
@@ -160,6 +162,7 @@ impl Layout {
         Self {
             at,
             size,
+            dragging: None,
             rects,
             plate,
             scale,
@@ -186,6 +189,48 @@ impl Layout {
 }
 
 impl Layer {
+    /// A non-interactive surface for the switcher. Paint once per gesture,
+    /// independent of the moving native thumbnails.
+    pub(crate) unsafe fn switch_plate(
+        at: POINT,
+        size: SIZE,
+        scale: f32,
+        blur: bool,
+        hint: Option<&str>,
+    ) -> Result<Self> {
+        let mut layer = Self::new(true)?;
+        let style = GetWindowLongW(layer.hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(
+            layer.hwnd,
+            GWL_EXSTYLE,
+            (style | WS_EX_TRANSPARENT.0) as i32,
+        );
+        let t = layer.begin(size)?;
+        let (w, h) = (size.cx as f32, size.cy as f32);
+        let radius = if hint.is_some() { h * 0.5 } else { 22. * scale };
+        let plate = round(rect(1., 1., w - 2., h - 2.), radius);
+        layer.blur &= blur;
+        layer.glass(
+            &t,
+            at,
+            size,
+            &plate,
+            if hint.is_some() {
+                0.76
+            } else if blur {
+                0.44
+            } else {
+                0.32
+            },
+        )?;
+        if let Some(text) = hint {
+            layer.label(&t, text, w * 0.5, h * 0.5, scale * 0.74, false, w);
+        }
+        t.EndDraw(None, None)?;
+        layer.present(at, size)?;
+        Ok(layer)
+    }
+
     pub unsafe fn new(tray: bool) -> Result<Self> {
         let surface = if tray {
             D2DSurface::lightweight()?
@@ -218,9 +263,7 @@ impl Layer {
             h,
             None,
         )?;
-        if !tray {
-            windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
-        }
+
         let blur = exclude_from_capture(hwnd);
         Ok(Self {
             hwnd,
@@ -335,7 +378,7 @@ impl Layer {
         // A zero-alpha gap on a layered window passes clicks to the desktop.
         // Cover the raised parts of each slot, including the spaces between icons.
         for (i, r) in l.rects.iter().enumerate() {
-            if r.top >= l.plate.top {
+            if l.dragging.is_some() || r.top >= l.plate.top {
                 continue;
             }
             let left = if i == 0 {
@@ -398,36 +441,12 @@ impl Layer {
                 .collect();
         }
         let s = l.scale;
-        if let (Some(from), Some(to)) = (pressed, selected) {
-            if from != to && items[from].pin.is_some() && items[to].pin.is_some() {
-                let (left, right) = if from < to {
-                    (to, to + 1)
-                } else {
-                    (to.saturating_sub(1), to)
-                };
-                let x = if from > to && to == 0 {
-                    p.left + 4. * s
-                } else if right == items.len() {
-                    p.right - 4. * s
-                } else {
-                    (l.rects[left].right + l.rects[right].left) * 0.5
-                };
-                b.SetColor(&color(1., 0.95));
-                t.FillRoundedRectangle(
-                    &round(
-                        rect(
-                            x - s,
-                            p.top + 7. * s,
-                            s * 2.,
-                            (p.bottom - p.top - 14. * s).max(1.),
-                        ),
-                        s,
-                    ),
-                    &b,
-                );
-            }
-        }
-        for (i, (item, r)) in items.iter().zip(&l.rects).enumerate() {
+        // The dragged icon travels above its neighbors.
+        for i in (0..items.len())
+            .filter(|i| Some(*i) != l.dragging)
+            .chain(l.dragging)
+        {
+            let (item, r) = (&items[i], &l.rects[i]);
             let cx = (r.left + r.right) * 0.5;
             if item.divider() {
                 b.SetColor(&color(1., if selected == Some(i) { 0.85 } else { 0.34 }));

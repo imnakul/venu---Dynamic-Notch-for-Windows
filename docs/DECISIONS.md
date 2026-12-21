@@ -2,6 +2,10 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-21 — Switch Windows and Dock ordering
+
+Use a delayed, optional hint to make the shortcut discoverable while leaving short key taps alone. Allow four backgrounds and keep live previews independent of the background. Keep Windows taskbar pins in sync and store custom order in Venu. Lock the Dock by default to avoid accidental drags and drops. Preserve separate pinned and running sections so moving an app never changes whether it is pinned.
+
 ## 2026-12-21 — Window Swipe controls and previews
 
 - Keep only the enable switch under Preferences › Features. Put the gesture, key and sensitivity controls on a dedicated Window Swipe page alongside Dock, Banner and Flash.

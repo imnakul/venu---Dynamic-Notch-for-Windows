@@ -2786,11 +2786,11 @@ fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     cfg.dock.enabled = false;
     let page = SettingsApp::tab_settings_features;
     let off = texts_of(&mut cfg, page);
-    assert!(off.iter().any(|t| t == "Window Swipe"));
+    assert!(off.iter().any(|t| t == "Switch Windows"));
     assert!(!off.iter().any(|t| t == "Mouse gesture" || t == "Hold key"));
     cfg.window_swipe = true;
     let enabled = texts_of(&mut cfg, page);
-    assert!(enabled.iter().any(|t| t == "Window Swipe"));
+    assert!(enabled.iter().any(|t| t == "Switch Windows"));
     assert!(!enabled
         .iter()
         .any(|t| matches!(t.as_str(), "Mouse gesture" | "Hold key" | "Sensitivity")));
@@ -2799,6 +2799,9 @@ fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     assert!(labels.iter().any(|t| t == "Sensitivity"));
     assert!(labels.iter().any(|t| t == "Alt"));
     assert!(labels.iter().any(|t| t == "Swipe mouse"));
+    for expected in ["Show activation hint", "Background", "Frosted glass"] {
+        assert!(labels.iter().any(|t| t == expected), "{expected}");
+    }
     cfg.swipe_trigger = crate::swipe::Trigger::Scroll;
     cfg.swipe_key = "F8".into();
     let on = texts_of(&mut cfg, page);
@@ -2807,6 +2810,16 @@ fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     assert!(on.iter().any(|t| t == "F8"));
     assert!(on.iter().any(|t| t.contains("type this key")));
     assert!(!cfg.notch.enabled && !cfg.dock.enabled);
+}
+
+#[test]
+fn dock_lock_is_also_available_on_the_pins_page() {
+    let mut cfg = AppConfig::default();
+    let locked = texts_of(&mut cfg, SettingsApp::dock_pins);
+    assert!(locked.iter().any(|t| t == "Lock Dock"));
+    cfg.dock.locked = false;
+    let unlocked = texts_of(&mut cfg, SettingsApp::dock_pins);
+    assert!(unlocked.iter().any(|t| t.contains("Drag within")));
 }
 
 #[test]

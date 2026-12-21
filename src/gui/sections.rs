@@ -257,7 +257,7 @@ pub const DOCK: &[Section] = &[
     section(
         SectionId::DockPins,
         "Pinned items",
-        "windows pins shortcuts folders separators taskbar",
+        "windows pins shortcuts folders separators taskbar lock unlock drag reorder",
         SettingsApp::dock_pins,
     ),
 ];
@@ -265,14 +265,14 @@ pub const DOCK: &[Section] = &[
 pub const WINDOW_SWIPE: &[Section] = &[section(
     SectionId::WindowSwipe,
     "Controls",
-    "window swipe switch mouse gesture scroll wheel sensitivity speed slow fast shortcut hold key custom alt ctrl shift",
+    "window swipe switch mouse gesture scroll wheel sensitivity speed slow fast shortcut hold key custom alt ctrl shift background transparent tint frosted glass blur solid activation hint",
     SettingsApp::window_swipe_controls,
 )];
 
 pub const FEATURES: Section = section(
     SectionId::Features,
     "Features",
-    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar control center centre tray quick settings notifications window swipe",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar control center centre tray quick settings notifications switch windows swipe",
     SettingsApp::tab_settings_features,
 );
 

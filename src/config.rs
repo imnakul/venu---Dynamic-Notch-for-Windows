@@ -2314,6 +2314,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub window_swipe: bool,
     #[serde(default)]
+    pub switch_background: crate::swipe::Background,
+    #[serde(default = "default_true")]
+    pub switch_hint: bool,
+    #[serde(default)]
     pub swipe_trigger: crate::swipe::Trigger,
     #[serde(default = "default_swipe_key")]
     pub swipe_key: String,
@@ -2365,6 +2369,8 @@ impl Default for AppConfig {
             dock: Default::default(),
             control_center: false,
             window_swipe: false,
+            switch_background: Default::default(),
+            switch_hint: true,
             swipe_trigger: Default::default(),
             swipe_key: default_swipe_key(),
             swipe_sensitivity: default_gesture_sensitivity(),

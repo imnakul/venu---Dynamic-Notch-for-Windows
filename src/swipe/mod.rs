@@ -21,6 +21,17 @@ pub enum Trigger {
     Scroll,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Background {
+    #[default]
+    Frosted,
+    Tint,
+    None,
+    Solid,
+}
+
+const HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub const SENSITIVITY: std::ops::RangeInclusive<u16> = 25..=200;
 
 fn sensitivity(cfg: &AppConfig) -> u16 {
@@ -91,7 +102,12 @@ pub fn take_input_wake() -> bool {
 
 pub(crate) fn wheel(info: &MSLLHOOKSTRUCT) -> bool {
     let key = WHEEL_KEY.load(Ordering::Acquire);
-    if key == 0 || info.flags & LLMHF_INJECTED != 0 || !held(key) || conflict(key) {
+    if key == 0
+        || info.flags & LLMHF_INJECTED != 0
+        || !held(key)
+        || conflict(key)
+        || other_shortcut(key)
+    {
         return false;
     }
     let delta = (info.mouseData >> 16) as i16 as i32;
@@ -268,7 +284,7 @@ impl Session {
             return None;
         }
         arrange(&mut windows);
-        let preview = preview::Panel::new(start, &cfg.settings_window)?;
+        let preview = preview::Panel::new(start, &cfg.settings_window, cfg.switch_background)?;
         let fps = cfg
             .frame_rate
             .target_fps(frame_rate::screen_hz(preview.monitor));
@@ -336,6 +352,8 @@ impl Session {
 
 #[derive(Default)]
 pub struct Manager {
+    hint_due: Option<Instant>,
+    hint: Option<dock::SwitchPlate>,
     binding: Option<(Trigger, u16, u16)>,
     start: Option<POINT>,
     session: Option<Session>,
@@ -346,7 +364,20 @@ pub struct Manager {
 }
 
 impl Manager {
+    fn show_hint(&mut self, enabled: bool, deliberate: bool, now: Instant) -> bool {
+        if deliberate || !enabled {
+            self.hint = None;
+            self.hint_due = None;
+        } else if self.hint_due.is_some_and(|t| now >= t) {
+            self.hint_due = None;
+            return true;
+        }
+        false
+    }
+
     fn reset(&mut self) {
+        self.hint_due = None;
+        self.hint = None;
         self.start = None;
         self.session = None;
         self.wheel = Wheel::default();
@@ -394,14 +425,27 @@ impl Manager {
             let delta = DELTA.swap(0, Ordering::AcqRel);
             let down = held(key);
             if !down && self.start.is_none() && delta == 0 {
+                if self.cancelled && mode == Trigger::Scroll {
+                    WHEEL_KEY.store(key, Ordering::Release);
+                }
                 self.cancelled = false;
                 return None;
             }
             let mut cursor = POINT::default();
-            if self.cancelled || conflict(key) || GetCursorPos(&mut cursor).is_err() {
+            if self.cancelled
+                || conflict(key)
+                || other_shortcut(key)
+                || GetCursorPos(&mut cursor).is_err()
+            {
                 self.reset();
                 self.cancelled = down;
+                if mode == Trigger::Scroll {
+                    WHEEL_KEY.store(if down { 0 } else { key }, Ordering::Release);
+                }
                 return None;
+            }
+            if self.start.is_none() && cfg.switch_hint {
+                self.hint_due = Some(Instant::now() + HINT_DELAY);
             }
             let start = *self.start.get_or_insert(cursor);
             let dx = cursor.x - start.x;
@@ -416,11 +460,17 @@ impl Manager {
                     // Show the current window on the first partial notch too.
                     Trigger::Scroll => delta != 0,
                 };
+                if self.show_hint(down && cfg.switch_hint, deliberate, Instant::now()) {
+                    self.hint = preview::hint(cursor, mode);
+                }
                 if deliberate {
                     self.session = Window::origin(hwnd)
                         .and_then(|front| Session::new(front, start, &self.recent, cfg));
                     if self.session.is_none() {
                         self.cancelled = down;
+                        if down && mode == Trigger::Scroll {
+                            WHEEL_KEY.store(0, Ordering::Release);
+                        }
                     }
                 }
             }
@@ -439,9 +489,49 @@ impl Manager {
     }
 }
 
+// Query shortcut state only while the hold key is down. A second key
+// disarms the gesture through release, including Alt+F4 and menu shortcuts.
+fn other_shortcut(key: u16) -> bool {
+    shortcut_keys(key).any(pressed)
+}
+
+fn shortcut_keys(key: u16) -> impl Iterator<Item = VIRTUAL_KEY> {
+    // Include navigation, editing, numpad and punctuation shortcuts, but
+    // leave Shift/Ctrl/Alt and their left and right variants to modifiers().
+    (VK_BACK.0..=VK_RETURN.0)
+        .chain(VK_PAUSE.0..=VK_F24.0)
+        .chain(VK_OEM_1.0..=VK_OEM_102.0)
+        .filter(move |&vk| vk != key)
+        .map(VIRTUAL_KEY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hint_only_appears_once_after_a_quiet_hold() {
+        let start = Instant::now();
+        let mut manager = Manager::default();
+        let due = start + HINT_DELAY;
+        manager.hint_due = Some(due);
+        assert!(!manager.show_hint(true, false, start + std::time::Duration::from_millis(299)));
+        assert!(manager.show_hint(true, false, start + std::time::Duration::from_millis(300)));
+        assert!(!manager.show_hint(true, false, due));
+        for (enabled, deliberate) in [(true, true), (false, false)] {
+            manager.hint_due = Some(due);
+            assert!(!manager.show_hint(enabled, deliberate, start));
+            assert!(!manager.show_hint(true, false, due));
+        }
+        manager.hint_due = Some(due);
+        manager.reset();
+        assert!(!manager.show_hint(true, false, due));
+        for vk in [VK_BACK, VK_DELETE, VK_F4, VK_LEFT, VK_OEM_1] {
+            assert!(shortcut_keys(CTRL).any(|v| v == vk));
+        }
+        assert!(!shortcut_keys(VK_F4.0).any(|v| v == VK_F4));
+        assert!(!shortcut_keys(ALT).any(|v| v == VK_LMENU || v == VK_MENU));
+    }
 
     #[test]
     fn wheel_accumulates_high_resolution_input_and_reverses() {
@@ -565,7 +655,11 @@ mod tests {
         json.as_object_mut().unwrap().remove("swipe_sensitivity");
         json.as_object_mut().unwrap().remove("window_swipe");
         json.as_object_mut().unwrap().remove("swipe_trigger");
+        json.as_object_mut().unwrap().remove("switch_hint");
+        json.as_object_mut().unwrap().remove("switch_background");
         let legacy: AppConfig = serde_json::from_value(json.clone()).unwrap();
+        assert!(legacy.switch_hint);
+        assert_eq!(legacy.switch_background, Background::Frosted);
         assert!(!legacy.window_swipe);
         assert_eq!(legacy.swipe_key, "Alt");
         assert_eq!(legacy.swipe_sensitivity, 100);

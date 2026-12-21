@@ -566,7 +566,7 @@ const SWIPE_PAGE: Page = Page {
     ..page(
         PageId::WindowSwipe,
         Feature::WindowSwipe,
-        "Window Swipe",
+        "Switch Windows",
         sections::WINDOW_SWIPE,
     )
 };
@@ -1689,6 +1689,8 @@ impl eframe::App for SettingsApp {
                 navigation::ControlId("dock.appearance"),
             );
         }
+        self.save_error |=
+            crate::dock::SAVE_FAILED.swap(false, std::sync::atomic::Ordering::Acquire);
         self.render_settings(ctx, AppConfig::try_save);
     }
 }
