@@ -2317,6 +2317,14 @@ pub struct AppConfig {
     pub swipe_trigger: crate::swipe::Trigger,
     #[serde(default = "default_swipe_key")]
     pub swipe_key: String,
+    #[serde(default = "default_gesture_sensitivity")]
+    pub swipe_sensitivity: u16,
+    #[serde(default = "default_gesture_sensitivity")]
+    pub scroll_sensitivity: u16,
+}
+
+fn default_gesture_sensitivity() -> u16 {
+    100
 }
 
 fn default_swipe_key() -> String {
@@ -2359,6 +2367,8 @@ impl Default for AppConfig {
             window_swipe: false,
             swipe_trigger: Default::default(),
             swipe_key: default_swipe_key(),
+            swipe_sensitivity: default_gesture_sensitivity(),
+            scroll_sensitivity: default_gesture_sensitivity(),
         }
     }
 }

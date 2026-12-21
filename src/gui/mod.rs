@@ -329,6 +329,7 @@ enum Feature {
     Banner,
     Flash,
     Dock,
+    WindowSwipe,
     Settings,
 }
 
@@ -338,6 +339,7 @@ impl Feature {
             Feature::Notch => cfg.notch.enabled,
             Feature::Banner => cfg.overlay_enabled,
             Feature::Dock => cfg.dock.enabled,
+            Feature::WindowSwipe => cfg.window_swipe,
             Feature::Flash => cfg.flash.enabled,
             Feature::Settings => true,
         }
@@ -358,6 +360,7 @@ enum Icon {
     Image,
     Notch,
     Monitor,
+    WindowSwipe,
     Bolt,
     Gear,
     Search,
@@ -375,6 +378,7 @@ pub(super) enum PageId {
     Banner,
     Flash,
     Dock,
+    WindowSwipe,
     Preferences,
 }
 
@@ -389,6 +393,7 @@ impl PageId {
             PageId::Notifications => Icon::Notifications,
             PageId::Banner => Icon::Monitor,
             PageId::Dock => Icon::Layout,
+            PageId::WindowSwipe => Icon::WindowSwipe,
             PageId::Flash => Icon::Bolt,
             PageId::Preferences => Icon::Gear,
         }
@@ -427,6 +432,7 @@ pub(super) enum SectionId {
     FlashAnimation,
     DockAppearance,
     DockPins,
+    WindowSwipe,
     Features,
     Theme,
     General,
@@ -554,6 +560,16 @@ const DOCK_PAGE: Page = Page {
     tabs: &[("Appearance", 0), ("Pinned items", 1)],
     ..page(PageId::Dock, Feature::Dock, "Dock", sections::DOCK)
 };
+const SWIPE_PAGE: Page = Page {
+    tabs: &[("Controls", 0)],
+    blurb: Some("Hold your key to browse windows. Release to switch or press Esc to cancel."),
+    ..page(
+        PageId::WindowSwipe,
+        Feature::WindowSwipe,
+        "Window Swipe",
+        sections::WINDOW_SWIPE,
+    )
+};
 const BANNER_PAGE: Page = Page {
     blurb: Some(BANNER_BLURB),
     ..page(PageId::Banner, Feature::Banner, "Banner", sections::BANNER)
@@ -590,6 +606,7 @@ const PAGES: &[Page] = &[
     BANNER_PAGE,
     FLASH_PAGE,
     DOCK_PAGE,
+    SWIPE_PAGE,
     page(
         PageId::Preferences,
         Feature::Settings,
@@ -683,6 +700,7 @@ const NEW_PAGES: &[Page] = &[
         ..FLASH_PAGE
     },
     DOCK_PAGE,
+    SWIPE_PAGE,
     Page {
         tabs: &[
             ("General", 0),
@@ -2482,6 +2500,15 @@ fn paint_icon(p: &egui::Painter, g: Icon, c: egui::Pos2, color: Color32) {
             Icon::Widgets => 3,
             Icon::Notifications => 4,
             Icon::Monitor => 5,
+            Icon::WindowSwipe => {
+                let stroke = Stroke::new(1.35, color);
+                p.rect_stroke(Rect::from_center_size(c, Vec2::new(8., 11.)), 1.5, stroke);
+                for side in [-1., 1.] {
+                    let x = c.x + side * 7.;
+                    p.vline(x, egui::Rangef::new(c.y - 3.5, c.y + 3.5), stroke);
+                }
+                return;
+            }
             Icon::Bolt => 6,
             Icon::Gear => 7,
             Icon::Expand => 8,

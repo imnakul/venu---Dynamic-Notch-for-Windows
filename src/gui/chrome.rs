@@ -429,7 +429,7 @@ impl SettingsApp {
         }
 
         if view != SettingsView::Old
-            && (cfg.overlay_enabled || cfg.flash.enabled || cfg.dock.enabled)
+            && (cfg.overlay_enabled || cfg.flash.enabled || cfg.dock.enabled || cfg.window_swipe)
         {
             Self::rail_group_label(ui, "On screen");
         }
@@ -664,6 +664,7 @@ impl SettingsApp {
                 Feature::Notch => Icon::Notch,
                 Feature::Banner => Icon::Monitor,
                 Feature::Dock => Icon::Layout,
+                Feature::WindowSwipe => Icon::WindowSwipe,
                 Feature::Flash => Icon::Bolt,
                 Feature::Settings => Icon::Gear,
             };

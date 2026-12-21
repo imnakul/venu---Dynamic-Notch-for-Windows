@@ -1773,6 +1773,7 @@ fn editor_fits_the_narrowest_content_column() {
     cfg.overlay_enabled = true;
     cfg.flash.enabled = true;
     cfg.dock.enabled = true;
+    cfg.window_swipe = true;
     let cfg = Arc::new(RwLock::new(cfg));
     let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
     let mut errors = vec![];
@@ -2675,6 +2676,33 @@ fn dock_alone_keeps_on_screen_heading() {
 }
 
 #[test]
+fn window_swipe_stands_alone_in_sidebar_and_search() {
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.dock.enabled = false;
+    cfg.overlay_enabled = false;
+    cfg.flash.enabled = false;
+    cfg.window_swipe = true;
+    for view in [
+        SettingsView::Old,
+        SettingsView::New,
+        SettingsView::Experimental,
+    ] {
+        let index = page_index(view, PageId::WindowSwipe).unwrap();
+        let swipe = &pages_for(view)[index];
+        assert!(swipe.feature.enabled(&cfg));
+        assert_eq!(
+            finder::search_in(view, "swipe sensitivity", &cfg),
+            vec![(index, 0)]
+        );
+        cfg.window_swipe = false;
+        assert!(!swipe.feature.enabled(&cfg));
+        assert!(finder::search_in(view, "swipe sensitivity", &cfg).is_empty());
+        cfg.window_swipe = true;
+    }
+}
+
+#[test]
 fn swipe_badge_is_new_even_after_dock_features_were_seen() {
     let mut cfg = AppConfig::default();
     cfg.settings_window.dock_features_seen = true;
@@ -2692,6 +2720,66 @@ fn swipe_badge_is_new_even_after_dock_features_were_seen() {
 }
 
 #[test]
+fn window_swipe_recording_ignores_slider_clicks_and_keeps_keyboard_selection() {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut cfg = AppConfig {
+        window_swipe: true,
+        ..Default::default()
+    };
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut changed = false;
+    let mut recording = Some(SettingsApp::SWIPE_KEY);
+    let mut draw = |events: Vec<egui::Event>, recording: &mut Option<usize>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    ui.button("Menu trigger").request_focus();
+                    SettingsApp::window_swipe_controls(
+                        ui,
+                        &mut PageCtx {
+                            cfg: &mut cfg,
+                            changed: &mut changed,
+                            preview: &mut preview,
+                            native_notification_action: &mut action,
+                            recording_hotkey: recording,
+                        },
+                    );
+                });
+            },
+        );
+        cfg.swipe_key.clone()
+    };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(draw(vec![key(egui::Key::F8)], &mut recording), "F8");
+    assert_eq!(recording, None);
+    recording = Some(SettingsApp::SWIPE_KEY);
+    let press = egui::Event::PointerButton {
+        pos: egui::pos2(600., 300.),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(
+        draw(vec![press, key(egui::Key::Num5)], &mut recording),
+        "F8"
+    );
+    assert_eq!(recording, None);
+}
+
+#[test]
 fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     let mut cfg = AppConfig::default();
     cfg.notch.enabled = false;
@@ -2701,12 +2789,20 @@ fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     assert!(off.iter().any(|t| t == "Window Swipe"));
     assert!(!off.iter().any(|t| t == "Mouse gesture" || t == "Hold key"));
     cfg.window_swipe = true;
+    let enabled = texts_of(&mut cfg, page);
+    assert!(enabled.iter().any(|t| t == "Window Swipe"));
+    assert!(!enabled
+        .iter()
+        .any(|t| matches!(t.as_str(), "Mouse gesture" | "Hold key" | "Sensitivity")));
+    let page = SettingsApp::window_swipe_controls;
     let labels = texts_of(&mut cfg, page);
+    assert!(labels.iter().any(|t| t == "Sensitivity"));
     assert!(labels.iter().any(|t| t == "Alt"));
     assert!(labels.iter().any(|t| t == "Swipe mouse"));
     cfg.swipe_trigger = crate::swipe::Trigger::Scroll;
     cfg.swipe_key = "F8".into();
     let on = texts_of(&mut cfg, page);
+    assert!(on.iter().any(|t| t == "Sensitivity"));
     assert!(on.iter().any(|t| t == "Scroll mouse"));
     assert!(on.iter().any(|t| t == "F8"));
     assert!(on.iter().any(|t| t.contains("type this key")));

@@ -21,6 +21,16 @@ pub enum Trigger {
     Scroll,
 }
 
+pub const SENSITIVITY: std::ops::RangeInclusive<u16> = 25..=200;
+
+fn sensitivity(cfg: &AppConfig) -> u16 {
+    let value = match cfg.swipe_trigger {
+        Trigger::Swipe => cfg.swipe_sensitivity,
+        Trigger::Scroll => cfg.scroll_sensitivity,
+    };
+    value.clamp(*SENSITIVITY.start(), *SENSITIVITY.end())
+}
+
 // Low byte holds a custom virtual key. High bits are required modifiers.
 const ALT: u16 = 256;
 const CTRL: u16 = 512;
@@ -176,32 +186,70 @@ fn arrange(windows: &mut [Window]) {
     }
 }
 
-fn position(dx: i32, step: f32, left: i32, right: i32, count: usize) -> f32 {
+fn position(dx: i32, step: f32, left: i32, right: i32, count: usize, sensitivity: u16) -> f32 {
+    // A slower swipe must still reach the last window on a crowded screen.
+    // Ease the extra distance back in near the edge. This mapping depends only
+    // on displacement so reversing always retraces the same path.
+    let travel = if dx < 0 { left } else { right }.max(1) as f32;
+    let gain = sensitivity as f32 / 100.;
+    let fraction = (dx.unsigned_abs() as f32 / travel).min(1.);
+    let dx = dx as f32 * (gain + (1. - gain).max(0.) * fraction.powi(4));
     let remaining = count.saturating_sub(2);
-    if dx <= 0 || remaining == 0 {
-        return (1. + dx as f32 / step.min(left.max(1) as f32)).clamp(0., 1.);
+    if dx <= 0. || remaining == 0 {
+        return (1. + dx / step.min(left.max(1) as f32)).clamp(0., 1.);
     }
-    let travel = right.max(1) as f32;
     let first = step.min(if remaining > 1 { travel / 2. } else { travel });
-    if dx as f32 <= first || remaining == 1 {
-        return 1. + (dx as f32 / first).min(1.);
+    if dx <= first || remaining == 1 {
+        return 1. + (dx / first).min(1.);
     }
     let rest = step.min((travel - first) / (remaining - 1) as f32);
-    2. + ((dx as f32 - first) / rest).min((remaining - 1) as f32)
+    2. + ((dx - first) / rest).min((remaining - 1) as f32)
 }
 
 #[derive(Default)]
 struct Wheel {
-    remainder: i32,
+    remainder: i64,
+    last_step: Option<(Instant, i32)>,
+    bonus: i32,
 }
 
 impl Wheel {
-    fn steps(&mut self, delta: i32) -> i32 {
-        self.remainder += delta;
-        let steps = self.remainder / 120;
-        self.remainder %= 120;
-        steps
+    fn steps(&mut self, delta: i32, sensitivity: u16) -> i32 {
+        if delta == 0 {
+            return 0;
+        }
+        self.steps_at(delta, sensitivity, Instant::now())
     }
+
+    fn steps_at(&mut self, delta: i32, sensitivity: u16, now: Instant) -> i32 {
+        // Keep fractional notches across frames, including precision wheels.
+        const STEP: i64 = 120 * 100;
+        self.remainder += i64::from(delta) * i64::from(sensitivity.min(100));
+        let steps = (self.remainder / STEP) as i32;
+        self.remainder %= STEP;
+        if steps == 0 || sensitivity <= 100 {
+            return steps;
+        }
+        // At high speeds the first notch after a pause or reversal must still
+        // land on the adjacent window. Accelerate while slides overlap.
+        let direction = steps.signum();
+        let continuing = self.last_step.is_some_and(|(last, sign)| {
+            sign == direction && now.duration_since(last).as_secs_f64() < motion::SWITCH_SECS
+        });
+        self.last_step = Some((now, direction));
+        if !continuing {
+            self.bonus = 0;
+        }
+        let extra = steps.abs() - i32::from(!continuing);
+        self.bonus += extra * i32::from(sensitivity - 100);
+        let accelerated = steps + direction * (self.bonus / 100);
+        self.bonus %= 100;
+        accelerated
+    }
+}
+
+fn scroll_target(current: usize, steps: i32, count: usize) -> usize {
+    (current as i32 - steps).clamp(0, count as i32 - 1) as usize
 }
 
 struct Session {
@@ -234,7 +282,14 @@ impl Session {
         })
     }
 
-    unsafe fn update(&mut self, start: POINT, dx: i32, steps: i32, mode: Trigger) {
+    unsafe fn update(
+        &mut self,
+        start: POINT,
+        dx: i32,
+        steps: i32,
+        mode: Trigger,
+        sensitivity: u16,
+    ) {
         let pos = match mode {
             Trigger::Swipe => {
                 let pos = position(
@@ -243,14 +298,14 @@ impl Session {
                     start.x - self.preview.screen.left,
                     self.preview.screen.right - 1 - start.x,
                     self.windows.len(),
+                    sensitivity,
                 );
                 self.target = pos.round() as usize;
                 pos
             }
             Trigger::Scroll => {
                 let now = self.started.elapsed().as_secs_f64();
-                self.target =
-                    (self.target as i32 - steps).clamp(0, self.windows.len() as i32 - 1) as usize;
+                self.target = scroll_target(self.target, steps, self.windows.len());
                 self.slide.retarget(
                     self.target as f32,
                     now,
@@ -281,7 +336,7 @@ impl Session {
 
 #[derive(Default)]
 pub struct Manager {
-    binding: Option<(Trigger, u16)>,
+    binding: Option<(Trigger, u16, u16)>,
     start: Option<POINT>,
     session: Option<Session>,
     wheel: Wheel,
@@ -299,9 +354,13 @@ impl Manager {
     }
 
     pub fn tick(&mut self, cfg: &AppConfig) -> Option<u32> {
-        let binding = cfg
-            .window_swipe
-            .then(|| (cfg.swipe_trigger, shortcut(&cfg.swipe_key)));
+        let binding = cfg.window_swipe.then(|| {
+            (
+                cfg.swipe_trigger,
+                shortcut(&cfg.swipe_key),
+                sensitivity(cfg),
+            )
+        });
         if self.binding != binding {
             self.reset();
             self.binding = binding;
@@ -311,7 +370,7 @@ impl Manager {
                 self.recent.clear();
                 self.last = HWND::default();
             }
-            if let Some((Trigger::Scroll, key)) = binding {
+            if let Some((Trigger::Scroll, key, _)) = binding {
                 THREAD.store(
                     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
                     Ordering::Release,
@@ -320,7 +379,7 @@ impl Manager {
                 WHEEL_KEY.store(key, Ordering::Release);
             }
         }
-        let (mode, key) = binding?;
+        let (mode, key, sensitivity) = binding?;
         unsafe {
             let hwnd = GetForegroundWindow();
             if self.last != hwnd {
@@ -346,7 +405,7 @@ impl Manager {
             }
             let start = *self.start.get_or_insert(cursor);
             let dx = cursor.x - start.x;
-            let steps = self.wheel.steps(delta);
+            let steps = self.wheel.steps(delta, sensitivity);
             if self.session.is_none() {
                 let deliberate = match mode {
                     Trigger::Swipe => {
@@ -354,7 +413,8 @@ impl Manager {
                             && (dx.abs() >= GetSystemMetrics(SM_CXDRAG).max(24)
                                 || preview::at_edge(start, cursor.x))
                     }
-                    Trigger::Scroll => steps != 0,
+                    // Show the current window on the first partial notch too.
+                    Trigger::Scroll => delta != 0,
                 };
                 if deliberate {
                     self.session = Window::origin(hwnd)
@@ -365,7 +425,7 @@ impl Manager {
                 }
             }
             if let Some(session) = &mut self.session {
-                session.update(start, dx, steps, mode);
+                session.update(start, dx, steps, mode, sensitivity);
             }
             if !down {
                 if let Some(session) = self.session.take() {
@@ -387,9 +447,74 @@ mod tests {
     fn wheel_accumulates_high_resolution_input_and_reverses() {
         let mut wheel = Wheel::default();
         assert_eq!(
-            [30, 60, 30, -240, 120].map(|x| wheel.steps(x)),
+            [30, 60, 30, -240, 120].map(|x| wheel.steps(x, 100)),
             [0, 0, 1, -2, 1]
         );
+    }
+
+    #[test]
+    fn sensitivity_matches_the_selected_gesture_and_persists() {
+        let cfg = AppConfig {
+            swipe_sensitivity: 50,
+            scroll_sensitivity: 150,
+            ..Default::default()
+        };
+        let mut saved: AppConfig =
+            serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert_eq!(sensitivity(&saved), 50);
+        saved.swipe_trigger = Trigger::Scroll;
+        assert_eq!(sensitivity(&saved), 150);
+        saved.scroll_sensitivity = 0;
+        assert_eq!(sensitivity(&saved), 25);
+        saved.scroll_sensitivity = 65535;
+        assert_eq!(sensitivity(&saved), 200);
+    }
+
+    #[test]
+    fn slower_scrolling_accumulates_instead_of_skipping_windows() {
+        let mut wheel = Wheel::default();
+        assert_eq!(
+            [120, 120, 120, 120, -120, -120].map(|d| wheel.steps(d, 50)),
+            [0, 1, 0, 1, 0, -1]
+        );
+        assert_eq!(wheel.steps(480, 25), 1);
+    }
+
+    #[test]
+    fn fast_wheel_keeps_the_previous_and_current_windows_reachable() {
+        let mut wheel = Wheel::default();
+        let mut index = 1;
+        let start = Instant::now();
+        for (ms, delta, expected) in [
+            (0, 120, 0),
+            (20, -120, 1),
+            (40, -120, 3),
+            (60, -120, 4),
+            (80, 120, 3),
+            (300, 120, 2),
+            (500, 120, 1),
+        ] {
+            let steps = wheel.steps_at(delta, 200, start + std::time::Duration::from_millis(ms));
+            index = scroll_target(index, steps, 5);
+            assert_eq!(index, expected);
+        }
+        let mut precision = Wheel::default();
+        assert_eq!(
+            [60, 60, 120, 120].map(|d| precision.steps_at(d, 150, start)),
+            [0, 1, 1, 2]
+        );
+        assert_eq!(Wheel::default().steps_at(360, 150, start), 4);
+    }
+
+    #[test]
+    fn sensitivity_changes_swipe_distance_in_both_directions() {
+        for dx in [-120, 120] {
+            let index = |speed| position(dx, 180., 900, 900, 7, speed).round();
+            assert_eq!(index(50), 1.);
+            assert_ne!(index(100), 1.);
+        }
+        assert!(position(180, 180., 900, 900, 7, 150) > position(180, 180., 900, 900, 7, 100));
+        assert!(position(150, 180., 900, 250, 12, 50) < position(150, 180., 900, 250, 12, 100));
     }
 
     #[test]
@@ -424,21 +549,27 @@ mod tests {
         let mut windows = [w(1), w(2), w(3), w(4)];
         arrange(&mut windows);
         assert_eq!(windows, [w(2), w(1), w(3), w(4)]);
-        assert_eq!(position(-60, 180., 60, 240, 11), 0.);
-        assert_eq!(position(0, 180., 60, 240, 11), 1.);
-        assert_eq!(position(240, 180., 60, 240, 11), 10.);
-        assert_eq!(position(180, 180., 60, 240, 2), 1.);
+        for speed in [25, 50, 100, 150, 200] {
+            assert_eq!(position(-60, 180., 60, 240, 11, speed), 0.);
+            assert_eq!(position(0, 180., 60, 240, 11, speed), 1.);
+            assert_eq!(position(240, 180., 60, 240, 11, speed), 10.);
+            assert_eq!(position(180, 180., 60, 240, 2, speed), 1.);
+        }
     }
 
     #[test]
     fn legacy_settings_load_without_losing_preferences() {
         let mut json = serde_json::to_value(AppConfig::default()).unwrap();
         json.as_object_mut().unwrap().remove("swipe_key");
+        json.as_object_mut().unwrap().remove("scroll_sensitivity");
+        json.as_object_mut().unwrap().remove("swipe_sensitivity");
         json.as_object_mut().unwrap().remove("window_swipe");
         json.as_object_mut().unwrap().remove("swipe_trigger");
         let legacy: AppConfig = serde_json::from_value(json.clone()).unwrap();
         assert!(!legacy.window_swipe);
         assert_eq!(legacy.swipe_key, "Alt");
+        assert_eq!(legacy.swipe_sensitivity, 100);
+        assert_eq!(legacy.scroll_sensitivity, 100);
         assert_eq!(legacy.swipe_trigger, Trigger::Swipe);
         json["window_swipe"] = true.into();
         for old in ["AltLeft", "Back", "Forward"] {
@@ -459,7 +590,7 @@ mod tests {
     fn slide_is_reversible_and_bounded() {
         let path = [0, -110, -200, 0, 120, 225, 800, 361, 90, 15, -125];
         assert_eq!(
-            path.map(|x| position(x, 200., 900, 900, 4).round() as usize),
+            path.map(|x| position(x, 200., 900, 900, 4, 100).round() as usize),
             [1, 0, 0, 1, 2, 2, 3, 3, 1, 1, 0]
         );
     }

@@ -127,9 +127,9 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Swipe or scroll through recent windows",
-    body:"Hold Alt or a key you choose, then move the mouse or scroll to browse previews across screens. Move left or scroll up for the last window. Release the key to switch or press Esc to cancel.",
+    body:"Enable Window Swipe in Preferences, then open its page to choose a key and adjust sensitivity for swiping or scrolling. Hold the key to browse windows, release to switch or press Esc to cancel.",
     action:"Set up Window Swipe",
-    target:ControlId("settings.features.window_swipe"),
+    target:ControlId("window_swipe.controls"),
 },Announcement {
     id:"glass-dock",
     version:"",

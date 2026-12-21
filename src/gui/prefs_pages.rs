@@ -197,93 +197,127 @@ impl SettingsApp {
                 }
             });
         }
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn window_swipe_controls(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         use crate::swipe::Trigger;
-        if cfg.window_swipe {
-            let help = match cfg.swipe_trigger {
-                Trigger::Swipe => "Hold the key and move left or right without clicking. Move left for the last window.",
-                Trigger::Scroll => "Hold the key and scroll up to move left or down to move right.",
-            };
-            Self::row_select(ui, "Mouse gesture", Some(help), |ui| {
-                if let Some(value) = controls::choice(
-                    ui,
-                    "swipe_trigger",
-                    cfg.swipe_trigger,
-                    &[
-                        (Trigger::Swipe, "Swipe mouse"),
-                        (Trigger::Scroll, "Scroll mouse"),
-                    ],
-                ) {
-                    cfg.swipe_trigger = value;
-                    changed = true;
-                }
-            });
-            let listening = *cx.recording_hotkey == Some(Self::SWIPE_KEY);
-            let presets = [
-                "Alt",
-                "Ctrl",
-                "Shift",
-                "Ctrl + Alt",
-                "Ctrl + Shift",
-                "Alt + Shift",
-            ];
-            let selected = presets.iter().position(|k| *k == cfg.swipe_key);
-            let help = if listening {
-                "Press a letter, number or function key. Esc cancels."
-            } else if selected.is_none() {
-                "The active app may also type this key or run its shortcut."
-            } else {
-                "Choose a key to hold while you browse windows."
-            };
-            Self::row_select(ui, "Hold key", Some(help), |ui| {
-                if listening {
-                    if let Some(key) = ui.input(|i| {
-                        i.events.iter().find_map(|event| match event {
-                            egui::Event::Key {
-                                key,
-                                pressed: true,
-                                repeat: false,
-                                ..
-                            } => Some(*key),
-                            _ => None,
-                        })
-                    }) {
-                        if key == egui::Key::Escape {
-                            *cx.recording_hotkey = None;
-                        } else if crate::swipe::custom_key(key.name()).is_some() {
-                            cfg.swipe_key = key.name().to_owned();
-                            *cx.recording_hotkey = None;
-                            changed = true;
-                        }
-                    }
-                    if controls::button(ui, "Press a key…").clicked() || !ui.input(|i| i.focused)
-                    {
-                        *cx.recording_hotkey = None;
-                    }
-                } else {
-                    let shown = cfg.swipe_key.clone();
-                    controls::combo("window_swipe_key")
-                        .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
-                        .width(controls::DROPDOWN_WIDTH)
-                        .show_ui(ui, |ui| {
-                            let mut current = selected;
-                            for (index, label) in presets.iter().enumerate() {
-                                if controls::pick(ui, &mut current, Some(index), *label).changed() {
-                                    cfg.swipe_key = label.to_string();
-                                    changed = true;
-                                }
-                            }
-                            if controls::pick(ui, &mut current, None, "Custom key…").clicked() {
-                                *cx.recording_hotkey = Some(Self::SWIPE_KEY);
-                            }
-                        });
-                }
-            });
-            if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
-                slots::SWIPE_RECORDING.set(ui.ctx(), ());
+        let cfg = &mut *cx.cfg;
+        let mut changed = false;
+        let help = match cfg.swipe_trigger {
+            Trigger::Swipe => {
+                "Move left for the last window or right for older windows. No click needed."
             }
-        } else if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
-            *cx.recording_hotkey = None;
+            Trigger::Scroll => "Scroll up to move left or down to move right.",
+        };
+        Self::row_select(ui, "Mouse gesture", Some(help), |ui| {
+            if let Some(value) = controls::choice(
+                ui,
+                "swipe_trigger",
+                cfg.swipe_trigger,
+                &[
+                    (Trigger::Swipe, "Swipe mouse"),
+                    (Trigger::Scroll, "Scroll mouse"),
+                ],
+            ) {
+                cfg.swipe_trigger = value;
+                changed = true;
+            }
+        });
+        let listening = *cx.recording_hotkey == Some(Self::SWIPE_KEY);
+        let presets = [
+            "Alt",
+            "Ctrl",
+            "Shift",
+            "Ctrl + Alt",
+            "Ctrl + Shift",
+            "Alt + Shift",
+        ];
+        let selected = presets.iter().position(|k| *k == cfg.swipe_key);
+        let help = if listening {
+            "Press a letter, number or function key. Esc cancels."
+        } else if selected.is_none() {
+            "The active app may also type this key or run its shortcut."
+        } else {
+            "Choose a key to hold while you browse windows."
+        };
+        Self::row_select(ui, "Hold key", Some(help), |ui| {
+            if listening {
+                let button = controls::button(ui, "Press a key…");
+                // The dropdown returns focus to its trigger on keyboard
+                // selection. Only an active editor should take the next key.
+                let editing = ui
+                    .memory(|m| m.focused())
+                    .is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some());
+                if button.clicked()
+                    || ui.input(|i| {
+                        !i.focused || i.pointer.any_pressed() || i.key_pressed(egui::Key::Tab)
+                    })
+                    || editing
+                {
+                    *cx.recording_hotkey = None;
+                    return;
+                }
+                if let Some(key) = ui.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        } => Some(*key),
+                        _ => None,
+                    })
+                }) {
+                    if key == egui::Key::Escape {
+                        *cx.recording_hotkey = None;
+                    } else if crate::swipe::custom_key(key.name()).is_some() {
+                        cfg.swipe_key = key.name().to_owned();
+                        *cx.recording_hotkey = None;
+                        changed = true;
+                    }
+                }
+            } else {
+                let shown = cfg.swipe_key.clone();
+                controls::combo("window_swipe_key")
+                    .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
+                    .width(controls::DROPDOWN_WIDTH)
+                    .show_ui(ui, |ui| {
+                        let mut current = selected;
+                        for (index, label) in presets.iter().enumerate() {
+                            if controls::pick(ui, &mut current, Some(index), *label).changed() {
+                                cfg.swipe_key = label.to_string();
+                                changed = true;
+                            }
+                        }
+                        if controls::pick(ui, &mut current, None, "Custom key…").clicked() {
+                            *cx.recording_hotkey = Some(Self::SWIPE_KEY);
+                        }
+                    });
+            }
+        });
+        if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
+            slots::SWIPE_RECORDING.set(ui.ctx(), ());
         }
+        let (value, help) = match cfg.swipe_trigger {
+            Trigger::Swipe => (
+                &mut cfg.swipe_sensitivity,
+                "Lower values require more mouse movement per window. 100% is the original speed.",
+            ),
+            Trigger::Scroll => (
+                &mut cfg.scroll_sensitivity,
+                "At 50%, two notches move one window. Above 100%, quick scrolling moves faster.",
+            ),
+        };
+        Self::row_slider(ui, "Sensitivity", Some(help), |ui| {
+            changed |= ui
+                .add(
+                    controls::Slider::new(value, crate::swipe::SENSITIVITY)
+                        .step_by(5.)
+                        .suffix("%"),
+                )
+                .changed();
+        });
         *cx.changed |= changed;
     }
 

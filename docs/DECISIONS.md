@@ -4,6 +4,8 @@ Trade-offs the owner decided, newest first. Each entry says what was chosen, wha
 
 ## 2026-12-21 — Window Swipe controls and previews
 
+- Keep only the enable switch under Preferences › Features. Put the gesture, key and sensitivity controls on a dedicated Window Swipe page alongside Dock, Banner and Flash.
+- Adjust the input needed to change windows so people can slow down selection without adding a delay to the slide. Keep the previous speed at 100% and remember one value per gesture.
 - Replace the side-button assignments and left drag with a held key plus mouse movement or scrolling. Default to Alt and leave normal clicks and Back and Forward navigation available.
 - Center the current window, put the most recent one to its left and older ones to its right. Give the selected preview more space and the Settings accent border so the destination is clear before release.
 - Track discovery separately so people who have seen Dock and Control Center still see the New badge for Window Swipe.
