@@ -1,13 +1,12 @@
-//! Window Swipe. Only the two button edges cross from the input thread.
-//! The overlay thread owns the fixed window order and all preview resources.
+//! The overlay thread owns the gesture, frozen window order and previews.
+//! The shared mouse hook only consumes wheel input for the configured shortcut.
 mod preview;
 
-use crate::{config::AppConfig, dock, frame_rate, notch};
+use crate::{config::AppConfig, dock, frame_rate, gui::motion, notch};
 use serde::{Deserialize, Serialize};
-use std::sync::{
-    atomic::{AtomicBool, AtomicU8, Ordering},
-    mpsc::{self, Receiver, Sender},
-    OnceLock,
+use std::{
+    sync::atomic::{AtomicI32, AtomicU16, AtomicU32, Ordering},
+    time::Instant,
 };
 use windows::Win32::{
     Foundation::*,
@@ -15,89 +14,88 @@ use windows::Win32::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[repr(u8)]
 pub enum Trigger {
-    Back = 1,
-    Forward = 2,
     #[default]
-    AltLeft = 3,
+    #[serde(alias = "AltLeft", alias = "Back", alias = "Forward")]
+    Swipe,
+    Scroll,
 }
 
-struct Edge {
-    down: bool,
-    point: POINT,
-    trigger: u8,
-    foreground: isize,
+// Low byte holds a custom virtual key. High bits are required modifiers.
+const ALT: u16 = 256;
+const CTRL: u16 = 512;
+const SHIFT: u16 = 1024;
+
+pub fn custom_key(name: &str) -> Option<u16> {
+    let code = notch::keys::vk_for(name)?;
+    matches!(code, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x87).then_some(code as u16)
 }
 
-// None cancels a gesture whose release Windows never delivered.
-static EDGES: OnceLock<(Sender<Option<Edge>>, u32)> = OnceLock::new();
-static WAKE: AtomicBool = AtomicBool::new(false);
-
-pub fn take_input_wake() -> bool {
-    WAKE.swap(false, Ordering::AcqRel)
+fn shortcut(name: &str) -> u16 {
+    match name {
+        "Ctrl" => CTRL,
+        "Shift" => SHIFT,
+        "Ctrl + Alt" => CTRL | ALT,
+        "Ctrl + Shift" => CTRL | SHIFT,
+        "Alt + Shift" => ALT | SHIFT,
+        _ => custom_key(name).unwrap_or(ALT),
+    }
 }
-static ENABLED: AtomicU8 = AtomicU8::new(0);
-static HELD: AtomicU8 = AtomicU8::new(0);
 
 fn pressed(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
-fn binding(msg: u32, side: u16, alt: bool) -> Option<Trigger> {
-    match msg {
-        WM_LBUTTONDOWN if alt => Some(Trigger::AltLeft),
-        WM_LBUTTONUP => Some(Trigger::AltLeft),
-        WM_XBUTTONDOWN | WM_XBUTTONUP if side == XBUTTON1 => Some(Trigger::Back),
-        WM_XBUTTONDOWN | WM_XBUTTONUP if side == XBUTTON2 => Some(Trigger::Forward),
-        _ => None,
+fn modifiers() -> u16 {
+    (pressed(VK_MENU) as u16 * ALT)
+        | (pressed(VK_CONTROL) as u16 * CTRL)
+        | (pressed(VK_SHIFT) as u16 * SHIFT)
+}
+
+fn held(key: u16) -> bool {
+    if key < ALT {
+        pressed(VIRTUAL_KEY(key))
+    } else {
+        modifiers() & key == key
     }
 }
 
-pub(crate) fn button(msg: u32, info: &MSLLHOOKSTRUCT, reserved: impl FnOnce() -> bool) -> bool {
-    if info.flags & LLMHF_INJECTED != 0 {
-        return false;
-    }
-    let down = matches!(msg, WM_LBUTTONDOWN | WM_XBUTTONDOWN);
-    let side = (info.mouseData >> 16) as u16;
-    let held = HELD.load(Ordering::Acquire);
-    if down && held != 0 && binding(msg, side, true).is_some_and(|key| key as u8 == held) {
-        // A fresh press of the same physical button proves we missed its up.
-        // Forget the previous modifier as well, so an ordinary click passes.
-        HELD.store(0, Ordering::Release);
-        send_edge(None);
-    }
-    // Always consume our matching release, even after Escape or a settings change.
-    let expected = if down { &ENABLED } else { &HELD }.load(Ordering::Acquire);
-    if expected == 0 {
-        return false;
-    }
-    let alt = msg == WM_LBUTTONDOWN && pressed(VK_MENU) && !pressed(VK_CONTROL);
-    let Some(key) = binding(msg, side, alt) else {
-        return false;
-    };
-    if key as u8 != expected || (down && (HELD.load(Ordering::Acquire) != 0 || reserved())) {
-        return false;
-    }
-    let sent = send_edge(Some(Edge {
-        point: info.pt,
-        down,
-        trigger: expected,
-        foreground: unsafe { GetForegroundWindow().0 as isize },
-    }));
-    HELD.store(if sent && down { expected } else { 0 }, Ordering::Release);
-    sent || !down
+fn conflict(key: u16) -> bool {
+    modifiers() & !key != 0
+        || pressed(VK_TAB)
+        || pressed(VK_ESCAPE)
+        || pressed(VK_LWIN)
+        || pressed(VK_RWIN)
+        || pressed(VK_LBUTTON)
+        || pressed(VK_RBUTTON)
+        || pressed(VK_MBUTTON)
 }
 
-fn send_edge(edge: Option<Edge>) -> bool {
-    EDGES.get().is_some_and(|(tx, thread)| unsafe {
-        let sent = tx.send(edge).is_ok();
-        if sent {
-            WAKE.store(true, Ordering::Release);
-            let _ = PostThreadMessageW(*thread, WM_NULL, WPARAM(0), LPARAM(0));
+static WHEEL_KEY: AtomicU16 = AtomicU16::new(0);
+static THREAD: AtomicU32 = AtomicU32::new(0);
+static DELTA: AtomicI32 = AtomicI32::new(0);
+
+pub fn take_input_wake() -> bool {
+    DELTA.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn wheel(info: &MSLLHOOKSTRUCT) -> bool {
+    let key = WHEEL_KEY.load(Ordering::Acquire);
+    if key == 0 || info.flags & LLMHF_INJECTED != 0 || !held(key) || conflict(key) {
+        return false;
+    }
+    let delta = (info.mouseData >> 16) as i16 as i32;
+    if DELTA.fetch_add(delta, Ordering::AcqRel) == 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                THREAD.load(Ordering::Relaxed),
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
-        sent
-    })
+    }
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,121 +168,163 @@ fn order(windows: &mut [Window], front: Window, recent: &[Window]) {
     });
 }
 
-struct Drag {
-    start: POINT,
-    front: Window,
-    session: Option<Session>,
-    recent: Vec<Window>,
+// Selection starts on the active window. Its immediate predecessor is
+// the only window to the left. Older windows extend to the right.
+fn arrange(windows: &mut [Window]) {
+    if windows.len() >= 2 {
+        windows.swap(0, 1);
+    }
+}
+
+fn position(dx: i32, step: f32, left: i32, right: i32, count: usize) -> f32 {
+    let remaining = count.saturating_sub(2);
+    if dx <= 0 || remaining == 0 {
+        return (1. + dx as f32 / step.min(left.max(1) as f32)).clamp(0., 1.);
+    }
+    let travel = right.max(1) as f32;
+    let first = step.min(if remaining > 1 { travel / 2. } else { travel });
+    if dx as f32 <= first || remaining == 1 {
+        return 1. + (dx as f32 / first).min(1.);
+    }
+    let rest = step.min((travel - first) / (remaining - 1) as f32);
+    2. + ((dx as f32 - first) / rest).min((remaining - 1) as f32)
+}
+
+#[derive(Default)]
+struct Wheel {
+    remainder: i32,
+}
+
+impl Wheel {
+    fn steps(&mut self, delta: i32) -> i32 {
+        self.remainder += delta;
+        let steps = self.remainder / 120;
+        self.remainder %= 120;
+        steps
+    }
 }
 
 struct Session {
     windows: Vec<Window>,
     preview: preview::Panel,
-    step: f32,
-    available: i32,
     fps: u32,
+    target: usize,
+    slide: motion::Tween,
+    started: Instant,
 }
 
-fn position(dx: i32, step: f32, available: i32, count: usize) -> f32 {
-    let last = count.saturating_sub(1) as f32;
-    let travel = available.max(1) as f32;
-    let first = step.min(if count > 2 { travel / 2. } else { travel });
-    // Reserve a predictable first switch, then fit the rest before the edge.
-    if dx as f32 <= first || count <= 2 {
-        return (dx as f32 / first).clamp(0., last);
+impl Session {
+    unsafe fn new(front: Window, start: POINT, recent: &[Window], cfg: &AppConfig) -> Option<Self> {
+        let mut windows = candidates(front, recent);
+        if windows.len() < 2 || windows.first() != Some(&front) {
+            return None;
+        }
+        arrange(&mut windows);
+        let preview = preview::Panel::new(start, &cfg.settings_window)?;
+        let fps = cfg
+            .frame_rate
+            .target_fps(frame_rate::screen_hz(preview.monitor));
+        Some(Self {
+            windows,
+            preview,
+            fps,
+            target: 1,
+            slide: motion::Tween::settled(1.),
+            started: Instant::now(),
+        })
     }
-    let rest = step.min((travel - first) / (last - 1.));
-    (1. + (dx as f32 - first) / rest).min(last)
-}
 
-impl Drag {
-    unsafe fn update(&mut self, at: POINT, release: bool, cfg: &AppConfig) -> bool {
-        let dx = self.start.x - at.x;
-        if GetForegroundWindow() != self.front.hwnd || pressed(VK_ESCAPE) {
-            return false;
-        }
-        if self.session.is_none() {
-            if dx <= GetSystemMetrics(SM_CXDRAG) || dx < (at.y - self.start.y).abs() {
-                return !release;
+    unsafe fn update(&mut self, start: POINT, dx: i32, steps: i32, mode: Trigger) {
+        let pos = match mode {
+            Trigger::Swipe => {
+                let pos = position(
+                    dx,
+                    180. * self.preview.scale,
+                    start.x - self.preview.screen.left,
+                    self.preview.screen.right - 1 - start.x,
+                    self.windows.len(),
+                );
+                self.target = pos.round() as usize;
+                pos
             }
-            let windows = candidates(self.front, &self.recent);
-            if windows.len() < 2 || windows.first() != Some(&self.front) {
-                return false;
+            Trigger::Scroll => {
+                let now = self.started.elapsed().as_secs_f64();
+                self.target =
+                    (self.target as i32 - steps).clamp(0, self.windows.len() as i32 - 1) as usize;
+                self.slide.retarget(
+                    self.target as f32,
+                    now,
+                    motion::SWITCH_SECS,
+                    motion::FEEDBACK,
+                );
+                if self.preview.reduced {
+                    self.target as f32
+                } else {
+                    self.slide.value(now)
+                }
             }
-            let Some(preview) = preview::Panel::new(self.start) else {
-                return false;
-            };
-            let fps = cfg
-                .frame_rate
-                .target_fps(frame_rate::screen_hz(preview.monitor));
-            let step = 180. * preview.scale;
-            let available = self.start.x - preview.screen_left;
-            self.session = Some(Session {
-                windows,
-                preview,
-                fps,
-                step,
-                available,
-            });
+        };
+        self.preview.show(&self.windows, pos, self.target);
+    }
+
+    unsafe fn finish(self, front: HWND) {
+        let selected = self.windows[self.target];
+        drop(self);
+        if selected.hwnd != front
+            && GetForegroundWindow() == front
+            && Window::eligible(selected.hwnd) == Some(selected)
+        {
+            dock::restore(selected.hwnd);
         }
-        let session = self.session.as_mut().unwrap();
-        let position = position(dx, session.step, session.available, session.windows.len());
-        if release {
-            let i = position.round() as usize;
-            let selected = session.windows[i];
-            if i != 0
-                && Window::eligible(selected.hwnd) == Some(selected)
-                && GetForegroundWindow() == self.front.hwnd
-            {
-                self.session = None;
-                dock::restore(selected.hwnd);
-            }
-            return false;
-        }
-        session.preview.show(&session.windows, position)
     }
 }
 
 #[derive(Default)]
 pub struct Manager {
-    trigger: u8,
-    rx: Option<Receiver<Option<Edge>>>,
-    drag: Option<Drag>,
+    binding: Option<(Trigger, u16)>,
+    start: Option<POINT>,
+    session: Option<Session>,
+    wheel: Wheel,
+    cancelled: bool,
     recent: Vec<Window>,
     last: HWND,
 }
 
 impl Manager {
+    fn reset(&mut self) {
+        self.start = None;
+        self.session = None;
+        self.wheel = Wheel::default();
+        self.cancelled = false;
+    }
+
     pub fn tick(&mut self, cfg: &AppConfig) -> Option<u32> {
-        let trigger = if cfg.window_swipe {
-            cfg.swipe_trigger as u8
-        } else {
-            0
-        };
-        if self.trigger != trigger {
-            if self.rx.is_none() {
-                let (tx, rx) = mpsc::channel();
-                let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-                EDGES.set((tx, thread)).ok()?;
-                self.rx = Some(rx);
+        let binding = cfg
+            .window_swipe
+            .then(|| (cfg.swipe_trigger, shortcut(&cfg.swipe_key)));
+        if self.binding != binding {
+            self.reset();
+            self.binding = binding;
+            WHEEL_KEY.store(0, Ordering::Release);
+            DELTA.store(0, Ordering::Release);
+            if binding.is_none() {
+                self.recent.clear();
+                self.last = HWND::default();
+            }
+            if let Some((Trigger::Scroll, key)) = binding {
+                THREAD.store(
+                    unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+                    Ordering::Release,
+                );
                 notch::hook::install();
+                WHEEL_KEY.store(key, Ordering::Release);
             }
-            self.drag = None;
-            self.recent.clear();
-            self.last = HWND::default();
-            self.trigger = trigger;
-            if let Some(rx) = &self.rx {
-                while rx.try_recv().is_ok() {}
-            }
-            ENABLED.store(trigger, Ordering::Release);
         }
-        if trigger == 0 {
-            return None;
-        }
+        let (mode, key) = binding?;
         unsafe {
             let hwnd = GetForegroundWindow();
-            if hwnd != self.last {
-                self.drag = None;
+            if self.last != hwnd {
+                self.cancelled |= self.start.is_some();
                 self.last = hwnd;
                 if let Some(front) = Window::eligible(hwnd) {
                     self.recent.retain(|w| w.hwnd != hwnd);
@@ -292,40 +332,49 @@ impl Manager {
                     self.recent.truncate(128);
                 }
             }
-            while let Ok(edge) = self.rx.as_ref()?.try_recv() {
-                let Some(edge) = edge else {
-                    self.drag = None;
-                    continue;
-                };
-                if edge.trigger != trigger {
-                    continue;
-                }
-                if hwnd.0 as isize != edge.foreground {
-                    self.drag = None;
-                    continue;
-                }
-                if edge.down {
-                    self.drag = Window::origin(hwnd).map(|front| Drag {
-                        start: edge.point,
-                        front,
-                        session: None,
-                        recent: self.recent.clone(),
-                    });
-                } else if let Some(mut drag) = self.drag.take() {
-                    drag.update(edge.point, true, cfg);
-                }
-            }
-            let drag = self.drag.as_mut()?;
-            let mut point = POINT::default();
-            if GetCursorPos(&mut point).is_err() || !drag.update(point, false, cfg) {
-                self.drag = None;
+            let delta = DELTA.swap(0, Ordering::AcqRel);
+            let down = held(key);
+            if !down && self.start.is_none() && delta == 0 {
+                self.cancelled = false;
                 return None;
             }
-            Some(
-                drag.session
-                    .as_ref()
-                    .map_or_else(|| frame_rate::target_fps(cfg), |s| s.fps),
-            )
+            let mut cursor = POINT::default();
+            if self.cancelled || conflict(key) || GetCursorPos(&mut cursor).is_err() {
+                self.reset();
+                self.cancelled = down;
+                return None;
+            }
+            let start = *self.start.get_or_insert(cursor);
+            let dx = cursor.x - start.x;
+            let steps = self.wheel.steps(delta);
+            if self.session.is_none() {
+                let deliberate = match mode {
+                    Trigger::Swipe => {
+                        dx.abs() > (cursor.y - start.y).abs()
+                            && (dx.abs() >= GetSystemMetrics(SM_CXDRAG).max(24)
+                                || preview::at_edge(start, cursor.x))
+                    }
+                    Trigger::Scroll => steps != 0,
+                };
+                if deliberate {
+                    self.session = Window::origin(hwnd)
+                        .and_then(|front| Session::new(front, start, &self.recent, cfg));
+                    if self.session.is_none() {
+                        self.cancelled = down;
+                    }
+                }
+            }
+            if let Some(session) = &mut self.session {
+                session.update(start, dx, steps, mode);
+            }
+            if !down {
+                if let Some(session) = self.session.take() {
+                    session.finish(hwnd);
+                }
+                self.reset();
+                return None;
+            }
+            self.session.as_ref().map(|s| s.fps)
         }
     }
 }
@@ -335,36 +384,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missed_release_recovers_and_disabled_gesture_consumes_its_own_release() {
-        let (tx, rx) = mpsc::channel();
-        let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        assert!(EDGES.set((tx, thread)).is_ok());
-        let back = MSLLHOOKSTRUCT {
-            mouseData: 1 << 16,
-            ..Default::default()
-        };
-        ENABLED.store(Trigger::Back as u8, Ordering::Release);
-        assert!(!button(WM_XBUTTONDOWN, &back, || true));
-        assert!(button(WM_XBUTTONDOWN, &back, || false));
-        assert!(button(WM_XBUTTONDOWN, &back, || false));
-        ENABLED.store(0, Ordering::Release);
-        assert!(button(WM_XBUTTONUP, &back, || false));
-        assert!(!button(WM_XBUTTONDOWN, &back, || false));
-        assert!(!button(WM_XBUTTONUP, &back, || false));
-        let events: Vec<_> = rx.try_iter().map(|edge| edge.map(|e| e.down)).collect();
-        assert_eq!(events, [Some(true), None, Some(true), Some(false)]);
+    fn wheel_accumulates_high_resolution_input_and_reverses() {
+        let mut wheel = Wheel::default();
+        assert_eq!(
+            [30, 60, 30, -240, 120].map(|x| wheel.steps(x)),
+            [0, 0, 1, -2, 1]
+        );
     }
 
     #[test]
     fn gesture_defaults_are_opt_in_and_preserve_navigation() {
         let cfg = AppConfig::default();
         assert!(!cfg.window_swipe);
-        assert_eq!(cfg.swipe_trigger, Trigger::AltLeft);
-        assert_eq!(binding(WM_LBUTTONDOWN, 0, false), None);
-        assert_eq!(binding(WM_LBUTTONDOWN, 0, true), Some(Trigger::AltLeft));
-        assert_eq!(binding(WM_LBUTTONUP, 0, false), Some(Trigger::AltLeft));
-        assert_eq!(binding(WM_XBUTTONDOWN, 1, false), Some(Trigger::Back));
-        assert_eq!(binding(WM_XBUTTONUP, 2, false), Some(Trigger::Forward));
+        assert_eq!(cfg.swipe_trigger, Trigger::Swipe);
+        assert_eq!(shortcut(&cfg.swipe_key), ALT);
+        assert_eq!(shortcut("Ctrl + Shift"), CTRL | SHIFT);
+        assert_eq!(shortcut("F9"), VK_F9.0);
+        assert_eq!(custom_key("Escape"), None);
+        assert_eq!(custom_key("Tab"), None);
     }
 
     #[test]
@@ -379,34 +416,51 @@ mod tests {
     }
 
     #[test]
-    fn all_windows_are_reachable_from_a_short_run_up() {
-        assert_eq!(position(0, 180., 240, 11), 0.);
-        assert_eq!(position(120, 180., 240, 11), 1.);
-        assert_eq!(position(240, 180., 240, 11), 10.);
-        assert_eq!(position(0, 180., 0, 2), 0.);
+    fn windows_start_with_recent_left_and_current_centered() {
+        let w = |n: usize| Window {
+            hwnd: HWND(n as _),
+            pid: 9,
+        };
+        let mut windows = [w(1), w(2), w(3), w(4)];
+        arrange(&mut windows);
+        assert_eq!(windows, [w(2), w(1), w(3), w(4)]);
+        assert_eq!(position(-60, 180., 60, 240, 11), 0.);
+        assert_eq!(position(0, 180., 60, 240, 11), 1.);
+        assert_eq!(position(240, 180., 60, 240, 11), 10.);
+        assert_eq!(position(180, 180., 60, 240, 2), 1.);
     }
 
     #[test]
-    fn old_settings_load_disabled_and_side_button_round_trips() {
+    fn legacy_settings_load_without_losing_preferences() {
         let mut json = serde_json::to_value(AppConfig::default()).unwrap();
+        json.as_object_mut().unwrap().remove("swipe_key");
         json.as_object_mut().unwrap().remove("window_swipe");
         json.as_object_mut().unwrap().remove("swipe_trigger");
-        let mut cfg: AppConfig = serde_json::from_value(json).unwrap();
-        assert!(!cfg.window_swipe);
-        assert_eq!(cfg.swipe_trigger, Trigger::AltLeft);
-        cfg.window_swipe = true;
-        cfg.swipe_trigger = Trigger::Forward;
-        let read: AppConfig = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
-        assert!(read.window_swipe);
-        assert_eq!(read.swipe_trigger, Trigger::Forward);
+        let legacy: AppConfig = serde_json::from_value(json.clone()).unwrap();
+        assert!(!legacy.window_swipe);
+        assert_eq!(legacy.swipe_key, "Alt");
+        assert_eq!(legacy.swipe_trigger, Trigger::Swipe);
+        json["window_swipe"] = true.into();
+        for old in ["AltLeft", "Back", "Forward"] {
+            json["swipe_trigger"] = old.into();
+            let cfg: AppConfig = serde_json::from_value(json.clone()).unwrap();
+            assert!(cfg.window_swipe);
+            assert_eq!(cfg.swipe_key, "Alt");
+            assert_eq!(cfg.swipe_trigger, Trigger::Swipe);
+        }
+        json["swipe_trigger"] = "Scroll".into();
+        json["swipe_key"] = "F8".into();
+        let cfg: AppConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(cfg.swipe_trigger, Trigger::Scroll);
+        assert_eq!(cfg.swipe_key, "F8");
     }
 
     #[test]
     fn slide_is_reversible_and_bounded() {
-        let path = [0, 85, 120, 225, 800, 361, 90, 15, -125];
+        let path = [0, -110, -200, 0, 120, 225, 800, 361, 90, 15, -125];
         assert_eq!(
-            path.map(|x| position(x, 200., 900, 4).round() as usize),
-            [0, 0, 1, 1, 3, 2, 0, 0, 0]
+            path.map(|x| position(x, 200., 900, 900, 4).round() as usize),
+            [1, 0, 0, 1, 2, 2, 3, 3, 1, 1, 0]
         );
     }
 }

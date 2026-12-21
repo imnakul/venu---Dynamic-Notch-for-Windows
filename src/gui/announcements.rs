@@ -126,8 +126,8 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     id:"window-swipe",
     version:"",
     date:"",
-    title:"Swipe through recent windows",
-    body:"Turn on Window Swipe and drag left with Alt and the left mouse button or a chosen side button. Preview open and minimized windows across screens. Release to switch or drag back to cancel.",
+    title:"Swipe or scroll through recent windows",
+    body:"Hold Alt or a key you choose, then move the mouse or scroll to browse previews across screens. Move left or scroll up for the last window. Release the key to switch or press Esc to cancel.",
     action:"Set up Window Swipe",
     target:ControlId("settings.features.window_swipe"),
 },Announcement {

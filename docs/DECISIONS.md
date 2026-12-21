@@ -2,6 +2,12 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-21 — Window Swipe controls and previews
+
+- Replace the side-button assignments and left drag with a held key plus mouse movement or scrolling. Default to Alt and leave normal clicks and Back and Forward navigation available.
+- Center the current window, put the most recent one to its left and older ones to its right. Give the selected preview more space and the Settings accent border so the destination is clear before release.
+- Track discovery separately so people who have seen Dock and Control Center still see the New badge for Window Swipe.
+
 ## 2026-12-20 — Window Swipe
 
 - Keep the slide exclusive to a deliberate swipe. Ordinary Dock switches, Genie and Alt + Tab retain their current behavior.

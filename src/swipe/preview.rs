@@ -1,4 +1,4 @@
-//! One non-activating preview surface. Windows composites the two visible
+//! One non-activating preview surface. Windows composites the visible
 //! windows directly. No desktop capture, pixel copies or image cache.
 use super::Window;
 use windows::{
@@ -23,6 +23,8 @@ impl Drop for Thumbnail {
 struct Slide {
     index: usize,
     image: Option<(Thumbnail, SIZE)>,
+    title: Vec<u16>,
+    rect: RECT,
 }
 
 impl Slide {
@@ -37,10 +39,35 @@ impl Slide {
             let size = DwmQueryThumbnailSourceSize(handle.0).ok()?;
             (size.cx > 0 && size.cy > 0).then_some((handle, size))
         })();
-        Self { index, image }
+        let Window { hwnd, pid } = window;
+        let name = if pid == 0 {
+            "Desktop".to_owned()
+        } else if pid == std::process::id() {
+            "Venu Settings".to_owned()
+        } else {
+            let mut buf = [0; 256];
+            let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+            let title = String::from_utf16_lossy(&buf[..n]);
+            if title.is_empty() {
+                "Window unavailable".into()
+            } else if IsIconic(hwnd).as_bool() {
+                format!("Minimized   ·   {title}")
+            } else {
+                title
+            }
+        };
+        Self {
+            index,
+            image,
+            title: name.encode_utf16().collect(),
+            rect: RECT::default(),
+        }
     }
 
-    unsafe fn place(&mut self, viewport: RECT, offset: i32) {
+    unsafe fn place(&mut self, viewport: RECT, pos: f32) {
+        let distance = self.index as f32 - pos;
+        let (card, emphasis) = layout(viewport, distance);
+        self.rect = card;
         let Some((thumb, size)) = &self.image else {
             return;
         };
@@ -48,29 +75,51 @@ impl Slide {
             dwFlags: DWM_TNP_VISIBLE,
             ..Default::default()
         };
-        if let Some((src, dst)) = fit(viewport, *size, offset) {
+        if let Some((src, dst)) = fit(card, viewport, *size) {
+            self.rect = dst;
             props.dwFlags |= DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY;
             props.rcDestination = dst;
             props.rcSource = src;
-            props.opacity = 255;
+            props.opacity = (156. + 99. * emphasis).round() as u8;
             props.fVisible = TRUE;
         }
         if DwmUpdateThumbnailProperties(thumb.0, &props).is_err() {
             self.image = None;
+            self.rect = card;
         }
     }
 }
 
-// Clip the source by exactly the fraction that slid outside the panel.
-// Clamping only the destination would stretch the window as it leaves.
-fn fit(view: RECT, size: SIZE, offset: i32) -> Option<(RECT, RECT)> {
-    let w = view.right - view.left;
-    let h = view.bottom - view.top;
+// Adjacent cards trade the same amount of width. The gap stays constant
+// even halfway through a reversal. The two outer cards peek in at the edges.
+fn layout(view: RECT, distance: f32) -> (RECT, f32) {
+    let strength = (1. - distance.abs()).max(0.);
+    let width = (view.right - view.left) as f32;
+    let height = (view.bottom - view.top) as f32;
+    let x = (view.left + view.right) as f32 * 0.5 + width * 0.365 * distance;
+    let y = (view.top + view.bottom) as f32 * 0.5;
+    let half_w = width * (0.12 + 0.11 * strength);
+    let half_h = height * (0.28 + 0.22 * strength);
+    (
+        RECT {
+            left: (x - half_w).round() as i32,
+            right: (x + half_w).round() as i32,
+            top: (y - half_h).round() as i32,
+            bottom: (y + half_h).round() as i32,
+        },
+        strength,
+    )
+}
+
+// Crop a thumbnail as it crosses the panel edge, preserving its aspect.
+fn fit(card: RECT, view: RECT, size: SIZE) -> Option<(RECT, RECT)> {
+    let w = card.right - card.left;
+    let h = card.bottom - card.top;
     let ratio = (w as f32 / size.cx as f32).min(h as f32 / size.cy as f32);
     let width = (size.cx as f32 * ratio).round() as i32;
     let height = (size.cy as f32 * ratio).round() as i32;
-    let x = view.left + (w - width) / 2 + offset;
-    let y = view.top + (h - height) / 2;
+    let x = card.left + (w - width) / 2;
+    let y = card.top + (h - height) / 2;
     let dst = RECT {
         left: x.max(view.left),
         top: y,
@@ -90,29 +139,141 @@ fn fit(view: RECT, size: SIZE, offset: i32) -> Option<(RECT, RECT)> {
     (src.right > src.left).then_some((src, dst))
 }
 
+struct Paint {
+    font: HFONT,
+    accent: COLORREF,
+    unit: i32,
+    selected: usize,
+    slides: Vec<Slide>,
+}
+
+impl Paint {
+    unsafe fn new(unit: i32, accent: [f32; 4]) -> Self {
+        let [r, g, b, _] = accent.map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
+        let font = CreateFontW(
+            -unit * 5 / 4,
+            0,
+            0,
+            0,
+            FW_SEMIBOLD.0 as i32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            w!("Segoe UI"),
+        );
+        Self {
+            font,
+            accent: COLORREF(r | g << 8 | b << 16),
+            unit,
+            selected: 0,
+            slides: Vec::with_capacity(4),
+        }
+    }
+
+    unsafe fn draw(&self, dc: HDC) {
+        let old = SelectObject(dc, self.font);
+        SetBkMode(dc, TRANSPARENT);
+        for slide in &self.slides {
+            let r = slide.rect;
+            let active = slide.index == self.selected;
+            let stroke = if active {
+                self.accent
+            } else {
+                COLORREF(0x40373b)
+            };
+            let edge = (self.unit / 4).max(2);
+            let radius = self.unit;
+            let outer = CreateSolidBrush(stroke);
+            let inner = CreateSolidBrush(COLORREF(0x2b2326));
+            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let brush = SelectObject(dc, outer);
+            let pad = if active { edge + 2 } else { 2 };
+            let _ = RoundRect(
+                dc,
+                r.left - pad,
+                r.top - pad,
+                r.right + pad + 1,
+                r.bottom + pad + 1,
+                radius,
+                radius,
+            );
+            SelectObject(dc, inner);
+            let _ = RoundRect(
+                dc,
+                r.left - 1,
+                r.top - 1,
+                r.right + 2,
+                r.bottom + 2,
+                radius,
+                radius,
+            );
+            SelectObject(dc, brush);
+            SelectObject(dc, pen);
+            let _ = DeleteObject(outer);
+            let _ = DeleteObject(inner);
+            let mut label = if slide.image.is_none() {
+                r
+            } else {
+                RECT {
+                    left: r.left,
+                    right: r.right,
+                    top: r.bottom + edge,
+                    bottom: r.bottom + self.unit * 4,
+                }
+            };
+            SetTextColor(
+                dc,
+                if active {
+                    COLORREF(0xfff5f7)
+                } else {
+                    COLORREF(0xc1b6ba)
+                },
+            );
+            let mut buf = [0; 300];
+            let len = slide.title.len().min(buf.len());
+            buf[..len].copy_from_slice(&slide.title[..len]);
+            DrawTextW(
+                dc,
+                &mut buf[..len],
+                &mut label,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+        SelectObject(dc, old);
+    }
+}
+
 pub(super) struct Panel {
     hwnd: HWND,
     viewport: RECT,
     pub monitor: usize,
-    pub screen_left: i32,
+    pub screen: RECT,
     pub scale: f32,
-    reduced: bool,
+    pub reduced: bool,
+    paint: Box<Paint>,
     last: Option<f32>,
-    slides: Vec<Slide>,
 }
 
 impl Drop for Panel {
     fn drop(&mut self) {
-        self.slides.clear();
         unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            self.paint.slides.clear();
+            let _ = DeleteObject(self.paint.font);
             let _ = DestroyWindow(self.hwnd);
         }
     }
 }
 
 fn bounds(work: RECT) -> RECT {
-    let mx = (work.right - work.left) / 9;
-    let my = (work.bottom - work.top) / 9;
+    let mx = (work.right - work.left) / 24;
+    let h = work.bottom - work.top;
+    let my = (h - (h * 2 / 3).min((work.right - work.left) * 3 / 10 + 60)) / 2;
     RECT {
         left: work.left + mx,
         top: work.top + my,
@@ -121,8 +282,20 @@ fn bounds(work: RECT) -> RECT {
     }
 }
 
+pub(super) unsafe fn at_edge(start: POINT, x: i32) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    GetMonitorInfoW(MonitorFromPoint(start, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+        && (x <= info.rcMonitor.left || x >= info.rcMonitor.right - 1)
+}
+
 impl Panel {
-    pub unsafe fn new(start: POINT) -> Option<Self> {
+    pub unsafe fn new(
+        start: POINT,
+        settings: &crate::config::SettingsWindowConfig,
+    ) -> Option<Self> {
         let screen = MonitorFromPoint(start, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -145,8 +318,8 @@ impl Panel {
         let viewport = RECT {
             left: inset,
             right: width - inset,
-            top: inset,
-            bottom: height - inset * 4,
+            top: inset * 2,
+            bottom: height - inset * 5,
         };
         if viewport.bottom <= viewport.top || viewport.right <= viewport.left {
             return None;
@@ -185,82 +358,48 @@ impl Panel {
             hwnd,
             viewport,
             monitor,
-            screen_left: info.rcMonitor.left,
+            screen: info.rcMonitor,
             scale,
-            reduced: crate::gui::motion::system_reduced(),
+            reduced: settings.reduce_motion || crate::gui::motion::system_reduced(),
+            paint: Box::new(Paint::new(inset, settings.accent)),
             last: None,
-            slides: Vec::with_capacity(2),
         })
     }
 
-    pub unsafe fn show(&mut self, windows: &[Window], position: f32) -> bool {
-        let selected = position.round() as usize;
+    pub unsafe fn show(&mut self, windows: &[Window], position: f32, selected: usize) -> bool {
         let pos = if self.reduced {
             selected as f32
         } else {
-            position
+            // Keep a rapid wheel destination visible even when more than one
+            // notch arrived before this frame. Release always commits the outline.
+            position.clamp(selected as f32 - 1., selected as f32 + 1.)
         };
-        if self.last == Some(pos) {
+        if self.last == Some(pos) && self.paint.selected == selected {
             return true;
         }
-        let first = pos.floor() as usize;
-        let last = pos.ceil() as usize;
-        self.slides.retain(|s| (first..=last).contains(&s.index));
-        let stride = self.viewport.right;
+        let first = (pos.floor() as usize).saturating_sub(1);
+        let last = (pos.ceil() as usize + 1).min(windows.len() - 1);
+        // A Win32 call can synchronously dispatch paint while changing slides.
+        // Reattach the immutable state only after the layout is complete.
+        SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+        let p = &mut self.paint;
+        p.selected = selected;
+        p.slides.retain(|s| (first..=last).contains(&s.index));
         for (index, &window) in windows.iter().enumerate().take(last + 1).skip(first) {
-            if !self.slides.iter().any(|s| s.index == index) {
-                self.slides.push(Slide::new(self.hwnd, window, index));
+            if !p.slides.iter().any(|s| s.index == index) {
+                p.slides.push(Slide::new(self.hwnd, window, index));
             }
         }
-        for slide in &mut self.slides {
-            slide.place(
-                self.viewport,
-                ((slide.index as f32 - pos) * stride as f32).round() as i32,
-            );
+        for slide in &mut p.slides {
+            slide.place(self.viewport, pos);
         }
-        let missing = self
-            .slides
-            .iter()
-            .any(|s| s.index == selected && s.image.is_none());
-        if self.last.map(|p| p.round() as usize) != Some(selected)
-            || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != missing as isize
-        {
-            let Window { hwnd, pid } = windows[selected];
-            let title = if pid == 0 {
-                "Desktop".to_owned()
-            } else if pid == std::process::id() {
-                // The Settings thread can be waiting for the config lock.
-                "Venu Settings".to_owned()
-            } else {
-                let mut buf = [0; 256];
-                let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
-                String::from_utf16_lossy(&buf[..n])
-            };
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, missing as isize);
-            let status = if pid == 0 {
-                ""
-            } else if missing {
-                "Preview unavailable   ·   "
-            } else if IsIconic(hwnd).as_bool() {
-                "Minimized   ·   "
-            } else {
-                ""
-            };
-            let caption = format!(
-                "{} / {}     {}{}\0",
-                selected + 1,
-                windows.len(),
-                status,
-                title
-            );
-            let text: Vec<u16> = caption.encode_utf16().collect();
-            let _ = SetWindowTextW(self.hwnd, windows::core::PCWSTR(text.as_ptr()));
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
+        // Stable address for synchronous paint on this thread. Cleared before destruction.
+        SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, (&**p as *const Paint) as isize);
+        let _ = InvalidateRect(self.hwnd, None, false);
         if self.last.is_none() {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            let _ = UpdateWindow(self.hwnd);
         }
+        let _ = UpdateWindow(self.hwnd);
         self.last = Some(pos);
         true
     }
@@ -279,41 +418,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             let brush = CreateSolidBrush(COLORREF(0x271e20));
             FillRect(dc, &rect, brush);
             let _ = DeleteObject(brush);
-            let mut caption = [0; 350];
-            let n = GetWindowTextW(hwnd, &mut caption).max(0) as usize;
-            let unit = (GetDpiForWindow(hwnd) as f32 / 96. * 12.).round() as i32;
-            if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 {
-                rect.top = rect.bottom - unit * 4;
+            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Paint;
+            if let Some(data) = state.as_ref() {
+                data.draw(dc);
             }
-            rect.left += unit * 2;
-            rect.right -= unit * 2;
-            let font = CreateFontW(
-                -unit * 5 / 4,
-                0,
-                0,
-                0,
-                FW_SEMIBOLD.0 as i32,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                w!("Segoe UI"),
-            );
-            let old = SelectObject(dc, font);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0xfff5f7));
-            DrawTextW(
-                dc,
-                &mut caption[..n],
-                &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-            SelectObject(dc, old);
-            let _ = DeleteObject(font);
             let _ = EndPaint(hwnd, &paint);
             return LRESULT(0);
         }
@@ -327,14 +435,14 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "uses two disposable offscreen windows on a Windows desktop"]
+    #[ignore = "uses four disposable offscreen windows on a Windows desktop"]
     fn swipe_preview_probe() {
         use std::time::{Duration, Instant};
         use windows::core::HSTRING;
         unsafe {
             if std::env::var_os("VENU_SWIPE_TEST_CHILD").is_some() {
                 let mut handles = Vec::new();
-                for i in 0..2 {
+                for i in 0..4 {
                     let name =
                         HSTRING::from(format!("Venu swipe probe {}-{i}", std::process::id()));
                     let hwnd = CreateWindowExW(
@@ -354,7 +462,7 @@ mod tests {
                     .unwrap();
                     let _ = ShowWindow(
                         hwnd,
-                        if i == 0 {
+                        if i != 1 {
                             SW_SHOWNOACTIVATE
                         } else {
                             SW_SHOWMINNOACTIVE
@@ -380,7 +488,7 @@ mod tests {
                 .spawn()
                 .unwrap();
             let start = Instant::now();
-            let windows = [0, 1].map(|i| {
+            let windows = [0, 1, 2, 3].map(|i| {
                 let name = HSTRING::from(format!("Venu swipe probe {}-{i}", child.id()));
                 loop {
                     if let Ok(h) = FindWindowW(w!("STATIC"), &name) {
@@ -404,12 +512,12 @@ mod tests {
             assert_eq!(original[0].left, -24000);
             assert!(IsIconic(windows[1].hwnd).as_bool());
             let list = super::super::candidates(windows[0], &windows);
-            assert_eq!(&list[..2], &windows);
+            assert_eq!(&list[..4], &windows);
             let desktop = Window::origin(GetShellWindow()).unwrap();
             assert_eq!(desktop.pid, 0);
             let from_desktop = super::super::candidates(desktop, &windows);
             assert_eq!(&from_desktop[..3], &[desktop, windows[0], windows[1]]);
-            let mut panel = Panel::new(POINT::default()).unwrap();
+            let mut panel = Panel::new(POINT::default(), &Default::default()).unwrap();
             SetWindowPos(
                 panel.hwnd,
                 None,
@@ -421,23 +529,71 @@ mod tests {
             )
             .unwrap();
             panel.reduced = false;
-            for position in [0., 0.25, 0.5, 0.75, 1., 0.75, 0.] {
-                assert!(panel.show(&windows, position));
-                assert_eq!(
-                    panel.slides.len(),
-                    if position.fract() == 0. { 1 } else { 2 }
-                );
-                assert!(panel.slides.iter().all(|s| s.image.is_some()));
+            assert!(at_edge(POINT::default(), panel.screen.left));
+            assert!(at_edge(POINT::default(), panel.screen.right - 1));
+            panel.show(&windows, 1., 1);
+            // Inspect the actual paint output in memory, without capturing
+            // the desktop or storing any image.
+            let dc = GetDC(panel.hwnd);
+            let scratch = CreateCompatibleDC(dc);
+            let bitmap = CreateCompatibleBitmap(dc, panel.viewport.right, panel.viewport.bottom);
+            let old = SelectObject(scratch, bitmap);
+            panel.paint.draw(scratch);
+            for slide in &panel.paint.slides {
+                let rect = slide.rect;
+                let pixel = GetPixel(scratch, rect.left - 2, (rect.top + rect.bottom) / 2);
+                assert_eq!(pixel == panel.paint.accent, slide.index == 1);
+            }
+            SelectObject(scratch, old);
+            let _ = DeleteObject(bitmap);
+            let _ = DeleteDC(scratch);
+            ReleaseDC(panel.hwnd, dc);
+            for position in [1., 0.75, 0.5, 0.25, 0., 1., 1.25, 1.5, 2., 3., 1., 0.] {
+                assert!(panel.show(&windows, position, position.round() as usize));
+                let expected = match position {
+                    0. | 3. => 2,
+                    p if p > 1. && p < 2. => 4,
+                    _ => 3,
+                };
+                assert_eq!(panel.paint.slides.len(), expected);
+                assert!(panel.paint.slides.iter().all(|s| s.image.is_some()));
+                assert_eq!(panel.paint.selected, position.round() as usize);
                 assert_eq!(GetForegroundWindow(), before);
                 assert_eq!(windows.map(rect), original);
             }
-            panel.slides[0].image = None;
-            assert!(panel.show(&windows, 0.1));
-            assert_eq!(GetWindowLongPtrW(panel.hwnd, GWLP_USERDATA), 1);
+            // Reversing before the animation moves must still update the border.
+            for target in [0, 2, 3, 1] {
+                panel.show(&windows, 1., target);
+                assert_eq!(panel.paint.selected, target);
+                assert!(panel.paint.slides.iter().any(|s| s.index == target));
+                assert!((panel.last.unwrap() - target as f32).abs() <= 1.);
+            }
+            let mut samples = Vec::new();
+            for i in 0..120 {
+                let frame = Instant::now();
+                panel.show(&windows, 1. + i as f32 / 120., 2);
+                samples.push(frame.elapsed());
+            }
+            samples.sort();
+            eprintln!(
+                "Offscreen preview submissions, median {:?}, p95 {:?}",
+                samples[60], samples[114]
+            );
+            panel.show(&windows, 0., 0);
+            panel
+                .paint
+                .slides
+                .iter_mut()
+                .find(|s| s.index == 0)
+                .unwrap()
+                .image = None;
+            assert!(panel.show(&windows, 0.1, 0));
+            let fallback = panel.paint.slides.iter().find(|s| s.index == 0).unwrap();
+            assert!(fallback.image.is_none() && !fallback.title.is_empty());
             panel.reduced = true;
-            assert!(panel.show(&windows, 0.65));
-            assert_eq!(panel.slides.len(), 1);
-            assert_eq!(panel.slides[0].index, 1);
+            assert!(panel.show(&windows, 0.65, 1));
+            assert_eq!(panel.last, Some(1.));
+            assert_eq!(panel.paint.selected, 1);
             let popup = panel.hwnd;
             drop(panel);
             assert!(!IsWindow(popup).as_bool());
@@ -472,8 +628,19 @@ mod tests {
             bottom: 610,
         };
         let size = SIZE { cx: 2000, cy: 1000 };
-        let (left, a) = fit(view, size, -250).unwrap();
-        let (right, b) = fit(view, size, 750).unwrap();
+        let moved = |x| {
+            fit(
+                RECT {
+                    left: view.left + x,
+                    right: view.right + x,
+                    ..view
+                },
+                view,
+                size,
+            )
+        };
+        let (left, a) = moved(-250).unwrap();
+        let (right, b) = moved(750).unwrap();
         assert_eq!(
             (left.left, left.right, a.left, a.right),
             (500, 2000, 10, 760)
@@ -483,6 +650,29 @@ mod tests {
             (0, 500, 760, 1010)
         );
         assert_eq!((a.top, a.bottom), (60, 560));
-        assert!(fit(view, size, -1000).is_none());
+        assert!(moved(-1000).is_none());
+    }
+
+    #[test]
+    fn center_grows_and_neighbours_stay_separate_throughout_a_slide() {
+        let v = RECT {
+            left: 0,
+            top: 0,
+            right: 2000,
+            bottom: 600,
+        };
+        let width = |r: RECT| r.right - r.left;
+        let center = layout(v, 0.).0;
+        let left = layout(v, -1.).0;
+        let right = layout(v, 1.).0;
+        assert!(left.left >= 0 && right.right <= v.right);
+        assert!(width(center) > width(left) && width(left) == width(right));
+        for step in 0..=100 {
+            let p = step as f32 / 100.;
+            let a = layout(v, -p).0;
+            let b = layout(v, 1. - p).0;
+            assert!(a.right < b.left);
+            assert!((width(a) + width(b) - width(center) - width(left)).abs() <= 2);
+        }
     }
 }

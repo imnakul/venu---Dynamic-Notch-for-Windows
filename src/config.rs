@@ -307,6 +307,7 @@ pub struct SettingsWindowConfig {
     pub last_news_version: String,
     /// First visit to the Dock and Control Center switches.
     pub dock_features_seen: bool,
+    pub window_swipe_seen: bool,
     /// Whether the layout has ever been switched. Until it has, a small
     /// "New" badge points at the switcher in the title bar.
     pub view_switch_tried: bool,
@@ -334,6 +335,7 @@ impl Default for SettingsWindowConfig {
             read_announcement_ids: Vec::new(),
             last_news_version: String::new(),
             dock_features_seen: false,
+            window_swipe_seen: false,
             view_switch_tried: false,
         }
     }
@@ -2313,6 +2315,12 @@ pub struct AppConfig {
     pub window_swipe: bool,
     #[serde(default)]
     pub swipe_trigger: crate::swipe::Trigger,
+    #[serde(default = "default_swipe_key")]
+    pub swipe_key: String,
+}
+
+fn default_swipe_key() -> String {
+    "Alt".into()
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2350,6 +2358,7 @@ impl Default for AppConfig {
             control_center: false,
             window_swipe: false,
             swipe_trigger: Default::default(),
+            swipe_key: default_swipe_key(),
         }
     }
 }

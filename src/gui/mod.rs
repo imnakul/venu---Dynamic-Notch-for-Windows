@@ -1117,7 +1117,10 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 impl SettingsApp {
     pub(super) fn show_feature_badges(ctx: &egui::Context, cfg: &AppConfig) -> bool {
-        !cfg.settings_window.dock_features_seen || slots::NEW_SWITCHES.get(ctx).is_some()
+        !cfg.settings_window.dock_features_seen
+            || slots::NEW_SWITCHES.get(ctx).is_some()
+            || !cfg.settings_window.window_swipe_seen
+            || slots::NEW_SWIPE.get(ctx).is_some()
     }
 
     /// `on_screen` is false when Venu was started into the tray, which is what
@@ -2185,8 +2188,21 @@ impl SettingsApp {
                     });
             });
 
-        // Keep the pills on both switches for the entire first visit, including
-        // while scrolling. Only acknowledge once the last switch is in view.
+        if slots::SWIPE_RECORDING.take(ctx).is_none()
+            && self.recording_hotkey == Some(Self::SWIPE_KEY)
+        {
+            self.recording_hotkey = None;
+        }
+        // Acknowledge each release's switches independently, only once visible.
+        match slots::SWIPE_IN_VIEW.take(ctx) {
+            Some(true) if self.on_screen && !self.news_open && self.finder.is_none() => {
+                slots::NEW_SWIPE.set(ctx, ());
+                config_changed |= !cfg_guard.settings_window.window_swipe_seen;
+                cfg_guard.settings_window.window_swipe_seen = true;
+            }
+            None if slots::NEW_SWIPE.take(ctx).is_some() => ctx.request_repaint(),
+            _ => {}
+        }
         match slots::SWITCHES_IN_VIEW.take(ctx) {
             Some(true) if self.on_screen && !self.news_open && self.finder.is_none() => {
                 slots::NEW_SWITCHES.set(ctx, ());

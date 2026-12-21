@@ -2675,6 +2675,23 @@ fn dock_alone_keeps_on_screen_heading() {
 }
 
 #[test]
+fn swipe_badge_is_new_even_after_dock_features_were_seen() {
+    let mut cfg = AppConfig::default();
+    cfg.settings_window.dock_features_seen = true;
+    assert!(SettingsApp::show_feature_badges(
+        &egui::Context::default(),
+        &cfg
+    ));
+    let labels = texts_of(&mut cfg, SettingsApp::tab_settings_features);
+    assert_eq!(labels.iter().filter(|s| *s == "New").count(), 1);
+    cfg.settings_window.window_swipe_seen = true;
+    assert!(!SettingsApp::show_feature_badges(
+        &egui::Context::default(),
+        &cfg
+    ));
+}
+
+#[test]
 fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     let mut cfg = AppConfig::default();
     cfg.notch.enabled = false;
@@ -2682,14 +2699,17 @@ fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
     let page = SettingsApp::tab_settings_features;
     let off = texts_of(&mut cfg, page);
     assert!(off.iter().any(|t| t == "Window Swipe"));
-    assert!(!off.iter().any(|t| t == "Swipe shortcut"));
+    assert!(!off.iter().any(|t| t == "Mouse gesture" || t == "Hold key"));
     cfg.window_swipe = true;
-    assert!(texts_of(&mut cfg, page)
-        .iter()
-        .any(|t| t == "Alt + left drag"));
-    cfg.swipe_trigger = crate::swipe::Trigger::Back;
+    let labels = texts_of(&mut cfg, page);
+    assert!(labels.iter().any(|t| t == "Alt"));
+    assert!(labels.iter().any(|t| t == "Swipe mouse"));
+    cfg.swipe_trigger = crate::swipe::Trigger::Scroll;
+    cfg.swipe_key = "F8".into();
     let on = texts_of(&mut cfg, page);
-    assert!(on.iter().any(|t| t.contains("Back or Forward")));
+    assert!(on.iter().any(|t| t == "Scroll mouse"));
+    assert!(on.iter().any(|t| t == "F8"));
+    assert!(on.iter().any(|t| t.contains("type this key")));
     assert!(!cfg.notch.enabled && !cfg.dock.enabled);
 }
 
@@ -2764,8 +2784,8 @@ fn installation_news_and_feature_badges_are_independent_of_card_reads() {
     assert!(switches.iter().any(|s| s == "Control Center"));
     assert_eq!(
         count(switches),
-        4,
-        "all four badges stay in place during the first visit"
+        5,
+        "all five badges stay in place during the first visit"
     );
     assert!(cfg.read().settings_window.dock_features_seen);
     app.active = 0;
@@ -2782,6 +2802,7 @@ fn installation_news_and_feature_badges_are_independent_of_card_reads() {
     assert_eq!(loaded.settings_window.read_announcement_ids, ["future-id"]);
     assert!(!loaded.settings_window.news_due());
     assert!(loaded.settings_window.dock_features_seen);
+    assert!(loaded.settings_window.window_swipe_seen);
     loaded.settings_window.last_news_version = "previous".into();
     assert!(loaded.settings_window.news_due());
 }

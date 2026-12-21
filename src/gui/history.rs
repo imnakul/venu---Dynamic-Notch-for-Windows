@@ -20,6 +20,7 @@ const EXCLUDED: &[&[&str]] = &[
     &["settings_window", "read_announcement_ids"],
     &["settings_window", "last_news_version"],
     &["settings_window", "dock_features_seen"],
+    &["settings_window", "window_swipe_seen"],
     &["launch_on_startup"],
     &["notch", "notifications", "windows_listener_enabled"],
     &["wallpaper", "path"],

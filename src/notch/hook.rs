@@ -266,19 +266,9 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         return CallNextHookEx(None, code, wparam, lparam);
     }
 
-    let msg = wparam.0 as u32;
-    if matches!(
-        msg,
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP
-    ) {
+    if wparam.0 as u32 == WM_MOUSEWHEEL {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        if crate::swipe::button(msg, info, || {
-            SWALLOWING.load(Ordering::Acquire)
-                || (within(info.pt)
-                    && (is_trigger(msg, (info.mouseData >> 16) as u16)
-                        || MENU_ACTIVE.load(Ordering::Acquire)
-                        || CHORD_ACTIVE.load(Ordering::Acquire)))
-        }) {
+        if !(WHEEL_ACTIVE.load(Ordering::Acquire) && within(info.pt)) && crate::swipe::wheel(info) {
             return LRESULT(1);
         }
     }

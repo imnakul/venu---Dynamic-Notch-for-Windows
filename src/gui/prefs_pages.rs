@@ -166,62 +166,123 @@ impl SettingsApp {
         changed
     }
 
+    // Indices 0 through 2 belong to the three notch shortcuts.
+    pub(super) const SWIPE_KEY: usize = 3;
+
     pub(super) fn tab_settings_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let cfg = &mut *cx.cfg;
         let mut changed = Self::feature_switch(ui, "Notch", None, &mut cfg.notch.enabled);
         changed |= Self::feature_switch(ui, "Banner", Some(BANNER_BLURB), &mut cfg.overlay_enabled);
         changed |= Self::feature_switch(ui, "Flash", Some(FLASH_BLURB), &mut cfg.flash.enabled);
-        let show_new = Self::show_feature_badges(ui.ctx(), cfg);
+        let dock_new =
+            !cfg.settings_window.dock_features_seen || slots::NEW_SWITCHES.get(ui.ctx()).is_some();
+        let swipe_new =
+            !cfg.settings_window.window_swipe_seen || slots::NEW_SWIPE.get(ui.ctx()).is_some();
         let switches = [
-            (
-                "Dock",
-                "Replace the Windows taskbar with Start, pins and open apps.",
-                &mut cfg.dock.enabled,
-            ),
-            (
-                "Control Center",
-                "Open quick controls, tray apps and notifications from Venu’s tray menu or the Dock clock.",
-                &mut cfg.control_center,
-            ),
+            ("Dock", "Replace the Windows taskbar with Start, pins and open apps.",
+                &mut cfg.dock.enabled, dock_new, slots::SWITCHES_IN_VIEW),
+            ("Control Center", "Open quick controls, tray apps and notifications from Venu’s tray menu or the Dock clock.",
+                &mut cfg.control_center, dock_new, slots::SWITCHES_IN_VIEW),
+            ("Window Swipe", "Browse recent windows across screens. Release the key to switch or press Esc to cancel.",
+                &mut cfg.window_swipe, swipe_new, slots::SWIPE_IN_VIEW),
         ];
-        for (title, help, on) in switches {
+        for (title, help, on, show_new, seen) in switches {
             let width = if show_new { 88. } else { 40. };
             Self::setting_row(ui, title, Some(help), width, 12., |ui| {
                 let toggle = ui.toggle(on, "");
                 changed |= toggle.changed();
                 if show_new {
                     Self::new_badge(ui.painter(), toggle.rect.left_center() - Vec2::new(19., 2.));
-                    // The last switch determines when the pair has been seen.
-                    slots::SWITCHES_IN_VIEW.set(ui.ctx(), ui.is_rect_visible(toggle.rect));
+                    seen.set(ui.ctx(), ui.is_rect_visible(toggle.rect));
                 }
             });
         }
         use crate::swipe::Trigger;
-        changed |= Self::feature_switch(
-            ui, "Window Swipe",
-            Some("Hold the shortcut and drag left through recent windows on all screens. Release to switch or drag back to cancel."),
-            &mut cfg.window_swipe,
-        );
         if cfg.window_swipe {
             let help = match cfg.swipe_trigger {
-                Trigger::AltLeft => "Hold Alt while dragging with the left mouse button.",
-                _ => "This button replaces its usual Back or Forward action while Window Swipe is on.",
+                Trigger::Swipe => "Hold the key and move left or right without clicking. Move left for the last window.",
+                Trigger::Scroll => "Hold the key and scroll up to move left or down to move right.",
             };
-            Self::row_select(ui, "Swipe shortcut", Some(help), |ui| {
+            Self::row_select(ui, "Mouse gesture", Some(help), |ui| {
                 if let Some(value) = controls::choice(
                     ui,
                     "swipe_trigger",
                     cfg.swipe_trigger,
                     &[
-                        (Trigger::AltLeft, "Alt + left drag"),
-                        (Trigger::Back, "Back button"),
-                        (Trigger::Forward, "Forward button"),
+                        (Trigger::Swipe, "Swipe mouse"),
+                        (Trigger::Scroll, "Scroll mouse"),
                     ],
                 ) {
                     cfg.swipe_trigger = value;
                     changed = true;
                 }
             });
+            let listening = *cx.recording_hotkey == Some(Self::SWIPE_KEY);
+            let presets = [
+                "Alt",
+                "Ctrl",
+                "Shift",
+                "Ctrl + Alt",
+                "Ctrl + Shift",
+                "Alt + Shift",
+            ];
+            let selected = presets.iter().position(|k| *k == cfg.swipe_key);
+            let help = if listening {
+                "Press a letter, number or function key. Esc cancels."
+            } else if selected.is_none() {
+                "The active app may also type this key or run its shortcut."
+            } else {
+                "Choose a key to hold while you browse windows."
+            };
+            Self::row_select(ui, "Hold key", Some(help), |ui| {
+                if listening {
+                    if let Some(key) = ui.input(|i| {
+                        i.events.iter().find_map(|event| match event {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                repeat: false,
+                                ..
+                            } => Some(*key),
+                            _ => None,
+                        })
+                    }) {
+                        if key == egui::Key::Escape {
+                            *cx.recording_hotkey = None;
+                        } else if crate::swipe::custom_key(key.name()).is_some() {
+                            cfg.swipe_key = key.name().to_owned();
+                            *cx.recording_hotkey = None;
+                            changed = true;
+                        }
+                    }
+                    if controls::button(ui, "Press a key…").clicked() || !ui.input(|i| i.focused)
+                    {
+                        *cx.recording_hotkey = None;
+                    }
+                } else {
+                    let shown = cfg.swipe_key.clone();
+                    controls::combo("window_swipe_key")
+                        .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
+                        .width(controls::DROPDOWN_WIDTH)
+                        .show_ui(ui, |ui| {
+                            let mut current = selected;
+                            for (index, label) in presets.iter().enumerate() {
+                                if controls::pick(ui, &mut current, Some(index), *label).changed() {
+                                    cfg.swipe_key = label.to_string();
+                                    changed = true;
+                                }
+                            }
+                            if controls::pick(ui, &mut current, None, "Custom key…").clicked() {
+                                *cx.recording_hotkey = Some(Self::SWIPE_KEY);
+                            }
+                        });
+                }
+            });
+            if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
+                slots::SWIPE_RECORDING.set(ui.ctx(), ());
+            }
+        } else if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
+            *cx.recording_hotkey = None;
         }
         *cx.changed |= changed;
     }
