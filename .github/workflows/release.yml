@@ -188,3 +188,25 @@ jobs:
             dist/venu-setup-*.exe
           body_path: release-notes.md
           generate_release_notes: true
+
+  notify-discord:
+    name: Post the release link to Discord
+    needs: [resolve-version, build-and-release]
+    runs-on: ubuntu-latest
+    steps:
+      # GitHub does not start other workflows for a release made with the
+      # workflow token, so the Discord post runs here. Discord shows GitHub's
+      # preview card with its image under the link.
+      - name: Post to #releases
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/v${{ needs.resolve-version.outputs.version }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "::notice::DISCORD_RELEASES_WEBHOOK is not set; skipping the Discord post."
+            exit 0
+          fi
+          content=$(printf '🚀 **Venu v%s** is out!\n%s' "$VERSION" "$RELEASE_URL")
+          jq -n --arg content "$content" '{content: $content, allowed_mentions: {parse: []}}' \
+            | curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- "$DISCORD_WEBHOOK"
