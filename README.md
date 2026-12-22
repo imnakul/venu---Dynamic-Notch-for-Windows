@@ -48,6 +48,9 @@ Venu is designed to feel native, lightweight, and unobtrusive. It runs locally, 
 Your desktop is where you already work. Venu puts useful information where you can see it without adding another full application window.
 
 - Dynamic Notch for Windows
+- Optional glass Dock with Windows pins, window previews and a clock panel
+- Control Center for quick settings, tray apps and notifications
+- Switch Windows with a held key and mouse movement or scrolling
 - Live media controls and now-playing information
 - Windows desktop notifications
 - Claude, Codex, and Antigravity usage tracking
@@ -62,6 +65,8 @@ Your desktop is where you already work. Venu puts useful information where you c
 
 Venu can display AI coding tool usage directly inside the Windows Dynamic Notch.
 
+For Claude Code and Codex, turn on local reading under **Widgets → AI usage**. No hooks are required. Expand the notch to see rolling 24-hour and seven-day token counts, reported limits and reset times. Add a separate history folder for a second profile per tool. Logins sharing one history folder appear together. You can also ask the installed Codex app to refresh limits for its primary profile.
+
 Supported usage views include:
 
 - **Claude Code**: context window, session cost, and rate limits
@@ -73,6 +78,21 @@ This makes Venu especially useful for developers who spend most of their day wor
 Venu also includes notification hooks for developer tools and AI agents such as Claude Code, Codex, and Antigravity, allowing scripts and development workflows to send events directly to the Dynamic Notch.
 
 ## Features
+
+### Dock, Control Center and Switch Windows
+
+Enable any of these under **Preferences → Features**. Each opens its own settings page with an interactive preview.
+
+- **Dock** replaces the Windows taskbar while enabled. It follows your Windows pins and leaves room for maximized windows. Add folders and separators, unlock the Dock to reorder items, and choose a Genie style. Hover for window previews or right-click for recent files and app controls.
+- **Control Center** opens from Venu’s tray menu or the Dock clock. Switch between quick controls, tray apps and notifications. With Control Center off, the clock panel opens Windows controls.
+- **Switch Windows** lets you hold Alt or another key and swipe the mouse or scroll through window previews. Release to switch or press Esc to cancel. Adjust the background and sensitivity in Settings.
+
+**Close window** lets an app handle unsaved work or stay in the tray. **End task** stops the selected process immediately and can discard unsaved changes.
+
+<p align="center">
+  <img src="docs/screenshots/dock-app-menu.png" height="380" alt="Dock app menu with CPU and RAM usage, recent files and window actions">
+  <img src="docs/screenshots/control-center-notifications.png" height="380" alt="Control Center calendar and scrollable sample notifications">
+</p>
 
 ### Dynamic Notch / Desktop HUD
 

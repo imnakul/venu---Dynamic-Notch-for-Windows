@@ -4,16 +4,43 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
 ### New
-- **Control Center settings.** Scroll through sample tray apps and notifications with the wheel or arrow buttons. At either end, keep scrolling to move the Settings page. The title stays in place.
-- **Direct app controls.** Right-click a running app in the Dock or Control Center to see CPU and memory usage below its name. Close window lets the app handle unsaved work. End task stops the selected process immediately, including its tray activity. Unsaved changes can be lost. Control Center can show, minimize or restart supported apps, show app details and open their file location. Open Windows tray is now an explicit choice.
-- **Settings previews.** Hover over your Dock icons, drag or scroll through sample windows, and try the three Control Center tabs without changing anything on your desktop. Scrolling text keeps moving in the notch preview.
-- **Switch Windows.** Turn it on under Preferences › Features, then open Switch Windows in the sidebar. Choose a key and adjust sensitivity separately for swiping and scrolling. At 50%, two wheel notches move one window. The current window starts in the center, with the last one on the left. Previews grow smoothly as they slide into the center, even during quick scrolling. Small mouse movements between windows no longer flip the accent border back and forth. Release the key to switch or press Esc to cancel. Choose Frosted glass, Transparent tint, None or Solid. An optional pointer hint appears after holding the key for 300 ms. Swipe or scroll immediately to skip the hint.
-- **Dock.** Turn it on in Preferences › Features, then open the Dock tab. Maximized windows leave space for the Dock. Magnified icons stay above the active window while you hover. Windows pins update automatically alongside Venu pins, folders and separators. Right-click and choose Unlock Dock to drag items within each section or drop files from Explorer. Venu saves your pin order separately from Windows. Running apps keep their order until you close them or turn off the Dock. Right-click a Windows pin and choose Keep in Venu to save it independently. Unpinned open apps follow the divider. With Genie on, supported apps grow from their Dock icons when launched through Venu or restored, bend back into the Dock when minimized. The Dock hides the Windows taskbar even at the screen edge and restores it on exit. Start opens the Windows Start menu. The optional glass panel has a large clock, date, quick settings and an arrow for hidden tray icons. Click an app to open, focus, minimize or restore it. Right-click for window controls and available recent files. The menu expands from the app and the highlight slides between actions. Restore and minimize stay on left-click. Turn on Window previews to see a snapshot on hover. The tray matches the Dock height. Improved hover responsiveness, corrected Genie image distortion and matched the slider labels to nearby settings. Adjust roundedness, add glass icon backgrounds or turn on the Christmas snow. Venu Settings and packaged apps such as Photos now use the running app list. The On screen heading also appears with just Dock enabled. Removed the extra dark shadow behind the Dock.
-- **Feature discovery.** What’s new opens once after installation or an update. New badges guide you through Preferences to the Dock, Control Center and Switch Windows switches.
-- **Control Center.** Enable it independently in Preferences › Features and open it from Venu’s Windows tray menu, even with the Dock off. With the Dock on, click the clock, sound icon or tray arrow for a glass drawer with a calendar, notifications, Wi-Fi, Bluetooth, sound, supported brightness controls, media and tray apps. The drawer slides up from the bottom and slides down when you click outside. The highlight follows the selected tab. Right-click a tray app and choose Open app menu to reach its own commands. For hidden icons, Venu opens the Windows tray and selects the matching icon when possible. Windows handles new network passwords, device pairing and unavailable tray actions. Dismissing an alert here only clears it in Venu.
-- **Dock motion and spacing.** Genie now offers Instant, Quick Genie and MacDock Genie, with a smoother funnel that slides windows into their icon. Your old on or off choice carries over. Pick Compact, Standard or Spacious icon spacing for both the Dock and the clock panel, and use the Clock text and Tray icons sliders to size the clock and the system icons separately. Your earlier size carries over. Space below the Dock lifts the Dock and tray off the screen edge, and the dark band behind the Dock is gone. Window previews now show every window of an app side by side; click one to switch to it. The right-click menu grows out of its icon and shrinks back into it, and the notch right-click menu uses the same glass. The menu highlight follows the pointer without lag. Maximizing no longer flashes; it now snaps without an animation. Restoring a window from the Dock plays Genie from the picture taken when it was minimized and fades into the window, without a flash. Hovering a preview keeps its icon magnified, the preview row no longer closes when you move toward it, and clicking an app with several windows opens the one you used last. At 0, Space below the Dock puts the Dock and tray right on the screen edge with square corners; the default is now 10 px. Space around icons sets the room above and below the icons; the Dock keeps its height and the icons resize.
-- **AI usage without hooks.** Turn on local reading in Widgets › AI usage to see Claude Code and Codex in the resting notch. Expand for rolling 24-hour and seven-day counts, reported limits and reset times. Add a separate history folder for a second profile per tool. Optionally refresh primary limits through Codex.
+
+Turn on **Dock**, **Control Center** and **Switch Windows** independently under **Preferences › Features**. Each has its own Settings page. What’s new opens once after installation or an update, and New badges point to the new switches.
+
+#### Dock
+
+- Replace the Windows taskbar with a glass Dock. Start opens the Windows Start menu. Maximized windows leave room for the Dock, and Venu restores the taskbar on exit.
+- Follow Windows pin and unpin changes automatically. Add your own pins, folders and separators. Open apps appear after a divider. Choose Keep in Venu to keep a Windows pin independently.
+- Right-click and choose Unlock Dock to reorder items within a section or drop files from Explorer. Pin order is saved separately from Windows. Running apps keep their order until closed or the Dock is disabled.
+- Hover to magnify icons above the active window. Optional window previews show each window side by side. Click a preview to switch, or click an app to open, focus, minimize or restore its most recent window.
+- Choose Instant, Quick Genie or MacDock Genie for supported launches, minimizes and restores. Maximizing stays instant. Right-click menus on the Dock and notch use glass and a sliding highlight.
+- Choose Compact, Standard or Spacious spacing. Adjust icon size, padding, glass opacity, rounded corners, icon backgrounds and the gap below the Dock. Set the gap to zero for a flush edge, or add Christmas snow.
+- Show a separate clock and tray panel at the same height as the Dock. Size the clock text and tray icons independently. With Control Center off, the panel opens Windows controls.
+
+#### Control Center
+
+- Open it from Venu’s tray menu or the Dock clock panel. It slides up from the bottom and closes when you click outside. Switch between Controls, Tray and Notifications for Wi-Fi, Bluetooth, sound, supported brightness controls, media, tray apps, a calendar and alerts.
+- Right-click a running app in Control Center or the Dock to see CPU and RAM usage. Close window lets the app handle unsaved work. **End task stops the selected process immediately, including its tray activity. Unsaved work can be lost.**
+- Use the Dock menu for recent files. In Control Center, show, minimize or restart supported apps, view app details, open the file location or request an app’s own menu. You choose when to open the Windows tray.
+- Windows handles new network passwords and device pairing. Dismissing a notification here only clears it in Venu.
+
+#### Switch Windows
+
+- Hold Alt or a custom key and move the mouse horizontally or scroll to browse live previews. The current window starts in the center with the last used window on the left. Release to switch or press Esc to cancel.
+- Tune swipe and scroll sensitivity independently. Choose a frosted, tinted, clear or solid background and an optional delayed hint. The selected window grows and gains an accent border. Alt + Tab still works.
+
+#### AI usage without hooks
+
+- Enable local reading under Widgets › AI usage for Claude Code and Codex. Expand the notch for rolling 24-hour and seven-day counts, reported limits and reset times.
+- Add a separate history folder for a second profile per tool. Optionally refresh primary account limits through Codex.
+
+#### Settings previews
+
+- Try Dock magnification, browse sample windows and switch Control Center tabs without changing your desktop. Scroll sample tray apps and notifications with the wheel or arrows. At either end, keep scrolling to move the Settings page.
+- Scrolling text now keeps moving in the notch preview.
 
 ## [0.9.0] - 2026-12-14
 

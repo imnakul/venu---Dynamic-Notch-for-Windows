@@ -20,6 +20,42 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "glass-dock",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Keep your apps on the Dock",
+        body: "Turn on the Dock to replace the Windows taskbar. It follows your Windows pins and keeps your folders and separators. Right-click to unlock and reorder apps. Try window previews, Genie, and a separate clock panel.",
+        action: "Open Dock settings",
+        target: ControlId("dock.appearance"),
+    },
+    Announcement {
+        id: "control-center",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Open Control Center with or without the Dock",
+        body: "Open Control Center from Venu’s tray menu or the Dock clock for quick controls, tray apps and notifications. Scroll through sample lists in Settings. Right-click a running app in either menu to see CPU and RAM usage. End task stops it immediately and can discard unsaved changes.",
+        action: "Preview Control Center",
+        target: ControlId("control_center.preview"),
+    },
+    Announcement {
+        id: "window-swipe",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Swipe or scroll through recent windows",
+        body: "Enable Switch Windows under Preferences › Features. Hold your chosen key and move the mouse or scroll to browse previews. Release to switch or press Esc to cancel. Try it in Settings and adjust sensitivity, the background and the optional hint.",
+        action: "Set up Switch Windows",
+        target: ControlId("window_swipe.controls"),
+    },
+    Announcement {
+        id: "ai-usage-local",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "See Claude Code and Codex usage without hooks",
+        body: "Turn on local reading to see token counts in the notch. Expand it for 24-hour and seven-day totals, reported limits and reset times. Add a separate history folder for a second profile per tool.",
+        action: "Open AI usage",
+        target: ControlId("widgets.usage.options"),
+    },
+    Announcement {
         id: "update-check",
         version: "0.9.0",
         date: "14 Dec 2026",
@@ -122,39 +158,7 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[Announcement {
-    id:"window-swipe",
-    version:"",
-    date:"",
-    title:"Swipe or scroll through recent windows",
-    body:"Enable Switch Windows in Preferences and choose your key, sensitivity and background. Hold the key for a hint or start swiping or scrolling immediately. Try dragging or scrolling through sample windows in Settings. Release to switch or press Esc to cancel.",
-    action:"Set up Switch Windows",
-    target:ControlId("window_swipe.controls"),
-},Announcement {
-    id:"glass-dock",
-    version:"",
-    date:"",
-    title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with your pinned apps and open windows. Hover over your icons in Settings to preview magnification. Turn on window previews to see every window of an app and click one to switch. Right-click to see CPU and RAM below the app name, recent files and Unlock Dock. Close window lets an app stay in the tray. End task stops the app immediately and can discard unsaved changes. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
-    action:"Open Dock settings",
-    target:ControlId("dock.appearance"),
-},Announcement {
-    id:"control-center",
-    version:"",
-    date:"",
-    title:"Open Control Center with or without the Dock",
-    body:"Turn on Control Center under Preferences › Features. Try all three tabs in Settings and scroll through sample notifications and tray apps. Open Control Center from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. Right-click a tray icon for CPU and RAM usage, file location and app controls. End task stops the app immediately and can discard unsaved changes. Open app menu is available for supported icons. You choose when to open the Windows tray. What’s new now opens once after installation and each update.",
-    action:"Preview Control Center",
-    target:ControlId("control_center.preview"),
-},Announcement {
-    id: "ai-usage-local",
-    version: "",
-    date: "",
-    title: "Claude and Codex in the notch",
-    body: "Turn on local reading to see recent token counts and recorded Codex limits. Add a second history folder to compare profiles.",
-    action: "Open AI usage",
-    target: ControlId("widgets.usage.options"),
-}];
+pub const UNRELEASED: &[Announcement] = &[];
 
 /// How many of `cards` are not in `read`.
 pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {
@@ -224,7 +228,8 @@ mod tests {
     #[test]
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
-        assert_eq!(RELEASES.len(), 11);
+        assert_eq!(RELEASES[0].version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(RELEASES.len(), 15);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));
