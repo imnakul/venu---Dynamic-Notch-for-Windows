@@ -6,10 +6,12 @@ Trade-offs the owner decided, newest first. Each entry says what was chosen, wha
 
 When the Control Center preview sits above its controls, scroll both together so the large drawer leaves every control reachable. Keep the title and notch recovery buttons fixed. The enlarged preview and side-by-side layout keep their existing space.
 
+The sample Tray and Notifications lists take the wheel over the panel body while more rows are available. At either end the Settings page takes over. The arrows move one row at a time. Sample actions never reach real apps.
+
 ## 2026-12-22 — Direct app controls in Control Center and the Dock
 
 - Supersedes the automatic Windows tray handoff from December 19. Keep the glass menu usable even when Explorer exposes no button. Ask for the app’s menu only when a live button is available and keep Open Windows tray explicit.
-- Close window lets the app handle unsaved work or hide in the tray. End task requires confirmation and stops the verified process, including any tray activity it owns. Avoid guessing across unrelated instances. Restart waits for normal exit to prevent a second copy.
+- Close window lets the app handle unsaved work or hide in the tray. Following feedback on 1289a18, End task immediately stops the verified process and any tray activity it owns, matching the Windows taskbar. Unsaved work can be lost. Avoid guessing across unrelated instances. Restart still asks for confirmation and waits for normal exit to prevent a second copy.
 - Sample CPU and memory when the menu opens. No background polling. See [Dock](specs/dock.md).
 
 ## 2026-12-21 — Feature previews in Settings

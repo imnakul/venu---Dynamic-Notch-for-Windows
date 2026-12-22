@@ -2283,6 +2283,46 @@ fn control_center_scrolls_from_preview_to_last_control_and_back() {
         let (back, bar, _) = render(vec![]);
         assert_eq!(bar, title);
         assert!((back.top() - start.top()).abs() < 1.);
+        // A physical wheel detent over the calendar should advance the sample
+        // list only. Once the last pair is visible, scroll the settings page.
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("cc_stage"), 2usize));
+        for _ in 0..8 {
+            render(vec![]);
+        }
+        let detent = |y| {
+            vec![
+                egui::Event::PointerMoved(start.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0., y),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for _ in 0..3 {
+            render(detent(-1.));
+            for _ in 0..4 {
+                assert!(
+                    (render(vec![]).0.top() - start.top()).abs() < 1.,
+                    "page moved with the sample list in {view:?}"
+                );
+            }
+        }
+        render(detent(-1.));
+        assert!(
+            render(vec![]).0.top() < start.top() - 1.,
+            "page stuck at list boundary in {view:?}"
+        );
+        for _ in 0..4 {
+            render(detent(1.));
+        }
+        for _ in 0..6 {
+            render(vec![]);
+        }
+        assert!(
+            (render(vec![]).0.top() - start.top()).abs() < 1.,
+            "cannot scroll back over the preview in {view:?}"
+        );
         feature_preview::release();
     }
 }

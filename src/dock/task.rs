@@ -267,22 +267,10 @@ impl Task {
         }
     }
 
-    // Hold the original handle through confirmation. Reopen with stop permission
-    // only after consent, then verify creation time, login and path again.
-    fn end(&self, confirm: impl FnOnce(&str) -> bool) -> Result<(), &'static str> {
-        let original = self.open(PROCESS_ACCESS_RIGHTS(0))?;
-        let question = format!(
-            "End {} (PID {})?\n\nThis stops all windows and tray activity in this process. You may lose unsaved work.\n\n{}",
-            self.name(),self.pid,self.path
-        );
-        if !confirm(&question) {
-            return Ok(());
-        }
+    fn end(&self) -> Result<(), &'static str> {
+        // Verify ownership, creation time and path on the exact handle we stop.
+        let h = self.open(PROCESS_TERMINATE)?;
         unsafe {
-            if WaitForSingleObject(original.0, 0) != WAIT_TIMEOUT {
-                return Err(GONE);
-            }
-            let h = self.open(PROCESS_TERMINATE)?;
             TerminateProcess(h.0, 1).map_err(|_| DENIED)?;
             if WaitForSingleObject(h.0, 3000) != WAIT_OBJECT_0 {
                 return Err("Windows has not confirmed that the app stopped.");
@@ -332,7 +320,7 @@ impl Task {
     fn execute(&self, cmd: Command, id: Option<isize>) -> Result<(), &'static str> {
         use Command::*;
         if cmd == End {
-            return self.end(|msg| confirm("End task", msg));
+            return self.end();
         }
         let h = self.open(PROCESS_ACCESS_RIGHTS(0))?;
         unsafe {
@@ -557,10 +545,8 @@ mod tests {
         let target = Task::capture(pid).unwrap();
         let mut stale = target.clone();
         stale.started += 1;
-        assert_eq!(
-            stale.end(|_| panic!("stale task reached confirmation")),
-            Err(GONE)
-        );
+        assert_eq!(stale.execute(Command::End, None), Err(GONE));
+        assert!(child.0.try_wait().unwrap().is_none());
         assert_eq!(target.execute(Command::Close, None), Err(GONE));
         let deadline = std::time::Instant::now() + Duration::from_secs(6);
         let window = loop {
@@ -591,18 +577,9 @@ mod tests {
         let from_tray = unsafe { super::super::center::test_owner(&target.path, pid) };
         assert_eq!(from_tray.as_ref(), Some(&target));
         let target = from_tray.unwrap();
-        target
-            .end(|q| {
-                assert!(q.contains(target.name()) && q.contains("unsaved"));
-                false
-            })
-            .unwrap();
-        assert!(child.0.try_wait().unwrap().is_none());
-        target.end(|_| true).unwrap();
+        target.execute(Command::End, None).unwrap();
         assert_eq!(child.0.wait().unwrap().code(), Some(1));
         assert!(!unsafe { IsWindow(window) }.as_bool());
-        assert!(target
-            .end(|_| panic!("ended task reached confirmation"))
-            .is_err());
+        assert!(target.execute(Command::End, None).is_err());
     }
 }

@@ -99,7 +99,6 @@ const GROW_FROM: f32 = 0.3;
 /// The longer travel from the icon needs a little more time than a plain fade.
 const GROW_SECS: f64 = 0.22;
 const SHRINK_SECS: f64 = 0.18;
-const TOP: f32 = 44.;
 const BOTTOM: f32 = 14.;
 impl Popup {
     pub unsafe fn new(
@@ -182,7 +181,7 @@ impl Popup {
                     rows.push(Row::new("Exit Venu", "\u{e7e8}", ExitVenu));
                 } else if let Some(task) = task::Task::for_window(h.0 as isize, &app.target) {
                     target = Some(task);
-                    rows.push(Row::new("End task…", "\u{e7e8}", EndTask));
+                    rows.push(Row::new("End task", "\u{e7e8}", EndTask));
                 }
             }
         } else if item.is_some_and(|i| i.pin.is_some()) {
@@ -210,6 +209,15 @@ impl Popup {
     pub(super) fn track(&mut self, target: Option<task::Task>) {
         self.usage = target.as_ref().map(task::Task::summary);
         self.task = target;
+        self.layout();
+    }
+    fn rows_top(&self) -> f32 {
+        // Reserve both lines before the usage sample arrives so the menu stays put.
+        if self.task.is_some() {
+            66.
+        } else {
+            44.
+        }
     }
     pub(super) unsafe fn for_center(
         title: String,
@@ -323,24 +331,25 @@ impl Popup {
     }
     fn layout(&mut self) {
         let s = self.scale;
+        let top = self.rows_top();
         let above = self.anchor.y - self.area.top;
         let below = self.area.bottom - self.anchor.y;
         // Open downwards on the first tray row when opening upwards would
         // put the last command under the cursor.
         let down = self.in_center()
             && below > above
-            && (above as f32) < (TOP + BOTTOM + ROW * self.rows.len() as f32) * s;
+            && (above as f32) < (top + BOTTOM + ROW * self.rows.len() as f32) * s;
         let room = (if self.in_center() {
             above + below
         } else {
             above
         }) as f32
             / s;
-        self.capacity = (((room - TOP - BOTTOM) / ROW).floor() as usize)
+        self.capacity = (((room - top - BOTTOM) / ROW).floor() as usize)
             .max(1)
             .min(self.rows.len());
         let width = (276. * s).round() as i32;
-        let height = ((TOP + BOTTOM + ROW * self.capacity as f32) * s).ceil() as i32;
+        let height = ((top + BOTTOM + ROW * self.capacity as f32) * s).ceil() as i32;
         self.size = SIZE {
             cx: width,
             cy: height,
@@ -369,7 +378,7 @@ impl Popup {
         if !self.contains(p) {
             return None;
         }
-        let y = (p.y - self.at.y) as f32 / self.scale - TOP;
+        let y = (p.y - self.at.y) as f32 / self.scale - self.rows_top();
         if y < 0. || y >= ROW * self.capacity as f32 {
             return None;
         }
@@ -487,7 +496,7 @@ impl Popup {
             // Start moving on the first frame and retarget from what was drawn.
             let travel = self.policy.secs(0.10, true);
             if let Some(i) = hover {
-                let y = TOP + (i - self.scroll) as f32 * ROW;
+                let y = self.rows_top() + (i - self.scroll) as f32 * ROW;
                 if self.strength.value(now) == 0. || travel == 0. {
                     self.highlight = Tween::settled(y);
                 } else {
@@ -582,7 +591,8 @@ impl Popup {
                 Ok(())
             };
         b.SetColor(&color(1., 0.97));
-        let title_y = if self.task.is_some() { 16. } else { 25. };
+        let top = self.rows_top();
+        let title_y = if self.task.is_some() { 23. } else { 25. };
         text(&self.title, &heading, 23. * s, title_y * s, width - 46. * s)?;
         if let Some(task) = &self.task {
             b.SetColor(&color(1., 0.72));
@@ -590,12 +600,12 @@ impl Popup {
                 self.summary.as_deref().unwrap_or_else(|| task.name()),
                 &section,
                 23. * s,
-                31. * s,
+                43. * s,
                 width - 46. * s,
             )?;
         }
         b.SetColor(&color(1., 0.16));
-        t.FillRectangle(&rect(19. * s, 39. * s, width - 38. * s, 1.), &b);
+        t.FillRectangle(&rect(19. * s, (top - 5.) * s, width - 38. * s, 1.), &b);
         let intensity = self.strength.value(now);
         if intensity > 0. {
             b.SetColor(&color(1., 0.17 * intensity));
@@ -619,7 +629,7 @@ impl Popup {
             .take(self.capacity)
             .enumerate()
         {
-            let y = (TOP + j as f32 * ROW) * s;
+            let y = (top + j as f32 * ROW) * s;
             let cy = y + ROW * s * 0.5;
             let selected = self.hover == Some(self.scroll + j);
             if row.action == Action::Heading {
@@ -652,7 +662,7 @@ impl Popup {
                 &round(
                     rect(
                         width - 11. * s,
-                        TOP * s + self.scroll as f32 * k,
+                        top * s + self.scroll as f32 * k,
                         2. * s,
                         self.capacity as f32 * k,
                     ),
@@ -719,14 +729,25 @@ fn popup_probe() {
         menu.rows
             .push(Row::new("Close window", "\u{e8bb}", Action::Close(0)));
         menu.rows
-            .push(Row::new("End task…", "\u{e7e8}", Action::EndTask));
+            .push(Row::new("End task", "\u{e7e8}", Action::EndTask));
+        menu.track(Some(task::Task::example()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send("CPU 4.2%   ·   RAM 128 MB".into()).unwrap();
+        menu.usage = Some(rx);
         let cfg = Config::default();
         menu.update(POINT::default(), &cfg).unwrap();
         assert_eq!(menu.at.x, area.left);
         let p = POINT {
             x: menu.at.x + 32,
-            y: menu.at.y + 72,
+            y: menu.at.y + ((menu.rows_top() + ROW * 0.5) * menu.scale) as i32,
         };
+        assert_eq!(
+            menu.hit(POINT {
+                y: menu.at.y + (43. * menu.scale) as i32,
+                ..p
+            }),
+            None
+        );
         menu.update(p, &cfg).unwrap();
         menu.clock -= std::time::Duration::from_millis(200);
         menu.update(p, &cfg).unwrap();
@@ -752,6 +773,7 @@ fn popup_probe() {
             x: p.x,
             y: menu.at.y + menu.size.cy - 36,
         };
+        assert_eq!(menu.rows[menu.hit(end).unwrap()].action, Action::EndTask);
         let y0 = menu.highlight.value(menu.clock.elapsed().as_secs_f64());
         menu.update(end, &cfg).unwrap();
         assert!(menu.moving);

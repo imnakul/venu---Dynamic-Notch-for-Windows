@@ -5,6 +5,7 @@ use crate::notch::shelf;
 
 pub(crate) struct Sample {
     panel: Center,
+    wheel: f32,
     icons: Option<std::sync::mpsc::Receiver<Vec<tray::Entry>>>,
     last: Option<(SIZE, u32, u32, bool, usize, f32)>,
 }
@@ -28,6 +29,9 @@ impl Sample {
             [
                 ("Calendar", "Design review in 15 minutes", "10:15 AM"),
                 ("Venu", "Your weekly summary is ready", "9:41 AM"),
+                ("Mail", "Project notes from Sam", "9:18 AM"),
+                ("Photos", "Album sync complete", "9:02 AM"),
+                ("Clock", "Focus session complete", "8:50 AM"),
             ]
             .into_iter()
             .enumerate()
@@ -55,14 +59,26 @@ impl Sample {
                 ("Notes", "System32\\notepad"),
                 ("Terminal", "System32\\cmd"),
                 ("Audio", "System32\\sndvol"),
-                ("Clock", "System32\\timedate.cpl"),
-                ("Display", "System32\\desk.cpl"),
+                ("Info", "System32\\msinfo32"),
+                ("Remote", "System32\\mstsc"),
                 ("Monitor", "System32\\Taskmgr"),
-                ("Paint", "System32\\mspaint"),
+                ("Cleanup", "System32\\cleanmgr"),
+                ("Registry", "regedit"),
+                ("Settings", "System32\\control"),
+                ("Services", "System32\\services.msc"),
+                ("Calculator", "System32\\calc"),
+                ("Keyboard", "System32\\osk"),
+                ("Magnifier", "System32\\Magnify"),
+                ("Symbols", "System32\\charmap"),
+                ("Narrator", "System32\\Narrator"),
+                ("Printer", "System32\\printui"),
+                ("Network", "System32\\rasphone"),
+                ("Fonts", "System32\\fontview"),
+                ("Resources", "System32\\resmon"),
             ]
             .into_iter()
             .map(|(name, path)| {
-                let ext = if path.ends_with(".cpl") { "" } else { ".exe" };
+                let ext = if path.ends_with(".msc") { "" } else { ".exe" };
                 tray::Entry {
                     identity: Default::default(),
                     venu: false,
@@ -82,23 +98,48 @@ impl Sample {
         });
         Ok(Self {
             panel,
+            wheel: 0.,
             icons: Some(rx),
             last: None,
         })
     }
     pub fn tab_at(&self, p: POINT) -> Option<usize> {
-        let c = &self.panel;
-        c.spots.iter().find_map(|spot| match spot.action {
-            Action::Tab(tab)
-                if spot.contains(
-                    (p.x - c.at.x) as f32 / c.scale,
-                    (p.y - c.at.y) as f32 / c.scale,
-                ) =>
-            {
-                Some(tab_index(tab) as usize)
-            }
+        match self.panel.hit(p)?.action {
+            Action::Tab(tab) => Some(tab_index(tab) as usize),
             _ => None,
-        })
+        }
+    }
+    pub fn page_at(&self, p: POINT) -> Option<i32> {
+        match self.panel.hit(p)?.action {
+            Action::Page(n) => Some(n),
+            _ => None,
+        }
+    }
+    pub fn page(&mut self, n: i32) {
+        self.panel.page(n);
+        self.wheel = 0.;
+        self.last = None;
+    }
+    // Let the whole panel body scroll, including gaps and the calendar.
+    // At either end the wheel goes back to the surrounding Settings page.
+    pub fn scroll_at(&mut self, p: POINT, lines: f32) -> bool {
+        let c = &self.panel;
+        if !c.inside(p)
+            || c.point(p).1 < 99.
+            || (lines > 0. && c.scroll == c.limit)
+            || (lines < 0. && c.scroll == 0)
+        {
+            self.wheel = 0.;
+            return false;
+        }
+        if self.wheel.signum() != lines.signum() {
+            self.wheel = 0.;
+        }
+        self.wheel += lines;
+        if self.wheel.abs() >= 1. {
+            self.page(self.wheel.signum() as i32);
+        }
+        true
     }
     pub fn draw(
         &mut self,
@@ -149,7 +190,13 @@ impl Sample {
             x: (area.cx - size.cx) / 2,
             y: (area.cy - size.cy) / 2,
         };
-        c.tab = [Control::Quick, Control::Tray, Control::Clock][tab];
+        let next = [Control::Quick, Control::Tray, Control::Clock][tab];
+        if c.tab != next {
+            c.tab = next;
+            c.scroll = 0;
+            c.limit = 0;
+            self.wheel = 0.;
+        }
         c.state.h24 = cfg.notch.clock_24h;
         c.indicator_pos = indicator;
         unsafe {
@@ -167,4 +214,61 @@ impl Sample {
     pub fn loading(&self) -> bool {
         self.icons.is_some()
     }
+}
+
+#[test]
+#[ignore = "renders scrollable sample lists to temporary PNGs without opening the live drawer"]
+fn sample_lists_probe() -> Result<()> {
+    let mut sample = Sample::new()?;
+    let icons = sample
+        .icons
+        .take()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    sample.panel.state.icons = Some(icons);
+    let cfg = crate::config::AppConfig::default();
+    let area = SIZE { cx: 856, cy: 620 };
+    let render =
+        |s: &mut Sample, tab: usize| s.draw(&cfg, area, 1., tab, tab as f32).map(Option::unwrap);
+    for (tab, name) in [(2, "notifications"), (1, "tray")] {
+        let initial = render(&mut sample, tab)?;
+        let point = |x, y| POINT {
+            x: initial.at.x + x,
+            y: initial.at.y + y,
+        };
+        let body = point(190, 254);
+        let prev = point(296, 509);
+        let next = point(336, 509);
+        assert_eq!(sample.panel.scroll, 0);
+        assert!(!sample.scroll_at(body, -1.));
+        assert!(!sample.scroll_at(point(150, 79), 1.));
+        assert_eq!(sample.page_at(next), Some(1));
+        assert!(sample.scroll_at(body, 0.5));
+        assert_eq!(sample.panel.scroll, 0);
+        assert!(sample.scroll_at(body, 0.5));
+        let moved = render(&mut sample, tab)?;
+        assert_eq!(sample.panel.scroll, 1);
+        assert_ne!(initial.rgba, moved.rgba);
+        for (pic, suffix) in [(&initial, "start"), (&moved, "scrolled")] {
+            image::save_buffer(
+                std::env::temp_dir().join(format!("venu-sample-{name}-{suffix}.png")),
+                &pic.rgba,
+                pic.size.cx as u32,
+                pic.size.cy as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        sample.page(sample.page_at(prev).unwrap());
+        assert_eq!(sample.panel.scroll, 0);
+        for _ in 0..sample.panel.limit {
+            assert!(sample.scroll_at(body, 1.));
+        }
+        render(&mut sample, tab)?;
+        assert!(!sample.scroll_at(body, 1.));
+        assert_eq!(sample.page_at(next), None);
+        assert!(sample.scroll_at(body, -1.));
+    }
+    Ok(())
 }

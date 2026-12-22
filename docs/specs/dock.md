@@ -24,7 +24,7 @@ References include MacDock src/dock.rs for interaction and src/genie_gpu.rs for 
 
 ## Direct tray actions and End task (2026-12-22, snapshot ac4b39b)
 
-- Keep both menus in Venu glass. Close window makes a normal close request. End task confirms the actual process, warns about losing work, and stops the verified app even if it would minimize to the tray. Preserve Venu’s graceful exit and taskbar cleanup.
+- Keep both menus in Venu glass. Reserve a second line for CPU and RAM before the sample arrives. Close window makes a normal close request. End task immediately stops the verified process without a prompt, even if it would minimize to the tray. Preserve Venu’s graceful exit and taskbar cleanup.
 - Offer tray actions according to available capabilities. Show or minimize an existing window, close it, view app details and a CPU and memory sample, reveal its executable, restart supported desktop apps and request the app’s own menu where available. Only explicit Windows tray commands may expand the hidden icons. App menu via Windows tray should also try to bring up the verified app menu.
 - Verify ownership and process lifetime on use. Never stop by executable name, run a saved icon path, escalate privileges or target a shared system host. Keep slow checks and confirmation off the animation thread. Explain failures and avoid launching duplicates.
-- Test a temporary app that stays alive after Close window, cancellation, stale identity, disappearance after End task, direct menu access and unsupported actions.
+- Test a temporary app that stays alive after Close window, stale identity, disappearance after End task without a prompt, direct menu access and unsupported actions.

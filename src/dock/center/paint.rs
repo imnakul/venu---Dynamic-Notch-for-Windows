@@ -514,19 +514,20 @@ impl Canvas<'_> {
             }
             self.text(&day.to_string(), &self.small, [x - 20., y, 40.], true, 0.95)?;
         }
-        let entries = if let Some(samples) = samples {
-            samples.to_vec()
-        } else {
-            let store = notify::global_store();
-            let data = store.read();
-            *limit = data.items.len().saturating_sub(2);
+        let mut visible = |items: &[notify::Notification]| {
+            *limit = items.len().saturating_sub(2);
             *scroll = (*scroll).min(*limit);
-            data.items
+            items
                 .iter()
                 .skip(*scroll)
                 .take(2)
                 .cloned()
                 .collect::<Vec<_>>()
+        };
+        let entries = if let Some(samples) = samples {
+            visible(samples)
+        } else {
+            visible(&notify::global_store().read().items)
         };
         if entries.is_empty() {
             self.label("No notifications", 35., 393., 300.)?;

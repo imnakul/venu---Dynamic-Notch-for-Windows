@@ -135,7 +135,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with your pinned apps and open windows. Hover over your icons in Settings to preview magnification. Turn on window previews to see every window of an app and click one to switch. Right-click to see usage, recent files and Unlock Dock. Close window lets an app stay in the tray. End task stops the selected process after confirmation. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
+    body:"Replace the Windows taskbar with your pinned apps and open windows. Hover over your icons in Settings to preview magnification. Turn on window previews to see every window of an app and click one to switch. Right-click to see CPU and RAM below the app name, recent files and Unlock Dock. Close window lets an app stay in the tray. End task stops the app immediately and can discard unsaved changes. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {
@@ -143,7 +143,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Open Control Center with or without the Dock",
-    body:"Turn on Control Center under Preferences › Features. Try all three tabs with sample data in Settings. Scroll over the preview to reach the controls below. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. Right-click a tray icon for direct app controls, CPU and memory usage, file location and End task. Open app menu is available for supported icons. You choose when to open the Windows tray. What’s new now opens once after installation and each update.",
+    body:"Turn on Control Center under Preferences › Features. Try all three tabs in Settings and scroll through sample notifications and tray apps. Open Control Center from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. Right-click a tray icon for CPU and RAM usage, file location and app controls. End task stops the app immediately and can discard unsaved changes. Open app menu is available for supported icons. You choose when to open the Windows tray. What’s new now opens once after installation and each update.",
     action:"Preview Control Center",
     target:ControlId("control_center.preview"),
 },Announcement {

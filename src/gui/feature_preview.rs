@@ -35,6 +35,7 @@ struct Cache {
     key: u64,
     page: PageId,
     renderer: Native,
+    list_scrolling: bool,
     images: Vec<Image>,
 }
 thread_local! {
@@ -137,6 +138,7 @@ pub(super) fn show(
                         key,
                         page,
                         renderer,
+                        list_scrolling: false,
                         images: vec![],
                     });
                 }
@@ -180,12 +182,34 @@ pub(super) fn show(
                             {
                                 choose(&ctx, tab);
                             }
-                            if let Some(tab) = pointer.and_then(|pt| center.tab_at(pt)) {
-                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if let Some(pt) = pointer {
+                                let tab = center.tab_at(pt);
+                                let page_step = center.page_at(pt);
+                                if tab.is_some() || page_step.is_some() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
                                 if response.clicked_by(egui::PointerButton::Primary) {
-                                    choose(&ctx, tab);
+                                    if let Some(tab) = tab {
+                                        choose(&ctx, tab);
+                                    } else if let Some(n) = page_step {
+                                        center.page(n);
+                                    }
                                 }
                             }
+                            // Consume the smoothing tail as well as the wheel event.
+                            // Otherwise the same wheel notch also moves the Settings page.
+                            let line = ctx.options(|o| o.line_scroll_speed).max(1.);
+                            ctx.input_mut(|i| {
+                                let dy = i.raw_scroll_delta.y;
+                                if dy != 0. {
+                                    cache.list_scrolling = !i.modifiers.command
+                                        && pointer
+                                            .is_some_and(|pt| center.scroll_at(pt, -dy / line));
+                                }
+                                if cache.list_scrolling {
+                                    i.smooth_scroll_delta.y = 0.;
+                                }
+                            });
                         }
                         let tab = center_tab(&ctx);
                         let pos = motion::animate(
@@ -263,6 +287,7 @@ pub(super) fn show(
             let tip = match page {
                 PageId::Dock => "Hover over the icons",
                 PageId::WindowSwipe => "Drag or scroll to switch",
+                PageId::ControlCenter if center_tab(&ctx) != 0 => "Scroll the sample list",
                 _ => "Sample data",
             };
             let r = Rect::from_min_size(frame.left_bottom() + vec2(14., -48.), vec2(160., 34.));

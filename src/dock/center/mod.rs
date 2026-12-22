@@ -587,7 +587,7 @@ impl Center {
                 if window {
                     rows.push(("Close window", "\u{e8bb}", Action::Task(i, Close)));
                 }
-                rows.push(("End task…", "\u{e7e8}", Action::Task(i, End)));
+                rows.push(("End task", "\u{e7e8}", Action::Task(i, End)));
             }
             if entry.task.is_none() {
                 rows.push((
@@ -1134,7 +1134,7 @@ fn control_center_probe() {
         let popup = panel.menu.as_mut().unwrap();
         let open = POINT {
             x: popup.at.x + (75. * panel.scale) as i32,
-            y: popup.at.y + (59. * panel.scale) as i32,
+            y: popup.at.y + (81. * panel.scale) as i32,
         };
         popup.update(open, &cfg).unwrap();
         std::thread::sleep(Duration::from_millis(240));
