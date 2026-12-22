@@ -53,7 +53,13 @@ fn choose(ctx: &egui::Context, index: usize) {
 }
 const TABS: [&str; 3] = ["Controls", "Tray", "Notifications"];
 
-fn browse(response: &egui::Response, name: &str, labels: &[&str], current: usize) -> Option<usize> {
+fn browse(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    name: &str,
+    labels: &[&str],
+    current: usize,
+) -> Option<usize> {
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
@@ -75,11 +81,8 @@ fn browse(response: &egui::Response, name: &str, labels: &[&str], current: usize
         )
     });
     if motion::policy(ctx).keyboard {
-        ctx.layer_painter(response.layer_id).rect_stroke(
-            response.rect,
-            9.,
-            Stroke::new(2., theme::accent()),
-        );
+        ui.painter()
+            .rect_stroke(response.rect, 9., Stroke::new(2., theme::accent()));
     }
     ctx.input_mut(|i| {
         if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
@@ -173,7 +176,7 @@ pub(super) fn show(
                             let response =
                                 ui.interact(area, Id::new("center_preview"), Sense::click());
                             if let Some(tab) =
-                                browse(&response, "Control Center", &TABS, center_tab(&ctx))
+                                browse(ui, &response, "Control Center", &TABS, center_tab(&ctx))
                             {
                                 choose(&ctx, tab);
                             }
@@ -359,7 +362,7 @@ fn carousel(
     let key = if blocked {
         None
     } else {
-        browse(&response, "Switch Windows", &NAMES, c.target)
+        browse(ui, &response, "Switch Windows", &NAMES, c.target)
     };
     if let Some(next) = key {
         c.target = next;

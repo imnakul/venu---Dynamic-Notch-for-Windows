@@ -2174,6 +2174,120 @@ fn github_card_opens_only_the_venu_repository_in_both_sidebar_sizes() {
 }
 
 #[test]
+fn control_center_scrolls_from_preview_to_last_control_and_back() {
+    for (view, width, height) in [
+        (SettingsView::New, 1140., 820.),
+        (SettingsView::Old, 720., 480.),
+        (SettingsView::Experimental, 900., 600.),
+    ] {
+        let ctx = egui::Context::default();
+        let mut cfg = AppConfig::default();
+        cfg.settings_window.view = view;
+        cfg.control_center = true;
+        cfg.notch.click_through = true;
+        let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg)), true);
+        app.active = pages_for(view)
+            .iter()
+            .position(|p| p.id == PageId::ControlCenter)
+            .unwrap();
+        let mut time = 0.;
+        let mut render = |events| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, height),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |c| {
+                app.render_settings(c, |_| panic!("scroll should not save"))
+            });
+            let stage = slots::PREVIEW_RECTS.get(&ctx).unwrap().0;
+            let title = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
+            (stage, title, out)
+        };
+        let (start, title, _) = render(vec![]);
+        let wheel = |pos, y| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0., y),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for _ in 0..5 {
+            render(wheel(start.center(), -400.));
+        }
+        let (bottom, bar, out) = render(vec![]);
+        assert!(
+            bottom.top() < start.top() - 10.,
+            "wheel over the preview must move the page in {view:?}"
+        );
+        assert_eq!(bar, title);
+        assert!((bottom.height() - start.height()).abs() < 0.1);
+        let label = |s: &str| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(s) => {
+                        let rect = t.visual_bounding_rect();
+                        assert!(
+                            shape.clip_rect.contains_rect(rect),
+                            "{s} is clipped in {view:?}"
+                        );
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {s} in {view:?}"))
+        };
+        let last = label("This preview uses sample data");
+        assert!(last.bottom() < height);
+        let tab = label("Controls");
+        assert!(tab.top() >= bottom.bottom());
+        // The preview tools must still answer at their scrolled positions.
+        let mut click = |pos| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(vec![egui::Event::PointerMoved(pos)]);
+            render(vec![button(true)]);
+            render(vec![button(false)]);
+            render(vec![]).0
+        };
+        click(label("Tray").center());
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<usize>(egui::Id::new("cc_stage"))),
+            Some(1)
+        );
+        let large = click(bottom.right_bottom() - Vec2::splat(31.));
+        assert!(notch_preview::stage_state(&ctx).enlarged);
+        assert!(large.height() > start.height());
+        let restored = click(large.right_bottom() - Vec2::splat(31.));
+        assert!(!notch_preview::stage_state(&ctx).enlarged);
+        assert!(
+            (restored.top() - bottom.top()).abs() < 1.,
+            "{view:?} start {start:?} bottom {bottom:?} restored {restored:?}"
+        );
+        for _ in 0..5 {
+            render(wheel(last.center(), 400.));
+        }
+        let (back, bar, _) = render(vec![]);
+        assert_eq!(bar, title);
+        assert!((back.top() - start.top()).abs() < 1.);
+        feature_preview::release();
+    }
+}
+
+#[test]
 fn notifications_scroll_to_final_actions_and_keep_sidebar_footer() {
     let ctx = egui::Context::default();
     let mut cfg = AppConfig::default();

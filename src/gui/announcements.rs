@@ -143,7 +143,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Open Control Center with or without the Dock",
-    body:"Turn on Control Center under Preferences › Features. Try all three tabs with sample data in Settings. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. Right-click a tray icon for direct app controls, CPU and memory usage, file location and End task. Open app menu is available for supported icons. You choose when to open the Windows tray. What’s new now opens once after installation and each update.",
+    body:"Turn on Control Center under Preferences › Features. Try all three tabs with sample data in Settings. Scroll over the preview to reach the controls below. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. Right-click a tray icon for direct app controls, CPU and memory usage, file location and End task. Open app menu is available for supported icons. You choose when to open the Windows tray. What’s new now opens once after installation and each update.",
     action:"Preview Control Center",
     target:ControlId("control_center.preview"),
 },Announcement {

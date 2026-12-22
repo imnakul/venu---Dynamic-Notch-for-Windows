@@ -5,6 +5,7 @@ What's new in each version of Venu, written for the people who use it.
 ## [Unreleased]
 
 ### New
+- **Control Center settings.** Scroll over the preview or the controls to move the whole page. The title stays in place.
 - **Direct app controls.** Right-click a running app in the Dock or Control Center to close a window or confirm End task, even for apps that normally stay in the tray. The glass menu shows a CPU and memory sample. Control Center can show, minimize or restart supported apps, show app details and open their file location. Open Windows tray is now an explicit choice.
 - **Settings previews.** Hover over your Dock icons, drag or scroll through sample windows, and try the three Control Center tabs without changing anything on your desktop. Scrolling text keeps moving in the notch preview.
 - **Switch Windows.** Turn it on under Preferences › Features, then open Switch Windows in the sidebar. Choose a key and adjust sensitivity separately for swiping and scrolling. At 50%, two wheel notches move one window. The current window starts in the center, with the last one on the left. Previews grow smoothly as they slide into the center, even during quick scrolling. Small mouse movements between windows no longer flip the accent border back and forth. Release the key to switch or press Esc to cancel. Choose Frosted glass, Transparent tint, None or Solid. An optional pointer hint appears after holding the key for 300 ms. Swipe or scroll immediately to skip the hint.

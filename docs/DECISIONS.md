@@ -2,6 +2,10 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-22 — Control Center settings
+
+When the Control Center preview sits above its controls, scroll both together so the large drawer leaves every control reachable. Keep the title and notch recovery buttons fixed. The enlarged preview and side-by-side layout keep their existing space.
+
 ## 2026-12-22 — Direct app controls in Control Center and the Dock
 
 - Supersedes the automatic Windows tray handoff from December 19. Keep the glass menu usable even when Explorer exposes no button. Ask for the app’s menu only when a live button is available and keep Open Windows tray explicit.

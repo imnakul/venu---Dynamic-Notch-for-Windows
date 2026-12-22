@@ -1361,6 +1361,7 @@ impl SettingsApp {
         page: &Page,
         blocked: bool,
         beside: bool,
+        available: f32,
     ) -> notch_preview::StageAction {
         let ctx = ui.ctx().clone();
         // Taken, not read: the Shape tab writes it each frame it is drawn,
@@ -1410,7 +1411,6 @@ impl SettingsApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
         let enlarged = notch_preview::stage_state(&ctx).enlarged;
-        let available = ui.available_height();
         let height = if beside {
             (available - 18.).max(120.)
         } else if enlarged {
@@ -2015,6 +2015,8 @@ impl SettingsApp {
                 // The editor must still fit its widest control groups. Stack
                 // the preview on narrow windows and let zoom use the full area.
                 let mut editor = None;
+                let mut scrolling_center = None;
+                let blocked = self.finder.is_some() || self.news_open;
                 let demo = feature_preview::supports(page.id);
                 let preview_visible =
                     self.on_screen && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
@@ -2025,7 +2027,6 @@ impl SettingsApp {
                     && (view != SettingsView::Old || demo)
                     && self.active != prefs_page(view)
                 {
-                    let blocked = self.finder.is_some() || self.news_open;
                     if notch_preview::stage_state(ctx).enlarged
                         && !blocked
                         && !controls::menu_open(ctx)
@@ -2035,9 +2036,9 @@ impl SettingsApp {
                         notch_preview::shrink(ctx);
                     }
                     let area = ui.available_rect_before_wrap();
-                    let beside = view == SettingsView::Experimental
-                        && !notch_preview::stage_state(ctx).enlarged
-                        && area.width() >= 970.;
+                    let enlarged = notch_preview::stage_state(ctx).enlarged;
+                    let beside =
+                        view == SettingsView::Experimental && !enlarged && area.width() >= 970.;
                     let action = if beside {
                         let width = (area.width() * 0.42).max(540.);
                         let mut controls = area;
@@ -2046,9 +2047,21 @@ impl SettingsApp {
                         preview.max.x = controls.left() - 20.;
                         let mut stage_ui = ui.new_child(egui::UiBuilder::new().max_rect(preview));
                         editor = Some(ui.new_child(egui::UiBuilder::new().max_rect(controls)));
-                        Self::draw_stage(&mut stage_ui, &cfg_guard, page, blocked, true)
+                        Self::draw_stage(
+                            &mut stage_ui,
+                            &cfg_guard,
+                            page,
+                            blocked,
+                            true,
+                            area.height(),
+                        )
+                    } else if page.id == PageId::ControlCenter && !enlarged {
+                        // Keep the stacked drawer and its controls in one scroll area.
+                        // Measure here because scrolling content has unlimited height.
+                        scrolling_center = Some(area.height());
+                        notch_preview::StageAction::None
                     } else {
-                        Self::draw_stage(ui, &cfg_guard, page, blocked, false)
+                        Self::draw_stage(ui, &cfg_guard, page, blocked, false, area.height())
                     };
                     match action {
                         notch_preview::StageAction::None => {}
@@ -2057,7 +2070,9 @@ impl SettingsApp {
                         }
                         notch_preview::StageAction::Reminder => trigger_reminder(ctx),
                     }
-                    if notch_preview::stage_state(ctx).enlarged {
+                    // On the shrink click the enlarged stage still fills this frame.
+                    // Laying out the editor below it would reset the scroll position.
+                    if enlarged || notch_preview::stage_state(ctx).enlarged {
                         return;
                     }
                 }
@@ -2095,8 +2110,8 @@ impl SettingsApp {
                 if let Some(section) = scroll_to {
                     tab = page.part_of(section);
                 }
-                if !page.tabs.is_empty() {
-                    let labels: Vec<&str> = page.tabs.iter().map(|(label, _)| *label).collect();
+                let labels: Vec<&str> = page.tabs.iter().map(|(label, _)| *label).collect();
+                if !labels.is_empty() && scrolling_center.is_none() {
                     let badge = page
                         .tabs
                         .iter()
@@ -2142,6 +2157,11 @@ impl SettingsApp {
                                 let bar_left =
                                     ui.max_rect().right() - ui.spacing().scroll.bar_width;
                                 ui.set_width(width);
+                                if let Some(height) = scrolling_center {
+                                    Self::draw_stage(ui, &cfg_guard, page, blocked, false, height);
+                                    // The single Preview heading travels with the drawer.
+                                    controls::tabs(ui, tab_id, &labels, tab);
+                                }
                                 page_before = Some(cfg_guard.clone());
                                 let mut cx = PageCtx {
                                     cfg: &mut cfg_guard,
