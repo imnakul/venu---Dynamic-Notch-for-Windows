@@ -1,12 +1,12 @@
-//! Explorer keeps ownership. Only invoke live UI Automation buttons. Windows'
+//! Explorer keeps ownership. Resolve native tasks separately from live tray buttons. Windows'
 //! saved tray pictures are presentation data, never commands or launch paths.
+use super::super::task::Task;
 use crate::notch::shelf::Icon;
-use std::collections::HashMap;
 use windows::{
     core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::*,
-        System::{Com::*, Diagnostics::ToolHelp::*, Registry::*, Threading::*},
+        System::{Com::*, Registry::*},
         UI::{
             Accessibility::*,
             Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER},
@@ -20,7 +20,9 @@ pub struct Entry {
     pub icon: Option<Icon>,
     pub button: Option<usize>,
     pub venu: bool,
-    pub window: Option<(isize, String)>,
+    pub window: Option<isize>,
+    pub task: Option<Task>,
+    pub can_invoke: bool,
 }
 
 #[derive(Clone, Default)]
@@ -70,19 +72,15 @@ impl Identity {
         }
     }
 
-    unsafe fn icon_rect(&self) -> Option<RECT> {
+    unsafe fn registration(&self) -> Option<(Option<u32>, RECT)> {
         let mut id = NOTIFYICONIDENTIFIER {
             cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
             guidItem: self.guid.unwrap_or_default(),
             ..Default::default()
         };
-        let bounds = |id: &NOTIFYICONIDENTIFIER| {
-            Shell_NotifyIconGetRect(id)
-                .ok()
-                .filter(|r| r.left < r.right && r.top < r.bottom)
-        };
+        let bounds = |id: &NOTIFYICONIDENTIFIER| Shell_NotifyIconGetRect(id).ok();
         if self.guid.is_some() {
-            return bounds(&id);
+            return bounds(&id).map(|r| (None, r));
         }
         // Older apps register a window and a per-window ID instead of a GUID.
         // Only ask Explorer about windows of the matching running executable.
@@ -105,61 +103,55 @@ impl Identity {
                 return None;
             }
             id.hWnd = h;
-            bounds(&id)
+            bounds(&id).map(|r| (Some(pid), r))
         }))
     }
 }
 
-impl Entry {
-    pub unsafe fn show_window(&self) {
-        let Some((id, path)) = &self.window else {
-            return;
-        };
-        let hwnd = HWND(*id as _);
-        if super::super::apps::app_path(hwnd)
-            .is_some_and(|(current, _)| current.eq_ignore_ascii_case(path))
-        {
-            super::super::genie::restore(hwnd);
-        }
+// An icon can belong to a helper, not its parent. Prefer the exact owner.
+// Without a verified callback window use a unique visible window owner or
+// a live GUID registration with one candidate. A saved image alone is stale.
+fn owner(registered: Option<Option<u32>>, pids: &[u32], windows: &[(u32, isize)]) -> Option<u32> {
+    if let Some(Some(pid)) = registered {
+        return pids.contains(&pid).then_some(pid);
     }
+    if let Some(&(pid, _)) = windows.first() {
+        return windows.iter().all(|&(p, _)| p == pid).then_some(pid);
+    }
+    registered.and_then(|_| unique(pids.iter().copied()))
 }
 
-unsafe fn running() -> HashMap<String, Vec<u32>> {
-    let mut paths = HashMap::<String, Vec<u32>>::new();
-    let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-        return paths;
-    };
-    let mut p = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+#[cfg(test)]
+pub(in crate::dock) unsafe fn test_owner(path: &str, pid: u32) -> Option<Task> {
+    let identity = Identity {
+        legacy: Some((1, vec![pid])),
         ..Default::default()
     };
-    let mut more = Process32FirstW(snapshot, &mut p);
-    while more.is_ok() {
-        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.th32ProcessID)
-        {
-            let mut buf = [0u16; 1024];
-            let mut n = buf.len() as u32;
-            if QueryFullProcessImageNameW(
-                process,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut n,
-            )
-            .is_ok()
-            {
-                paths
-                    .entry(String::from_utf16_lossy(&buf[..n as usize]).to_lowercase())
-                    .or_default()
-                    .push(p.th32ProcessID);
-            }
-            let _ = CloseHandle(process);
-        }
-        more = Process32NextW(snapshot, &mut p);
-    }
-    let _ = CloseHandle(snapshot);
-    paths
+    resolve(path, &[pid], &identity, &[]).0
 }
-
+unsafe fn resolve(
+    path: &str,
+    pids: &[u32],
+    identity: &Identity,
+    windows: &[(String, isize, Option<String>)],
+) -> (Option<Task>, Option<isize>) {
+    let visible: Vec<_> = windows
+        .iter()
+        .filter(|(p, _, _)| p.eq_ignore_ascii_case(path))
+        .filter_map(|(_, id, _)| {
+            let pid = super::super::apps::window_pid(HWND(*id as _), None)?;
+            pids.contains(&pid).then_some((pid, *id))
+        })
+        .collect();
+    let Some(pid) = owner(identity.registration().map(|r| r.0), pids, &visible) else {
+        return (None, None);
+    };
+    let window = visible.iter().find(|(p, _)| *p == pid).map(|(_, id)| *id);
+    match Task::capture(pid).filter(|t| t.matches_path(path)) {
+        Some(t) => (Some(t), window),
+        None => (None, None),
+    }
+}
 unsafe fn snapshot(root: HKEY, key: &HSTRING) -> Option<Icon> {
     let mut data = vec![0u8; 128 * 1024];
     let mut n = data.len() as u32;
@@ -233,7 +225,7 @@ unsafe fn saved() -> Vec<Entry> {
     {
         return vec![];
     }
-    let mut paths = running();
+    let mut paths = super::super::task::running().unwrap_or_default();
     let windows = super::super::apps::running_windows();
     let own = std::env::current_exe().ok();
     let mut entries = vec![];
@@ -289,13 +281,14 @@ unsafe fn saved() -> Vec<Entry> {
         ) {
             continue;
         }
+        let identity = Identity::read(root, &key, processes.clone());
+        let (task, window) = resolve(&path, &processes, &identity, &windows);
         entries.push(Entry {
             name: name.into(),
-            identity: Identity::read(root, &key, processes),
-            window: windows
-                .iter()
-                .find(|(p, _, _)| path.eq_ignore_ascii_case(p))
-                .map(|(p, id, _)| (*id, p.clone())),
+            identity,
+            task,
+            window,
+            can_invoke: false,
             venu: own
                 .as_ref()
                 .is_some_and(|exe| path.eq_ignore_ascii_case(&exe.to_string_lossy())),
@@ -310,20 +303,21 @@ unsafe fn saved() -> Vec<Entry> {
 
 pub struct Button {
     element: IUIAutomationElement,
-    pub invoke: IUIAutomationInvokePattern,
+    invoke: Option<IUIAutomationInvokePattern>,
 }
 impl Button {
-    unsafe fn menu(&self, expected: &str) -> bool {
+    unsafe fn matches(&self, expected: &str) -> bool {
         // Explorer can recycle a button while the glass menu is open.
         let Ok(name) = self.element.CurrentName() else {
             return false;
         };
-        if name
-            .to_string()
+        name.to_string()
             .lines()
             .next()
-            .is_none_or(|s| s.trim() != expected)
-        {
+            .is_some_and(|s| s.trim() == expected)
+    }
+    unsafe fn menu(&self, expected: &str) -> bool {
+        if !self.matches(expected) {
             return false;
         }
         self.element
@@ -349,10 +343,13 @@ pub unsafe fn read() -> (Vec<Entry>, Vec<(String, Button)>) {
             }))
         {
             entry.button = Some(index);
+            entry.can_invoke = buttons[index].1.invoke.is_some();
         } else {
             entries.push(Entry {
                 identity: Identity::default(),
                 window: None,
+                task: None,
+                can_invoke: buttons[index].1.invoke.is_some(),
                 venu: name == "Venu - Dynamic Notch for Windows",
                 name: name.clone(),
                 icon: None,
@@ -384,7 +381,10 @@ unsafe fn find_button<'a>(
 ) -> Option<&'a (String, Button)> {
     // Use the OS-reported icon location only to identify the live button.
     // Never move the pointer or send a click at screen coordinates.
-    if let Some(r) = identity.icon_rect() {
+    if let Some((_, r)) = identity
+        .registration()
+        .filter(|(_, r)| r.left < r.right && r.top < r.bottom)
+    {
         let x = r.left + (r.right - r.left) / 2;
         let y = r.top + (r.bottom - r.top) / 2;
         if let Some(button) = unique(buttons.iter().filter(|(_, b)| {
@@ -402,6 +402,23 @@ unsafe fn find_button<'a>(
     )
 }
 
+// The explicit Windows tray command is the only route that may expand it.
+pub unsafe fn windows_menu(name: &str, identity: &Identity) -> bool {
+    if !overflow_visible() && super::super::status::invoke().is_err() {
+        return false;
+    }
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(45));
+        if !overflow_visible() {
+            continue;
+        }
+        if let Some((label, b)) = find_button(&live(true), name, identity) {
+            return b.menu(label);
+        }
+    }
+    false
+}
+
 unsafe fn overflow_visible() -> bool {
     [
         w!("TopLevelWindowForOverflowXamlIsland"),
@@ -411,43 +428,26 @@ unsafe fn overflow_visible() -> bool {
     .any(|class| FindWindowW(class, None).is_ok_and(|h| IsWindowVisible(h).as_bool()))
 }
 
-pub unsafe fn app_menu(button: Option<&(String, Button)>, name: &str, identity: &Identity) {
-    if let Some((label, button)) = button {
-        if button.menu(label) {
-            return;
+// Retry with a fresh verified match if Explorer recycled the button.
+// Never open the Windows overflow in response to an app action.
+pub unsafe fn action(
+    button: Option<&(String, Button)>,
+    name: &str,
+    identity: &Identity,
+    menu: bool,
+) -> bool {
+    let run = |(label, b): &(String, Button)| {
+        if menu {
+            b.menu(label)
+        } else {
+            b.matches(label) && b.invoke.as_ref().is_some_and(|v| v.Invoke().is_ok())
         }
+    };
+    if button.is_some_and(run) {
+        return true;
     }
-    reveal(name, Some(identity));
-}
-
-// If Explorer doesn't expose a unique match or the app declines the menu,
-// keep the Windows tray open for manual selection. Never fall back to Open.
-pub unsafe fn reveal(name: &str, menu: Option<&Identity>) {
-    if !overflow_visible() && super::super::status::invoke().is_err() {
-        super::Control::Tray.open();
-        return;
-    }
-    for _ in 0..6 {
-        std::thread::sleep(std::time::Duration::from_millis(55));
-        let buttons = live(true);
-        if buttons.is_empty() {
-            continue;
-        }
-        if let Some(identity) = menu {
-            if let Some((label, button)) = find_button(&buttons, name, identity) {
-                button.menu(label);
-                return;
-            }
-        } else if let Some((_, button)) = unique(
-            buttons
-                .iter()
-                .filter(|(label, _)| label.eq_ignore_ascii_case(name)),
-        ) {
-            let _ = button.invoke.Invoke();
-        }
-        // Leave the populated tray alone if we cannot identify its owner.
-        break;
-    }
+    let fresh = live(false);
+    find_button(&fresh, name, identity).is_some_and(run)
 }
 
 unsafe fn live(overflow_only: bool) -> Vec<(String, Button)> {
@@ -481,7 +481,7 @@ unsafe fn live(overflow_only: bool) -> Vec<(String, Button)> {
         };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid != explorer || (index < 2 && !IsWindowVisible(h).as_bool()) {
+        if pid != explorer {
             continue;
         }
         let Ok(root) = uia.ElementFromHandle(h) else {
@@ -508,11 +508,10 @@ unsafe fn live(overflow_only: bool) -> Vec<(String, Button)> {
             {
                 continue;
             }
-            let Ok(button) =
-                item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            else {
-                continue;
-            };
+            // Right-click may work even without support for left-click.
+            let button = item
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                .ok();
             let label = item.CurrentName().unwrap_or_default().to_string();
             let name = label.lines().next().unwrap_or("").trim();
             if name.is_empty() {
@@ -528,6 +527,18 @@ unsafe fn live(overflow_only: bool) -> Vec<(String, Button)> {
         }
     }
     buttons
+}
+
+#[test]
+fn verify_icon_owners_and_reject_stale_or_ambiguous_entries() {
+    let apps = &[14, 15];
+    assert_eq!(owner(Some(Some(15)), apps, &[(14, 101)]), Some(15));
+    assert_eq!(owner(Some(Some(99)), apps, &[]), None);
+    assert_eq!(owner(None, &[14], &[]), None);
+    assert_eq!(owner(Some(None), apps, &[]), None);
+    assert_eq!(owner(Some(None), &[14], &[]), Some(14));
+    assert_eq!(owner(None, apps, &[(15, 101), (14, 102)]), None);
+    assert_eq!(owner(None, apps, &[(15, 101), (15, 102)]), Some(15));
 }
 
 #[test]
@@ -614,18 +625,27 @@ fn native_menu_probe() {
         let worker = std::thread::spawn(move || {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
             std::thread::sleep(Duration::from_millis(200));
-            app_menu(
-                None,
-                "test-host",
-                &Identity {
-                    tooltip: Some(name.clone()),
-                    ..Identity::default()
-                },
-            );
-            let hidden = live(true);
-            let direct = unique(hidden.iter().filter(|(label, _)| label == &name)).unwrap();
-            assert!(!direct.1.menu("different-icon"));
-            app_menu(Some(direct), &name, &Identity::default());
+            let identity = Identity {
+                tooltip: Some(name.clone()),
+                ..Default::default()
+            };
+            let was_visible = overflow_visible();
+            let direct = action(None, "test-host", &identity, true);
+            assert_eq!(overflow_visible(), was_visible);
+            assert!(windows_menu("test-host", &identity));
+            let mut hidden = vec![];
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(50));
+                hidden = live(true);
+                if hidden.iter().any(|(label, _)| label == &name) {
+                    break;
+                }
+            }
+            let button = unique(hidden.iter().filter(|(label, _)| label == &name)).unwrap();
+            assert!(!button.1.menu("different-icon"));
+            if !direct {
+                assert!(action(Some(button), &name, &Identity::default(), true));
+            }
             let entries = saved();
             let matched = entries
                 .iter()

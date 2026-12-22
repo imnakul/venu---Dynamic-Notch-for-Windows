@@ -12,6 +12,7 @@ mod recent;
 mod render;
 pub(crate) mod stage;
 mod status;
+mod task;
 pub(crate) mod taskbar;
 mod watch;
 mod work_area;
@@ -1186,7 +1187,8 @@ impl Dock {
                 }
             }
             Close(id) => popup.close(id),
-            Exit => popup.exit(),
+            ExitVenu => popup.exit_venu(),
+            EndTask => popup.end_task(),
             _ => {}
         }
     }

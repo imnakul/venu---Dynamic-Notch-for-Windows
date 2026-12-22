@@ -67,6 +67,8 @@ impl Sample {
                     identity: Default::default(),
                     venu: false,
                     window: None,
+                    task: None,
+                    can_invoke: false,
                     button: None,
                     name: name.into(),
                     icon: shelf::icon_for(&format!(r"{root}\{path}{ext}"), 48),

@@ -2,6 +2,12 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-22 — Direct app controls in Control Center and the Dock
+
+- Supersedes the automatic Windows tray handoff from December 19. Keep the glass menu usable even when Explorer exposes no button. Ask for the app’s menu only when a live button is available and keep Open Windows tray explicit.
+- Close window lets the app handle unsaved work or hide in the tray. End task requires confirmation and stops the verified process, including any tray activity it owns. Avoid guessing across unrelated instances. Restart waits for normal exit to prevent a second copy.
+- Sample CPU and memory when the menu opens. No background polling. See [Dock](specs/dock.md).
+
 ## 2026-12-21 — Feature previews in Settings
 
 Show each feature on its own page, with the same scene and enlarge controls. Reuse the Dock’s resolved icons and clock. Use sample windows and sample alerts to keep desktop content private. Gestures and tab changes stay in the preview. See [preview scope](specs/settings-preview-real-painter.md).

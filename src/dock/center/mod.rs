@@ -4,8 +4,10 @@ mod paint;
 mod sample;
 pub(crate) use sample::Sample;
 mod tray;
+#[cfg(test)]
+pub(super) use tray::test_owner;
 
-use super::{menu, render, status::Control, Config, Layer};
+use super::{menu, render, status::Control, task, Config, Layer};
 use crate::{
     gui::motion::{Bezier, Policy, Tween, GLIDE, TABS_SECS},
     notch::{media::MediaWatcher, notify, shelf},
@@ -51,7 +53,8 @@ pub(super) enum Action {
     Media(i32),
     Icon(usize),
     AppMenu(usize),
-    ShowWindow(usize),
+    WindowsMenu(usize),
+    Task(usize, task::Command),
     Venu(usize),
     Page(i32),
     Month(i32),
@@ -65,6 +68,7 @@ struct State {
     loading_brightness: bool,
     loading_bluetooth: bool,
     tray_requested: bool,
+    tray_status: Option<&'static str>,
     h24: bool,
     sound: Option<(u32, bool)>,
     brightness: Option<u32>,
@@ -313,8 +317,13 @@ impl Center {
             self.worker = Worker::new(self.at).ok();
         }
         if self.worker.as_ref().is_none_or(|w| w.tx.send(job).is_err()) {
-            self.tab.open();
-            self.close();
+            if self.tab == Control::Tray {
+                self.state.tray_status = Some("Couldn’t read tray apps. Reopen Control Center.");
+                self.dirty = true;
+            } else {
+                self.tab.open();
+                self.close();
+            }
         }
     }
     fn select(&mut self, tab: Control) {
@@ -426,38 +435,46 @@ impl Center {
                     }
                 }
             }
-            AppMenu(i) => {
-                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
-                    self.send(Job::AppMenu(
-                        entry.button,
-                        entry.name.clone(),
-                        entry.identity.clone(),
-                    ));
-                    self.close();
-                }
-            }
-            ShowWindow(i) => {
-                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
-                    unsafe { entry.show_window() };
-                    self.close();
+            Task(i, cmd) => {
+                if let Some(entry) = self.state.icons.as_ref().and_then(|icons| icons.get(i)) {
+                    if let Some(t) = &entry.task {
+                        t.run(cmd, entry.window);
+                        self.close();
+                    }
                 }
             }
             Venu(id) => {
                 self.close();
                 crate::tray::run_command(id);
             }
-            Icon(i) => {
-                if let Some(entry) = self.state.icons.as_ref().and_then(|rows| rows.get(i)) {
-                    if entry.venu {
-                        self.close();
-                        crate::tray::request_settings_window();
-                        return;
-                    }
-                    self.send(match entry.button {
-                        Some(index) => Job::Invoke(index),
-                        None => Job::Reveal(entry.name.clone()),
-                    });
+            WindowsMenu(i) => {
+                if let Some(entry) = self.state.icons.as_ref().and_then(|entries| entries.get(i)) {
+                    self.state.tray_status = Some("Looking for this app in the Windows tray…");
+                    self.send(Job::WindowsMenu(entry.name.clone(), entry.identity.clone()));
+                }
+            }
+            Icon(i) | AppMenu(i) => {
+                let Some(entry) = self.state.icons.as_ref().and_then(|icons| icons.get(i)) else {
+                    return;
+                };
+                if entry.venu {
                     self.close();
+                    crate::tray::request_settings_window();
+                    return;
+                }
+                let menu = matches!(a, AppMenu(_));
+                if !menu && entry.window.is_some() {
+                    self.activate(Task(i, task::Command::Show));
+                } else if let Some(index) = entry.button.filter(|_| menu || entry.can_invoke) {
+                    self.state.tray_status = Some("Contacting app…");
+                    self.send(Job::TrayButton {
+                        index,
+                        name: entry.name.clone(),
+                        identity: entry.identity.clone(),
+                        menu,
+                    });
+                } else {
+                    self.state.tray_status = Some("Use Open Windows tray for this app’s commands.");
                 }
             }
             Month(n) => {
@@ -539,17 +556,46 @@ impl Center {
                 })
                 .collect()
         } else {
-            let mut rows = vec![("Open app menu", "\u{e712}", Action::AppMenu(i))];
+            let mut rows = vec![];
+            use task::Command::*;
+            let window = entry.window.is_some();
             if entry.button.is_some() {
-                rows.push(("Open", "\u{e8a7}", Action::Icon(i)));
-            } else if entry.window.is_some() {
-                rows.push(("Show window", "\u{e8a7}", Action::ShowWindow(i)));
+                rows.push(("Open app menu", "\u{e712}", Action::AppMenu(i)));
+            } else {
+                rows.push((
+                    "App menu via Windows tray",
+                    "\u{e70e}",
+                    Action::WindowsMenu(i),
+                ));
             }
-            rows.push((
-                "Taskbar settings",
-                "\u{e713}",
-                Action::Settings("ms-settings:taskbar"),
-            ));
+            if window || entry.can_invoke {
+                rows.push((
+                    if window { "Show window" } else { "Open" },
+                    "\u{e8a7}",
+                    Action::Icon(i),
+                ));
+            }
+            if let Some(task) = &entry.task {
+                if window {
+                    rows.push(("Minimize", "\u{e921}", Action::Task(i, Minimize)));
+                    if task.can_restart() {
+                        rows.push(("Restart…", "\u{e72c}", Action::Task(i, Restart)));
+                    }
+                }
+                rows.push(("App information", "\u{e946}", Action::Task(i, Info)));
+                rows.push(("Open file location", "\u{e8b7}", Action::Task(i, Reveal)));
+                if window {
+                    rows.push(("Close window", "\u{e8bb}", Action::Task(i, Close)));
+                }
+                rows.push(("End task…", "\u{e7e8}", Action::Task(i, End)));
+            }
+            if entry.task.is_none() {
+                rows.push((
+                    "Taskbar settings",
+                    "\u{e713}",
+                    Action::Settings("ms-settings:taskbar"),
+                ));
+            }
             rows
         };
         let area = RECT {
@@ -570,6 +616,9 @@ impl Center {
             )
             .ok()
         };
+        if let Some(menu) = self.menu.as_mut() {
+            menu.track(entry.task.clone());
+        }
     }
     fn input(&mut self, msg: u32, pos: POINT) -> bool {
         if msg == WM_CAPTURECHANGED {
@@ -602,6 +651,18 @@ impl Center {
             if let Some(s) = self.pressed.take() {
                 self.drag(s, pos, true);
                 if self.hit(pos).is_some_and(|hit| hit.action == s.action) {
+                    if let Action::Icon(i) = s.action {
+                        if self
+                            .state
+                            .icons
+                            .as_ref()
+                            .and_then(|icons| icons.get(i))
+                            .is_some_and(|e| !e.venu && e.window.is_none() && !e.can_invoke)
+                        {
+                            self.show_tray_menu(i, pos);
+                            return true;
+                        }
+                    }
                     self.activate(s.action);
                 }
                 return true;
@@ -661,7 +722,18 @@ impl Center {
                     }
                     self.state.networks = Some(v);
                 }
-                Update::Icons(v) => self.state.icons = Some(v),
+                Update::Icons(v) => {
+                    self.pressed = None;
+                    self.menu = None;
+                    self.state.icons = Some(v);
+                }
+                Update::TrayResult(success) => {
+                    self.state.tray_status =
+                        (!success).then_some("Unavailable here. Try Open Windows tray.");
+                    if success && self.tab == Control::Tray {
+                        self.close();
+                    }
+                }
                 Update::JoinFailed => {
                     if self.state.joining.take().is_some() {
                         self.next_refresh = None;
@@ -680,6 +752,9 @@ impl Center {
         cfg: &Config,
     ) -> Result<()> {
         if let Some(menu) = &mut self.menu {
+            if wheel != 0 && menu.contains(p) {
+                menu.scroll(wheel.signum());
+            }
             if !menu.active(p, self.layer.hwnd) {
                 menu.close_menu();
             }
@@ -809,11 +884,12 @@ fn control_device_probe() {
             Update::Bright(v) => eprintln!("monitor brightness supported {}", v.is_some()),
             Update::Bluetooth(v) => eprintln!("Bluetooth supported {}", v.is_some()),
             Update::Icons(v) => eprintln!(
-                "tray entries {}, direct {}, pictures {}, matched windows {}, Venu {}",
+                "tray entries {}, direct {}, pictures {}, matched windows {}, verified processes {}, Venu {}",
                 v.len(),
                 v.iter().filter(|e| e.button.is_some()).count(),
                 v.iter().filter(|e| e.icon.is_some()).count(),
                 v.iter().filter(|e| e.window.is_some()).count(),
+                v.iter().filter(|e| e.task.is_some()).count(),
                 v.iter().filter(|e| e.venu).count()
             ),
             _ => panic!("unexpected device output"),
@@ -851,7 +927,9 @@ fn control_center_probe() {
                 .map(|i| tray::Entry {
                     identity: tray::Identity::default(),
                     venu: i == 0,
-                    window: None,
+                    window: (i == 1).then_some(1),
+                    task: (i == 1).then(task::Task::example),
+                    can_invoke: true,
                     name: ["Venu", "Messenger", "Calendar", "Photos", "Notes"][i % 5].into(),
                     icon: None,
                     button: Some(i),
@@ -1080,13 +1158,37 @@ fn control_center_probe() {
             popup.up(second),
             Some(menu::Action::Center(Action::Icon(1)))
         );
+        let end = POINT {
+            x: open.x,
+            y: popup.at.y + popup.size.cy - (29. * panel.scale) as i32,
+        };
+        popup.down(end);
+        assert_eq!(
+            popup.up(end),
+            Some(menu::Action::Center(Action::Task(1, task::Command::End)))
+        );
+        let close = POINT {
+            y: end.y - (31. * panel.scale) as i32,
+            ..end
+        };
+        popup.down(close);
+        assert_eq!(
+            popup.up(close),
+            Some(menu::Action::Center(Action::Task(1, task::Command::Close)))
+        );
         assert!(panel.input(WM_LBUTTONDOWN, open));
         assert!(panel.input(WM_LBUTTONUP, open));
         assert!(matches!(jobs.try_recv(), Ok(Job::Load(Control::Tray))));
         assert!(
-            matches!(jobs.try_recv(), Ok(Job::AppMenu(Some(1), name, _)) if name == "Messenger")
+            matches!(jobs.try_recv(), Ok(Job::TrayButton{index:1, name, menu:true,..}) if name == "Messenger")
         );
-        assert!(panel.closing && panel.menu.is_none());
+        assert!(!panel.closing && panel.menu.is_none());
+        updates.send(Update::TrayResult(false)).unwrap();
+        panel.receive();
+        assert!(!panel.closing && panel.state.tray_status.is_some());
+        updates.send(Update::TrayResult(true)).unwrap();
+        panel.receive();
+        assert!(panel.closing);
         assert!(jobs.try_recv().is_err());
         panel.state.joining = Some("Home".to_string());
         updates

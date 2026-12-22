@@ -169,9 +169,13 @@ pub enum Job {
     ),
     Networks,
     Join(Network),
-    Invoke(usize),
-    AppMenu(Option<usize>, String, tray::Identity),
-    Reveal(String),
+    WindowsMenu(String, tray::Identity),
+    TrayButton {
+        index: usize,
+        name: String,
+        identity: tray::Identity,
+        menu: bool,
+    },
 }
 pub enum Update {
     Sound(Option<(u32, bool)>),
@@ -180,6 +184,7 @@ pub enum Update {
     BluetoothBlocked,
     Networks(Vec<Network>),
     Icons(Vec<tray::Entry>),
+    TrayResult(bool),
     JoinFailed,
 }
 pub struct Worker {
@@ -212,24 +217,13 @@ unsafe fn serve(point: POINT, requests: Receiver<Job>, send: Sender<Update>) {
                 buttons = actions;
                 Update::Icons(entries)
             }
-            Reveal(name) => {
-                tray::reveal(&name, None);
-                continue;
-            }
-            AppMenu(index, name, identity) => {
-                tray::app_menu(index.and_then(|i| buttons.get(i)), &name, &identity);
-                continue;
-            }
-            Invoke(i) => {
-                if buttons
-                    .get(i)
-                    .is_some_and(|(_, b)| b.invoke.Invoke().is_ok())
-                {
-                    continue;
-                }
-                Control::Tray.open();
-                continue;
-            }
+            WindowsMenu(name, identity) => Update::TrayResult(tray::windows_menu(&name, &identity)),
+            TrayButton {
+                index,
+                name,
+                identity,
+                menu,
+            } => Update::TrayResult(tray::action(buttons.get(index), &name, &identity, menu)),
             Load(Control::Clock) => continue,
             Bright(v) => Update::Bright(brightness(point, Some(v))),
             Bluetooth(v, access) => {

@@ -3,7 +3,7 @@ use super::{
     apps::Item,
     pins, recent,
     render::{color, radius, rect, round},
-    shelf, Config, Layer,
+    shelf, task, Config, Layer,
 };
 use crate::gui::motion::{Policy, Tween, FEEDBACK, PRESS_SECS};
 use crate::notch::text::TextEngine;
@@ -37,7 +37,8 @@ pub enum Action {
     ToggleLock,
     Settings,
     Close(isize),
-    Exit,
+    ExitVenu,
+    EndTask,
 }
 struct Row {
     label: String,
@@ -66,6 +67,9 @@ pub struct Popup {
     anchor: POINT,
     area: RECT,
     title: String,
+    task: Option<task::Task>,
+    usage: Option<Receiver<String>>,
+    summary: Option<String>,
     rows: Vec<Row>,
     history: Option<Receiver<Vec<String>>>,
     hover: Option<usize>,
@@ -113,6 +117,7 @@ impl Popup {
         let mut history = None;
         let mut title = "Dock".to_owned();
         let mut owners = Vec::new();
+        let mut target = None;
         if item.is_some_and(Item::is_start) {
             title = "Start".into();
             rows.push(Row::new("Open Start", "\u{e8a7}", Direct));
@@ -173,11 +178,12 @@ impl Popup {
             }
             if let Some(h) = current {
                 rows.push(Row::new("Close window", "\u{e8bb}", Close(h.0 as isize)));
-                rows.push(Row::new(
-                    if own { "Exit Venu" } else { "Exit app" },
-                    "\u{e7e8}",
-                    Exit,
-                ));
+                if own {
+                    rows.push(Row::new("Exit Venu", "\u{e7e8}", ExitVenu));
+                } else if let Some(task) = task::Task::for_window(h.0 as isize, &app.target) {
+                    target = Some(task);
+                    rows.push(Row::new("End task…", "\u{e7e8}", EndTask));
+                }
             }
         } else if item.is_some_and(|i| i.pin.is_some()) {
             rows.push(Row::new("Remove separator", "\u{e74d}", Unpin));
@@ -198,7 +204,12 @@ impl Popup {
         popup.index = index;
         popup.history = history;
         popup.owners = owners;
+        popup.track(target);
         Ok(popup)
+    }
+    pub(super) fn track(&mut self, target: Option<task::Task>) {
+        self.usage = target.as_ref().map(task::Task::summary);
+        self.task = target;
     }
     pub(super) unsafe fn for_center(
         title: String,
@@ -233,6 +244,9 @@ impl Popup {
             area,
             title,
             rows,
+            task: None,
+            usage: None,
+            summary: None,
             history: None,
             hover: None,
             pressed: None,
@@ -316,7 +330,12 @@ impl Popup {
         let down = self.in_center()
             && below > above
             && (above as f32) < (TOP + BOTTOM + ROW * self.rows.len() as f32) * s;
-        let room = (if down { below } else { above }) as f32 / s;
+        let room = (if self.in_center() {
+            above + below
+        } else {
+            above
+        }) as f32
+            / s;
         self.capacity = (((room - TOP - BOTTOM) / ROW).floor() as usize)
             .max(1)
             .min(self.rows.len());
@@ -332,9 +351,9 @@ impl Popup {
                 (self.area.right - width).max(self.area.left),
             ),
             y: if down {
-                self.anchor.y
+                self.anchor.y.min(self.area.bottom - height)
             } else {
-                self.anchor.y - height
+                (self.anchor.y - height).max(self.area.top)
             },
         };
         self.dirty = true;
@@ -387,17 +406,27 @@ impl Popup {
             .any(|&(old, p)| id == old && pid(h) == p && IsWindowVisible(h).as_bool())
     }
     pub unsafe fn close(&self, id: isize) {
+        if let Some(task) = &self.task {
+            task.run(task::Command::Close, Some(id));
+            return;
+        }
         if self.valid(id) {
             let _ = PostMessageW(HWND(id as _), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
-    pub unsafe fn exit(&self) {
-        for &(id, p) in &self.owners {
-            if p == std::process::id() && self.valid(id) {
-                super::prepare_exit();
-                std::process::exit(0);
-            }
-            self.close(id);
+    pub unsafe fn exit_venu(&self) {
+        if self
+            .owners
+            .iter()
+            .any(|&(id, p)| p == std::process::id() && self.valid(id))
+        {
+            super::prepare_exit();
+            std::process::exit(0);
+        }
+    }
+    pub fn end_task(&self) {
+        if let Some(task) = &self.task {
+            task.run(task::Command::End, None);
         }
     }
     pub fn scroll(&mut self, delta: isize) {
@@ -407,6 +436,17 @@ impl Popup {
         self.dirty = true;
     }
     pub unsafe fn update(&mut self, p: POINT, cfg: &Config) -> Result<()> {
+        if let Some(rx) = &self.usage {
+            match rx.try_recv() {
+                Ok(info) => {
+                    self.summary = Some(info);
+                    self.usage = None;
+                    self.dirty = true;
+                }
+                Err(TryRecvError::Disconnected) => self.usage = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         // Grow upward when history arrives. Keep the bottom action rows fixed.
         let stable = self
             .hit(p)
@@ -542,7 +582,18 @@ impl Popup {
                 Ok(())
             };
         b.SetColor(&color(1., 0.97));
-        text(&self.title, &heading, 23. * s, 25. * s, width - 46. * s)?;
+        let title_y = if self.task.is_some() { 16. } else { 25. };
+        text(&self.title, &heading, 23. * s, title_y * s, width - 46. * s)?;
+        if let Some(task) = &self.task {
+            b.SetColor(&color(1., 0.72));
+            text(
+                self.summary.as_deref().unwrap_or_else(|| task.name()),
+                &section,
+                23. * s,
+                31. * s,
+                width - 46. * s,
+            )?;
+        }
         b.SetColor(&color(1., 0.16));
         t.FillRectangle(&rect(19. * s, 39. * s, width - 38. * s, 1.), &b);
         let intensity = self.strength.value(now);
@@ -576,7 +627,12 @@ impl Popup {
                 text(&row.label, &section, 23. * s, cy, width - 46. * s)?;
                 continue;
             }
-            if row.action == Action::Exit {
+            if matches!(
+                row.action,
+                Action::EndTask
+                    | Action::ExitVenu
+                    | Action::Center(super::center::Action::Task(_, task::Command::End))
+            ) {
                 b.SetColor(&D2D1_COLOR_F {
                     r: 1.,
                     g: 0.67,
@@ -663,7 +719,7 @@ fn popup_probe() {
         menu.rows
             .push(Row::new("Close window", "\u{e8bb}", Action::Close(0)));
         menu.rows
-            .push(Row::new("Exit app", "\u{e7e8}", Action::Exit));
+            .push(Row::new("End task…", "\u{e7e8}", Action::EndTask));
         let cfg = Config::default();
         menu.update(POINT::default(), &cfg).unwrap();
         assert_eq!(menu.at.x, area.left);

@@ -333,19 +333,10 @@ impl Canvas<'_> {
         icons: Option<&[tray::Entry]>,
         start: usize,
         limit: usize,
-        sample: bool,
+        hint: &str,
     ) -> Result<()> {
         self.label("Tray apps", 30., 137., 288.)?;
-        self.sub(
-            if sample {
-                "Sample tray icons"
-            } else {
-                "Right-click an icon for actions."
-            },
-            30.,
-            160.,
-            322.,
-        )?;
+        self.sub(hint, 30., 160., 322.)?;
         if icons.is_none_or(|v| v.is_empty()) {
             self.sub(
                 if icons.is_none() {
@@ -662,7 +653,13 @@ impl Center {
                     self.state.icons.as_deref(),
                     self.scroll,
                     self.limit,
-                    self.state.sample_alerts.is_some(),
+                    if self.state.sample_alerts.is_some() {
+                        "Sample tray icons"
+                    } else {
+                        self.state
+                            .tray_status
+                            .unwrap_or("Right-click an icon for actions.")
+                    },
                 )?;
             }
             Control::Clock => {
