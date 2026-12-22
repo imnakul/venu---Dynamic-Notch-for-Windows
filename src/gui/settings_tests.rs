@@ -1765,6 +1765,43 @@ fn setting_rows_center_labels_and_controls_between_dividers() {
 }
 
 #[test]
+fn previews_stop_when_settings_is_hidden_and_resume_on_show() {
+    let ctx = egui::Context::default();
+    let mut cfg = AppConfig::default();
+    cfg.settings_window.view = SettingsView::New;
+    cfg.control_center = true;
+    let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg)), true);
+    for page in [PageId::Appearance, PageId::ControlCenter] {
+        app.active = NEW_PAGES.iter().position(|p| p.id == page).unwrap();
+        for (visible, minimized) in [(true, false), (false, false), (true, true), (true, false)] {
+            app.on_screen = visible;
+            slots::PREVIEW_RECTS.take(&ctx);
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::from(WINDOW_SIZE),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&input.viewport_id)
+                .unwrap()
+                .minimized = Some(minimized);
+            let _ = ctx.run(input, |c| {
+                app.render_settings(c, |_| panic!("unexpected save"))
+            });
+            assert_eq!(
+                slots::PREVIEW_RECTS.get(&ctx).is_some(),
+                visible && !minimized
+            );
+        }
+    }
+    feature_preview::release();
+    notch_preview::release_stage();
+}
+
+#[test]
 fn editor_fits_the_narrowest_content_column() {
     let ctx = egui::Context::default();
     let mut cfg = AppConfig::default();
@@ -1773,9 +1810,12 @@ fn editor_fits_the_narrowest_content_column() {
     cfg.overlay_enabled = true;
     cfg.flash.enabled = true;
     cfg.dock.enabled = true;
+    cfg.control_center = true;
     cfg.window_swipe = true;
+    cfg.settings_window.window_swipe_seen = true;
+    cfg.settings_window.dock_features_seen = true;
     let cfg = Arc::new(RwLock::new(cfg));
-    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
     let mut errors = vec![];
     for view in [
         SettingsView::Old,

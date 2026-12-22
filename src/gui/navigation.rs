@@ -133,6 +133,7 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.features.window_swipe", S::Features),
     both("dock.appearance", S::DockAppearance),
     both("dock.pins", S::DockPins),
+    both("control_center.preview", S::ControlCenter),
     both("window_swipe.controls", S::WindowSwipe),
     both("settings.theme", S::Theme),
     both("settings.accent", S::Theme),
@@ -176,6 +177,7 @@ fn feature_switch(feature: Feature) -> ControlId {
         Feature::Notch => ControlId("settings.features.notch"),
         Feature::Banner => ControlId("settings.features.banner"),
         Feature::Dock => ControlId("settings.features.dock"),
+        Feature::ControlCenter => ControlId("settings.features.control_center"),
         Feature::WindowSwipe => ControlId("settings.features.window_swipe"),
         Feature::Flash => ControlId("settings.features.flash"),
         Feature::Settings => ControlId("settings.view"),
@@ -251,6 +253,7 @@ mod tests {
         ("Flash", "Animation"),
         ("Dock", "Appearance"),
         ("Dock", "Pinned items"),
+        ("Control Center", "Preview"),
         ("Switch Windows", "Controls"),
         ("Settings", "Features"),
         ("Settings", "Theme"),
@@ -265,6 +268,7 @@ mod tests {
         cfg.overlay_enabled = true;
         cfg.flash.enabled = true;
         cfg.dock.enabled = true;
+        cfg.control_center = true;
         cfg.window_swipe = true;
         cfg
     }

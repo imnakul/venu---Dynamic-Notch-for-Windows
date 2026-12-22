@@ -2,6 +2,10 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-21 — Feature previews in Settings
+
+Show each feature on its own page, with the same scene and enlarge controls. Reuse the Dock’s resolved icons and clock. Use sample windows and sample alerts to keep desktop content private. Gestures and tab changes stay in the preview. See [preview scope](specs/settings-preview-real-painter.md).
+
 ## 2026-12-21 — Switch Windows and Dock ordering
 
 Keep the larger center preview to make the selected window easy to recognize. Follow the pointer directly but require a deliberate crossing before changing the outline. When several wheel steps arrive together, keep the destination visible at the side so an early release selects the outlined app.

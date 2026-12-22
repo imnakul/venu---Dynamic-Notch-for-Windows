@@ -200,6 +200,16 @@ impl SettingsApp {
         *cx.changed |= changed;
     }
 
+    pub(super) fn control_center_preview(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        super::feature_preview::center_tabs(ui);
+        ui.add_space(8.);
+        ui.label(RichText::new(if cx.cfg.dock.enabled && cx.cfg.dock.tray {
+            "Open Control Center from the Dock clock or Venu’s tray menu. This preview uses sample data."
+        } else {
+            "Right-click Venu in the Windows tray and choose Open Control Center. This preview uses sample data."
+        }).size(theme::SIZE_HELP).color(theme::text_secondary()));
+    }
+
     pub(super) fn window_swipe_controls(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         use crate::swipe::Trigger;
         let cfg = &mut *cx.cfg;

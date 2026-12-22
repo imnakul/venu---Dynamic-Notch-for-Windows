@@ -22,6 +22,7 @@ mod color_picker;
 mod control_pages;
 mod controls;
 mod effect_preview;
+mod feature_preview;
 mod filedlg;
 mod finder;
 mod font_setup;
@@ -329,6 +330,7 @@ enum Feature {
     Banner,
     Flash,
     Dock,
+    ControlCenter,
     WindowSwipe,
     Settings,
 }
@@ -339,6 +341,7 @@ impl Feature {
             Feature::Notch => cfg.notch.enabled,
             Feature::Banner => cfg.overlay_enabled,
             Feature::Dock => cfg.dock.enabled,
+            Feature::ControlCenter => cfg.control_center,
             Feature::WindowSwipe => cfg.window_swipe,
             Feature::Flash => cfg.flash.enabled,
             Feature::Settings => true,
@@ -360,6 +363,7 @@ enum Icon {
     Image,
     Notch,
     Monitor,
+    ControlCenter,
     WindowSwipe,
     Bolt,
     Gear,
@@ -378,6 +382,7 @@ pub(super) enum PageId {
     Banner,
     Flash,
     Dock,
+    ControlCenter,
     WindowSwipe,
     Preferences,
 }
@@ -393,6 +398,7 @@ impl PageId {
             PageId::Notifications => Icon::Notifications,
             PageId::Banner => Icon::Monitor,
             PageId::Dock => Icon::Layout,
+            PageId::ControlCenter => Icon::ControlCenter,
             PageId::WindowSwipe => Icon::WindowSwipe,
             PageId::Flash => Icon::Bolt,
             PageId::Preferences => Icon::Gear,
@@ -432,6 +438,7 @@ pub(super) enum SectionId {
     FlashAnimation,
     DockAppearance,
     DockPins,
+    ControlCenter,
     WindowSwipe,
     Features,
     Theme,
@@ -560,6 +567,15 @@ const DOCK_PAGE: Page = Page {
     tabs: &[("Appearance", 0), ("Pinned items", 1)],
     ..page(PageId::Dock, Feature::Dock, "Dock", sections::DOCK)
 };
+const CENTER_PAGE: Page = Page {
+    tabs: &[("Preview", 0)],
+    ..page(
+        PageId::ControlCenter,
+        Feature::ControlCenter,
+        "Control Center",
+        sections::CONTROL_CENTER,
+    )
+};
 const SWIPE_PAGE: Page = Page {
     tabs: &[("Controls", 0)],
     blurb: Some("Hold your key to browse windows. Release to switch or press Esc to cancel."),
@@ -606,6 +622,7 @@ const PAGES: &[Page] = &[
     BANNER_PAGE,
     FLASH_PAGE,
     DOCK_PAGE,
+    CENTER_PAGE,
     SWIPE_PAGE,
     page(
         PageId::Preferences,
@@ -700,6 +717,7 @@ const NEW_PAGES: &[Page] = &[
         ..FLASH_PAGE
     },
     DOCK_PAGE,
+    CENTER_PAGE,
     SWIPE_PAGE,
     Page {
         tabs: &[
@@ -1397,20 +1415,25 @@ impl SettingsApp {
             (available - 18.).max(120.)
         } else if enlarged {
             (available - 6.0).max(120.0)
+        } else if page.id == PageId::ControlCenter {
+            (available - 124.).clamp(160., 620.)
+        } else if page.id == PageId::WindowSwipe {
+            (available * 0.4).clamp(152., 340.)
         } else {
             notch_preview::compact_height(available)
         };
-        notch_preview::stage(
-            ui,
-            notch_preview::StageInput {
-                cfg: shown,
-                widget,
-                on: &on_in_order,
-                banner,
-                blocked,
-            },
-            height,
-        )
+        let input = notch_preview::StageInput {
+            cfg: shown,
+            widget,
+            on: &on_in_order,
+            banner,
+            blocked,
+        };
+        if feature_preview::supports(page.id) {
+            feature_preview::show(ui, input, height, page.id)
+        } else {
+            notch_preview::stage(ui, input, height)
+        }
     }
 
     fn draw_preview_bar(ui: &mut egui::Ui, cfg: &AppConfig) {
@@ -1645,6 +1668,7 @@ impl eframe::App for SettingsApp {
             self.view_wave.destroy(gl);
         }
         self.sound.shutdown();
+        feature_preview::release();
         notch_preview::release_stage();
     }
 
@@ -1991,7 +2015,16 @@ impl SettingsApp {
                 // The editor must still fit its widest control groups. Stack
                 // the preview on narrow windows and let zoom use the full area.
                 let mut editor = None;
-                if view != SettingsView::Old && self.active != prefs_page(view) {
+                let demo = feature_preview::supports(page.id);
+                let preview_visible =
+                    self.on_screen && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                if !demo || !preview_visible {
+                    feature_preview::release();
+                }
+                if preview_visible
+                    && (view != SettingsView::Old || demo)
+                    && self.active != prefs_page(view)
+                {
                     let blocked = self.finder.is_some() || self.news_open;
                     if notch_preview::stage_state(ctx).enlarged
                         && !blocked
@@ -2502,6 +2535,18 @@ fn paint_icon(p: &egui::Painter, g: Icon, c: egui::Pos2, color: Color32) {
             Icon::Widgets => 3,
             Icon::Notifications => 4,
             Icon::Monitor => 5,
+            Icon::ControlCenter => {
+                for sign in [-1., 1.] {
+                    let y = c.y + sign * 4.;
+                    p.hline(
+                        egui::Rangef::new(c.x - 7., c.x + 7.),
+                        y,
+                        Stroke::new(1.4, color),
+                    );
+                    p.circle_filled(egui::pos2(c.x - sign * 3., y), 2.4, color);
+                }
+                return;
+            }
             Icon::WindowSwipe => {
                 let stroke = Stroke::new(1.35, color);
                 p.rect_stroke(Rect::from_center_size(c, Vec2::new(8., 11.)), 1.5, stroke);

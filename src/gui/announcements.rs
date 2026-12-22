@@ -127,7 +127,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Swipe or scroll through recent windows",
-    body:"Enable Switch Windows in Preferences and choose your key, sensitivity and background. Hold the key for a hint or start swiping or scrolling immediately. Previews slide smoothly into the center and the border stays steady between windows. Release to switch or press Esc to cancel.",
+    body:"Enable Switch Windows in Preferences and choose your key, sensitivity and background. Hold the key for a hint or start swiping or scrolling immediately. Try dragging or scrolling through sample windows in Settings. Release to switch or press Esc to cancel.",
     action:"Set up Switch Windows",
     target:ControlId("window_swipe.controls"),
 },Announcement {
@@ -135,7 +135,7 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Keep your apps on the Dock",
-    body:"Replace the Windows taskbar with your pinned apps and open windows. Magnified icons stay above the active window while you hover. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files or choose Unlock Dock to reorder pinned and running apps within their sections. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
+    body:"Replace the Windows taskbar with your pinned apps and open windows. Hover over your icons in Settings to preview magnification. Turn on window previews to see every window of an app and click one to switch. Right-click for recent files or choose Unlock Dock to reorder pinned and running apps within their sections. Pick a Genie style, icon spacing, the space around icons, clock and tray icon sizes and the space below the Dock.",
     action:"Open Dock settings",
     target:ControlId("dock.appearance"),
 },Announcement {
@@ -143,9 +143,9 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     version:"",
     date:"",
     title:"Open Control Center with or without the Dock",
-    body:"Turn on Control Center under Preferences › Features. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. In Tray, right-click an icon and choose Open app menu for the app’s own commands. What’s new now opens once after installation and each update.",
-    action:"Explore new features",
-    target:ControlId("settings.features.control_center"),
+    body:"Turn on Control Center under Preferences › Features. Try all three tabs with sample data in Settings. Open it from Venu’s tray menu or the Dock clock. It slides up from the bottom. Click outside to dismiss it. In Tray, right-click an icon and choose Open app menu for the app’s own commands. What’s new now opens once after installation and each update.",
+    action:"Preview Control Center",
+    target:ControlId("control_center.preview"),
 },Announcement {
     id: "ai-usage-local",
     version: "",

@@ -1,6 +1,7 @@
 //! The overlay thread owns the gesture, frozen window order and previews.
 //! The shared mouse hook only consumes wheel input for the configured shortcut.
 mod preview;
+pub(crate) use preview::{layout as preview_layout, visible_strip};
 
 use crate::{config::AppConfig, dock, frame_rate, gui::motion, notch};
 use serde::{Deserialize, Serialize};
@@ -202,7 +203,14 @@ fn arrange(windows: &mut [Window]) {
     }
 }
 
-fn position(dx: i32, step: f32, left: i32, right: i32, count: usize, sensitivity: u16) -> f32 {
+pub(crate) fn position(
+    dx: i32,
+    step: f32,
+    left: i32,
+    right: i32,
+    count: usize,
+    sensitivity: u16,
+) -> f32 {
     // A slower swipe must still reach the last window on a crowded screen.
     // Ease the extra distance back in near the edge. This mapping depends only
     // on displacement so reversing always retraces the same path.
@@ -222,15 +230,15 @@ fn position(dx: i32, step: f32, left: i32, right: i32, count: usize, sensitivity
     2. + ((dx - first) / rest).min((remaining - 1) as f32)
 }
 
-#[derive(Default)]
-struct Wheel {
+#[derive(Default, Clone)]
+pub(crate) struct Wheel {
     remainder: i64,
     last_step: Option<(Instant, i32)>,
     bonus: i32,
 }
 
 impl Wheel {
-    fn steps(&mut self, delta: i32, sensitivity: u16) -> i32 {
+    pub(crate) fn steps(&mut self, delta: i32, sensitivity: u16) -> i32 {
         if delta == 0 {
             return 0;
         }
@@ -264,7 +272,7 @@ impl Wheel {
     }
 }
 
-fn scroll_target(current: usize, steps: i32, count: usize) -> usize {
+pub(crate) fn scroll_target(current: usize, steps: i32, count: usize) -> usize {
     (current as i32 - steps).clamp(0, count as i32 - 1) as usize
 }
 
@@ -288,15 +296,25 @@ fn swipe_selection(current: usize, pos: f32, pixels_to_position: impl FnOnce(i32
     (pos - direction * MARGIN).round() as usize
 }
 
+pub(crate) fn selection_at(current: usize, at: impl Fn(i32) -> f32) -> (f32, usize) {
+    let pos = at(0);
+    (pos, swipe_selection(current, pos, at))
+}
+
 /// Each wheel step contributes its remaining distance over the existing
 /// switch interval. Overlapping steps add speed without restarting the slide.
-#[derive(Default)]
-struct WheelSlide {
+#[derive(Default, Clone)]
+pub(crate) struct WheelSlide {
     pending: Vec<(f64, f32)>,
 }
 
 impl WheelSlide {
-    fn advance(&mut self, from: usize, to: usize, now: f64) -> f32 {
+    pub(crate) fn settle_from(&mut self, pos: f32, target: usize, now: f64) {
+        self.pending.clear();
+        self.pending.push((now, target as f32 - pos));
+    }
+
+    pub(crate) fn advance(&mut self, from: usize, to: usize, now: f64) -> f32 {
         let mut remaining = 0.;
         self.pending.retain(|&(start, distance)| {
             let elapsed = (now - start) / motion::SWITCH_SECS;
@@ -373,8 +391,8 @@ impl Session {
                         sensitivity,
                     )
                 };
-                let pos = at(0);
-                self.target = swipe_selection(self.target, pos, at);
+                let (pos, target) = selection_at(self.target, at);
+                self.target = target;
                 pos
             }
             Trigger::Scroll => {

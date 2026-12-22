@@ -10,6 +10,7 @@ mod pins;
 mod preview;
 mod recent;
 mod render;
+pub(crate) mod stage;
 mod status;
 pub(crate) mod taskbar;
 mod watch;
@@ -315,6 +316,7 @@ impl Manager {
             watch::discard_open();
             if self.dock.take().is_some() {
                 WINDOWS_PINS.write().clear();
+                stage::publish(&[], Default::default());
                 INPUT.with(|q| q.borrow_mut().clear());
                 WHEEL.with(|v| v.set(0));
             }
@@ -616,6 +618,9 @@ impl Dock {
                     );
                 }
                 self.icons = icons;
+                if pins == self.cfg.pins {
+                    stage::publish(&items, icons);
+                }
                 self.waiting = false;
                 if pins != self.cfg.pins {
                     self.refresh = None;
@@ -959,30 +964,15 @@ impl Dock {
             }
             _ => (p.x - resting.at.x) as f32,
         };
-        for (i, v) in self.lifts.iter_mut().enumerate() {
-            let r = resting.rects[i];
-            let dist =
-                (focus_x - (r.left + r.right) * 0.5).abs() / ((r.right - r.left) * 3.).max(1.);
-            let target = if !self.reduced && focused && !self.items[i].divider() && dist < 1. {
-                0.5 + 0.5 * (std::f32::consts::PI * dist).cos()
-            } else {
-                0.
-            };
-            if self.reduced || !mouse_hover() {
-                self.dirty |= *v != 0.;
-                *v = 0.;
-                continue;
-            }
-            if *v != target {
-                *v += (target - *v) * (1. - (-dt * 32.).exp());
-                if (*v - target).abs() < 0.003 {
-                    *v = target;
-                } else {
-                    moving = true;
-                }
-                self.dirty = true;
-            }
-        }
+        let (changed, in_flight) = resting.advance_lifts(
+            &self.items,
+            &mut self.lifts,
+            focused.then_some(focus_x),
+            dt,
+            self.reduced || !mouse_hover(),
+        );
+        self.dirty |= changed;
+        moving |= in_flight;
         if self.dirty || self.selected != hit {
             let layout = Layout::new(
                 &self.items,

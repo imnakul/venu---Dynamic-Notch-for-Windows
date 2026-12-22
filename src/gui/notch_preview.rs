@@ -620,8 +620,18 @@ fn hue_rotate(c: [f32; 3], degrees: f32) -> [f32; 3] {
 }
 
 /// Cache the demo artwork and each colour treatment in this egui context.
-fn paint_scene(painter: &egui::Painter, frame: Rect, scene: Scene) {
-    let key = egui::Id::new(("dusk", scene.label()));
+pub(super) fn paint_scene(painter: &egui::Painter, frame: Rect, scene: Scene) {
+    scene_layer(painter, frame, frame, scene, 9., false);
+}
+pub(super) fn scene_layer(
+    painter: &egui::Painter,
+    frame: Rect,
+    bounds: Rect,
+    scene: Scene,
+    radius: f32,
+    blur: bool,
+) {
+    let key = egui::Id::new(("dusk", scene.label(), blur));
     let ctx = painter.ctx();
     let tex = ctx
         .data(|d| d.get_temp::<egui::TextureHandle>(key))
@@ -629,6 +639,14 @@ fn paint_scene(painter: &egui::Painter, frame: Rect, scene: Scene) {
             let mut img = image::load_from_memory(include_bytes!("../../assets/settings-dusk.png"))
                 .expect("bundled landscape")
                 .into_rgb8();
+            if blur {
+                let small = image::imageops::thumbnail(
+                    &img,
+                    120,
+                    (img.height() * 120 / img.width()).max(1),
+                );
+                img = image::imageops::blur(&small, 1.6);
+            }
             if scene != Scene::Dusk {
                 let mut palette = std::collections::HashMap::new();
                 for pixel in img.pixels_mut() {
@@ -651,9 +669,10 @@ fn paint_scene(painter: &egui::Painter, frame: Rect, scene: Scene) {
     let cover = (frame.width() / size.x).max(frame.height() / size.y);
     let span = frame.size() / (size * cover);
     let uv = Rect::from_min_size(Pos2::new((1. - span.x) * 0.5, (1. - span.y) * 0.55), span);
-    let mut rect = egui::epaint::RectShape::filled(frame, 9., Color32::WHITE);
+    let mut rect = egui::epaint::RectShape::filled(bounds, radius, Color32::WHITE);
     rect.fill_texture_id = tex.id();
-    rect.uv = uv;
+    let to_uv = egui::emath::RectTransform::from_to(frame, uv);
+    rect.uv = to_uv.transform_rect(bounds);
     painter.add(rect);
 }
 
@@ -888,16 +907,16 @@ struct Live {
 /// [`release_stage`] the notch is leaked on purpose: Windows runs thread-end
 /// cleanup under its loader lock, and releasing Direct2D and media objects
 /// there can hang the thread for good.
-struct Slot(Option<Live>);
+pub(super) struct Slot<T>(pub Option<T>);
 
-impl Drop for Slot {
+impl<T> Drop for Slot<T> {
     fn drop(&mut self) {
         std::mem::forget(self.0.take());
     }
 }
 
 thread_local! {
-    static LIVE: RefCell<Slot> = const { RefCell::new(Slot(None)) };
+    static LIVE: RefCell<Slot<Live>> = const { RefCell::new(Slot(None)) };
 }
 
 /// Let go of the stage's notch and its drawing resources. Call before the
@@ -909,7 +928,7 @@ pub fn release_stage() {
 
 /// A number for this egui context, so a second context on the same thread
 /// (tests) starts its own notch.
-fn live_key(ctx: &egui::Context) -> u64 {
+pub(super) fn live_key(ctx: &egui::Context) -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     ctx.data_mut(|d| {
         *d.get_temp_mut_or_insert_with(stage_id().with("live"), || {
@@ -1230,6 +1249,21 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
         }
     }
 
+    tools(ui, frame, input, state, action, true)
+}
+
+pub(super) fn tools(
+    ui: &mut egui::Ui,
+    frame: Rect,
+    input: StageInput<'_>,
+    mut state: StageState,
+    mut action: StageAction,
+    notch: bool,
+) -> StageAction {
+    let ctx = ui.ctx().clone();
+    let painter = ui.painter_at(frame);
+    let wrap_reminder = input.banner.is_some() && frame.width() < 520.;
+    const TOOLS: f32 = 48.;
     // -- tools ------------------------------------------------------------------
     let tools = Rect::from_min_max(
         Pos2::new(frame.left() + 14.0, frame.bottom() - TOOLS),
@@ -1243,50 +1277,52 @@ pub fn stage(ui: &mut egui::Ui, input: StageInput<'_>, height: f32) -> StageActi
     row.set_clip_rect(frame.intersect(ui.clip_rect()));
     row.spacing_mut().item_spacing.x = 6.0;
     if !input.blocked {
-        let (switch, _) = row.allocate_exact_size(Vec2::new(156., 34.), Sense::hover());
         let dark = Color32::from_rgba_unmultiplied(16, 17, 26, 232);
         let edge = Stroke::new(1., Color32::from_rgb(61, 62, 75));
-        painter.rect(switch, 9., dark, edge);
-        let glide = motion::animate(
-            &ctx,
-            stage_id().with("mode"),
-            state.expanded as u8 as f32,
-            0.2,
-            motion::GLIDE,
-            true,
-        );
-        painter.rect_filled(
-            Rect::from_min_size(
-                switch.min + Vec2::new(4. + glide * 74., 4.),
-                Vec2::new(74., 26.),
-            ),
-            6.,
-            Color32::from_rgb(54, 55, 65),
-        );
-        for (i, label) in ["Resting", "Expanded"].into_iter().enumerate() {
-            let r = Rect::from_min_size(
-                switch.min + Vec2::new(i as f32 * 78., 0.),
-                Vec2::new(78., 34.),
+        if notch {
+            let (switch, _) = row.allocate_exact_size(Vec2::new(156., 34.), Sense::hover());
+            painter.rect(switch, 9., dark, edge);
+            let glide = motion::animate(
+                &ctx,
+                stage_id().with("mode"),
+                state.expanded as u8 as f32,
+                0.2,
+                motion::GLIDE,
+                true,
             );
-            let resp = row.interact(r, stage_id().with(label), Sense::click());
-            let selected = state.expanded == (i == 1);
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
-            });
-            painter.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                super::theme::medium(12.),
-                if selected || resp.hovered() {
-                    Color32::WHITE
-                } else {
-                    Color32::from_gray(195)
-                },
+            painter.rect_filled(
+                Rect::from_min_size(
+                    switch.min + Vec2::new(4. + glide * 74., 4.),
+                    Vec2::new(74., 26.),
+                ),
+                6.,
+                Color32::from_rgb(54, 55, 65),
             );
-            if resp.clicked() {
-                state.expanded = i == 1;
-                super::sound::offer(&ctx, super::sound::Cue::Click);
+            for (i, label) in ["Resting", "Expanded"].into_iter().enumerate() {
+                let r = Rect::from_min_size(
+                    switch.min + Vec2::new(i as f32 * 78., 0.),
+                    Vec2::new(78., 34.),
+                );
+                let resp = row.interact(r, stage_id().with(label), Sense::click());
+                let selected = state.expanded == (i == 1);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+                });
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    super::theme::medium(12.),
+                    if selected || resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_gray(195)
+                    },
+                );
+                if resp.clicked() {
+                    state.expanded = i == 1;
+                    super::sound::offer(&ctx, super::sound::Cue::Click);
+                }
             }
         }
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {

@@ -102,9 +102,36 @@ impl Slide {
     }
 }
 
+// Share the visible range and the clip for passing cards with Settings.
+pub(crate) fn visible_strip(
+    view: RECT,
+    len: usize,
+    pos: f32,
+    selected: usize,
+) -> (usize, usize, RECT) {
+    let mut first = (pos.floor() as usize).saturating_sub(1);
+    let mut last = (pos.ceil() as usize + 1).min(len - 1);
+    // When several notches arrive together, reserve the leading side
+    // slot for the actual release target. Crop passing cards behind it.
+    // Swap out the outermost neighbor to stay within four thumbnails.
+    let delta = selected as f32 - pos;
+    let mut clip = view;
+    if delta.abs() > 1. {
+        let center = layout(view, 0.).0;
+        if delta > 0. {
+            last = pos.ceil() as usize;
+            clip.right = center.right;
+        } else {
+            first = pos.floor() as usize;
+            clip.left = center.left;
+        }
+    }
+    (first, last, clip)
+}
+
 // Adjacent cards trade the same amount of width. The gap stays constant
 // even halfway through a reversal. The two outer cards peek in at the edges.
-fn layout(view: RECT, distance: f32) -> (RECT, f32) {
+pub(crate) fn layout(view: RECT, distance: f32) -> (RECT, f32) {
     // Zero slope at the center and at either side prevents a hard reversal
     // in scale and brightness when a card passes through the middle.
     let strength = crate::notch::anim::smoothstep(0., 1., 1. - distance.abs());
@@ -475,23 +502,8 @@ impl Panel {
         if self.last == Some(pos) && self.paint.selected == selected {
             return true;
         }
-        let mut first = (pos.floor() as usize).saturating_sub(1);
-        let mut last = (pos.ceil() as usize + 1).min(windows.len() - 1);
-        // When several notches arrive together, reserve the leading side
-        // slot for the actual release target. Crop passing cards behind it.
-        // Swap out the outermost neighbor to stay within four thumbnails.
+        let (first, last, clip) = visible_strip(self.viewport, windows.len(), pos, selected);
         let delta = selected as f32 - pos;
-        let mut clip = self.viewport;
-        if delta.abs() > 1. {
-            let center = layout(self.viewport, 0.).0;
-            if delta > 0. {
-                last = pos.ceil() as usize;
-                clip.right = center.right;
-            } else {
-                first = pos.floor() as usize;
-                clip.left = center.left;
-            }
-        }
         // A Win32 call can synchronously dispatch paint while changing slides.
         // Reattach the immutable state only after the layout is complete.
         SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);

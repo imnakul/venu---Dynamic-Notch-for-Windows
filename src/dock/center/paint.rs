@@ -333,9 +333,19 @@ impl Canvas<'_> {
         icons: Option<&[tray::Entry]>,
         start: usize,
         limit: usize,
+        sample: bool,
     ) -> Result<()> {
         self.label("Tray apps", 30., 137., 288.)?;
-        self.sub("Right-click an icon for actions.", 30., 160., 322.)?;
+        self.sub(
+            if sample {
+                "Sample tray icons"
+            } else {
+                "Right-click an icon for actions."
+            },
+            30.,
+            160.,
+            322.,
+        )?;
         if icons.is_none_or(|v| v.is_empty()) {
             self.sub(
                 if icons.is_none() {
@@ -449,7 +459,13 @@ impl Canvas<'_> {
             false,
         )
     }
-    unsafe fn alerts(&mut self, delta: i32, scroll: &mut usize, limit: &mut usize) -> Result<()> {
+    unsafe fn alerts(
+        &mut self,
+        delta: i32,
+        scroll: &mut usize,
+        limit: &mut usize,
+        samples: Option<&[notify::Notification]>,
+    ) -> Result<()> {
         let today = GetLocalTime();
         let m = today.wMonth as i32 - 1 + delta;
         let year = today.wYear as i32 + m.div_euclid(12);
@@ -507,8 +523,10 @@ impl Canvas<'_> {
             }
             self.text(&day.to_string(), &self.small, [x - 20., y, 40.], true, 0.95)?;
         }
-        let store = notify::global_store();
-        let entries = {
+        let entries = if let Some(samples) = samples {
+            samples.to_vec()
+        } else {
+            let store = notify::global_store();
             let data = store.read();
             *limit = data.items.len().saturating_sub(2);
             *scroll = (*scroll).min(*limit);
@@ -640,7 +658,12 @@ impl Center {
                     .as_ref()
                     .map_or(0, |v| v.len().div_ceil(4).saturating_sub(4));
                 self.scroll = self.scroll.min(self.limit);
-                c.tray(self.state.icons.as_deref(), self.scroll, self.limit)?;
+                c.tray(
+                    self.state.icons.as_deref(),
+                    self.scroll,
+                    self.limit,
+                    self.state.sample_alerts.is_some(),
+                )?;
             }
             Control::Clock => {
                 let item = self.detail.and_then(|id| {
@@ -655,7 +678,12 @@ impl Center {
                     c.detail(&n)?;
                 } else {
                     self.detail = None;
-                    c.alerts(self.month, &mut self.scroll, &mut self.limit)?;
+                    c.alerts(
+                        self.month,
+                        &mut self.scroll,
+                        &mut self.limit,
+                        self.state.sample_alerts.as_deref(),
+                    )?;
                 }
             }
         }

@@ -140,6 +140,7 @@ impl Dock {
                 .collect();
         }
         self.layer.invalidate();
+        super::stage::publish(&self.items, self.icons);
         self.selected = None;
         self.dirty = true;
     }

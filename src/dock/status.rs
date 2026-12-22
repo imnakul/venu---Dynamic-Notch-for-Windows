@@ -177,10 +177,10 @@ impl Control {
 /// Width of the clock part at 100%, in device-independent pixels.
 const CLOCK: f32 = 126.;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct View {
-    at: POINT,
-    size: SIZE,
+    pub(super) at: POINT,
+    pub(super) size: SIZE,
     /// Tray symbols and battery text.
     scale: f32,
     /// Clock and date text, and the clock part of the panel.
@@ -306,7 +306,8 @@ impl Panel {
         v.hover = v.hit(p).filter(|_| super::mouse_hover());
         v.pressed = self.pressed;
         if self.last.as_ref() != Some(&v) {
-            self.draw(&v, cfg)?;
+            Self::draw(&mut self.layer, &v, cfg)?;
+            self.layer.present(v.at, v.size)?;
             self.last = Some(v);
         }
         Ok(())
@@ -331,15 +332,15 @@ impl Panel {
         }
         (true, None)
     }
-    unsafe fn draw(&mut self, v: &View, cfg: &Config) -> Result<()> {
+    pub(super) unsafe fn draw(layer: &mut Layer, v: &View, cfg: &Config) -> Result<()> {
         let s = v.scale;
         let w = v.size.cx as f32;
         let h = v.size.cy as f32;
-        let t = self.layer.begin(v.size)?;
+        let t = layer.begin(v.size)?;
         let b = t.CreateSolidColorBrush(&color(1., 0.18), None)?;
         let rad = radius(h - 2., cfg.roundness);
         let r = round(flush_plate(rect(1., 1., w - 2., h - 2.), rad, v.flush), rad);
-        self.layer.glass(
+        layer.glass(
             &t,
             v.at,
             v.size,
@@ -370,7 +371,7 @@ impl Panel {
         }
         b.SetColor(&color(1., 0.25));
         t.FillRectangle(&rect(split, mid - 17. * s, s, 34. * s), &b);
-        let engine = &self.layer.text;
+        let engine = &layer.text;
         let text =
             |value: &str, font: &str, pt: f32, x: f32, cy: f32, alpha: f32, s: f32| -> Result<()> {
                 let fmt = engine.format(
@@ -451,8 +452,7 @@ impl Panel {
         let date = format!("{} {} {}", day, months[month as usize - 1], year);
         text(&clock, "Segoe UI", 21., x, mid - 8. * c, 1., c)?;
         text(&date, "Segoe UI", 14., x, mid + 11. * c, 0.87, c)?;
-        t.EndDraw(None, None)?;
-        self.layer.present(v.at, v.size)
+        t.EndDraw(None, None)
     }
 }
 
@@ -552,7 +552,7 @@ fn panel_probe() {
             );
             v.fit(area, 1.5, &cfg, &[]);
             v.minute = [2026, 12, 18, 23, 58];
-            panel.draw(&v, &cfg).unwrap();
+            Panel::draw(&mut panel.layer, &v, &cfg).unwrap();
             let mut data = vec![];
             let (w, h) = (v.size.cx as u32, v.size.cy as u32);
             panel.layer.surface.read_rgba(w, h, &mut data);

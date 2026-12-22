@@ -2,6 +2,15 @@
 - Tier: complex · Snapshot: 8ec9696, 2026-12-14
 
 ## Goal and user story
+### Feature previews, 2026-12-21 (snapshot `0c0034f`)
+
+- A scrolling notch keeps requesting frames while the text moves. Static or hidden text can sleep.
+- Dock shows the real icon order, tray, appearance settings and hover magnification. Clicking a preview never launches or switches apps.
+- Switch Windows uses sample windows with the real carousel layout, gesture sensitivity, background and accent. Test wheel, swipe, reversal and reduced motion.
+- Control Center has an independent page when enabled. Show the actual drawer with local sample controls, tray and alerts. Only tab navigation is interactive. Never read private window images or notifications or change desktop state.
+- Keep the scene chooser, enlarge button and narrow layouts. Skip rendering for hidden pages. Verify navigation, motion, rendered images and build.
+
+### Notch
 The notch preview on the Settings stage (New View) looks exactly like the notch on the desktop, for every widget, shape, theme and state, and keeps matching after future changes to the notch, because it is drawn by the same Direct2D painter. It shows the user's real data: the song playing, CPU, the clock, the calendar, the timer.
 
 ## Scope

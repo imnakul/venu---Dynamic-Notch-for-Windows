@@ -35,7 +35,9 @@ pub struct Layer {
 impl Drop for Layer {
     fn drop(&mut self) {
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
+            if !self.hwnd.is_invalid() {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
     }
 }
@@ -105,6 +107,37 @@ pub(super) fn plate_metrics(
     (units, b)
 }
 impl Layout {
+    pub(super) fn advance_lifts(
+        &self,
+        items: &[Item],
+        lifts: &mut [f32],
+        focus: Option<f32>,
+        dt: f32,
+        reduced: bool,
+    ) -> (bool, bool) {
+        let (mut changed, mut moving) = (false, false);
+        for ((v, item), r) in lifts.iter_mut().zip(items).zip(&self.rects) {
+            let dist = focus.map_or(1., |x| {
+                (x - (r.left + r.right) * 0.5).abs() / ((r.right - r.left) * 3.).max(1.)
+            });
+            let target = if !reduced && !item.divider() && dist < 1. {
+                0.5 + 0.5 * (std::f32::consts::PI * dist).cos()
+            } else {
+                0.
+            };
+            if *v != target {
+                *v += (target - *v) * (1. - (-dt * 32.).exp());
+                if reduced || (*v - target).abs() < 0.003 {
+                    *v = target;
+                } else {
+                    moving = true;
+                }
+                changed = true;
+            }
+        }
+        (changed, moving)
+    }
+
     pub fn new(
         items: &[Item],
         area: RECT,
@@ -229,6 +262,20 @@ impl Layer {
         t.EndDraw(None, None)?;
         layer.present(at, size)?;
         Ok(layer)
+    }
+
+    /// A Settings drawing target. No desktop window, capture or input.
+    pub(super) unsafe fn offscreen() -> Result<Self> {
+        Ok(Self {
+            hwnd: HWND::default(),
+            surface: D2DSurface::lightweight()?,
+            text: TextEngine::system_only()?,
+            blur: false,
+            cache: Default::default(),
+            sample: None,
+            icons: vec![],
+            flush: false,
+        })
     }
 
     pub unsafe fn new(tray: bool) -> Result<Self> {

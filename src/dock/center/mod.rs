@@ -1,6 +1,8 @@
 //! One non-activating drawer above the selected monitor's status panel.
 mod devices;
 mod paint;
+mod sample;
+pub(crate) use sample::Sample;
 mod tray;
 
 use super::{menu, render, status::Control, Config, Layer};
@@ -58,6 +60,7 @@ pub(super) enum Action {
 }
 #[derive(Default)]
 struct State {
+    sample_alerts: Option<Vec<notify::Notification>>,
     loading_sound: bool,
     loading_brightness: bool,
     loading_bluetooth: bool,
@@ -231,6 +234,15 @@ impl Drawer {
 
 impl Center {
     unsafe fn new(tab: Control, area: RECT, dpi: f32, reduced: bool) -> Result<Self> {
+        Self::with_layer(tab, area, dpi, reduced, Layer::new(true)?)
+    }
+    unsafe fn with_layer(
+        tab: Control,
+        area: RECT,
+        dpi: f32,
+        reduced: bool,
+        layer: Layer,
+    ) -> Result<Self> {
         let scale = dpi
             .min((area.right - area.left) as f32 / (WIDTH + 12.))
             .min((area.bottom - area.top) as f32 / (HEIGHT + 12.))
@@ -244,7 +256,7 @@ impl Center {
             y: area.bottom - size.cy - (4. * scale) as i32,
         };
         Ok(Self {
-            layer: Layer::new(true)?,
+            layer,
             menu: None,
             at,
             size,

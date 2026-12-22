@@ -262,6 +262,13 @@ pub const DOCK: &[Section] = &[
     ),
 ];
 
+pub const CONTROL_CENTER: &[Section] = &[section(
+    SectionId::ControlCenter,
+    "Preview",
+    "control center centre wifi bluetooth tray notifications brightness sound",
+    SettingsApp::control_center_preview,
+)];
+
 pub const WINDOW_SWIPE: &[Section] = &[section(
     SectionId::WindowSwipe,
     "Controls",
