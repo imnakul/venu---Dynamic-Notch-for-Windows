@@ -1,5 +1,6 @@
 mod autostart;
 mod config;
+mod dock;
 mod flash;
 mod font_families;
 mod fonts;
@@ -12,6 +13,7 @@ mod overlay;
 mod startup_log;
 mod stats;
 mod stats_math;
+mod swipe;
 mod tray;
 mod updates;
 
@@ -177,6 +179,8 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
     let mut manager = OverlayManager::new();
     let mut notch = NotchManager::new(Arc::clone(&overlay_config));
     let mut flash = FlashManager::new();
+    let mut dock = dock::Manager::default();
+    let mut swipe = swipe::Manager::default();
     let timer = frame_rate::FrameTimer::new();
     let mut last_instant = Instant::now();
     let mut next_tick = last_instant;
@@ -203,6 +207,13 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Input wakes the message pump, not the renderer. Rendering on
         // every wake lets mouse traffic (or our own window messages) run
         // the animation faster than the intended frame rate.
+        if (dock::take_input_wake() | swipe::take_input_wake()) && next_tick > now {
+            // Idle sleeps are much longer than a frame at 120+ Hz. Mouse
+            // traffic may shorten that sleep, but never bypass the FPS cap.
+            let interval =
+                frame_rate::frame_interval(frame_rate::target_fps(&overlay_config.read()));
+            next_tick = next_tick.min(last_instant + interval);
+        }
         if now < next_tick {
             timer.wait_until(next_tick);
             continue;
@@ -213,15 +224,21 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // Each of these reports whether it still has something in flight.
         // None of them do while Venu sits in the tray with the notch shut,
         // which is the state it is in almost all of the time.
-        let (mut animating, fps) = {
+        let (mut animating, mut fps) = {
             let cfg = overlay_config.read();
             let overlays = manager.render_tick(&cfg, dt);
             let flashing = flash.tick(&cfg, dt);
-            (overlays || flashing, frame_rate::target_fps(&cfg))
+            let swiping = swipe.tick(&cfg);
+            let fps = swiping.unwrap_or_else(|| frame_rate::target_fps(&cfg));
+            (overlays || flashing || swiping.is_some(), fps)
         };
 
         // Takes its own lock: inline editing writes back into the config.
         animating |= notch.tick(dt);
+        if let Some(rate) = dock.tick(&overlay_config, dt) {
+            fps = if animating { fps.max(rate) } else { rate };
+            animating = true;
+        }
 
         next_tick = if animating {
             frame_rate::next_deadline(next_tick, now, frame_rate::frame_interval(fps))
@@ -232,6 +249,10 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--dock-taskbar-guard")) {
+        dock::taskbar::run_guard();
+        return;
+    }
     startup_log::install_panic_hook();
 
     // Immediately detach console when launched from Windows Explorer
@@ -262,6 +283,8 @@ fn main() {
     }
 
     let config = Arc::new(RwLock::new(AppConfig::load()));
+    let show_settings =
+        show_settings || launch::open_release_news(&args, config.read().settings_window.news_due());
     updates::clean_up_after_update();
     updates::start(Arc::clone(&config));
 

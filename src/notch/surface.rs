@@ -22,8 +22,16 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 
+use std::sync::{Arc, Weak};
+
+thread_local! {
+    // A single Direct2D factory shares device resources between the notch and Dock.
+    // Never destroy DirectX objects during Windows thread teardown.
+    static FACTORY:std::cell::RefCell<Weak<ID2D1Factory>>=const{std::cell::RefCell::new(Weak::new())};
+}
+
 pub struct D2DSurface {
-    pub factory: ID2D1Factory,
+    pub factory: Arc<ID2D1Factory>,
     target: Option<ID2D1DCRenderTarget>,
     mem_dc: HDC,
     hbitmap: HBITMAP,
@@ -40,6 +48,7 @@ pub struct D2DSurface {
     /// resources cached elsewhere (bitmaps, brushes) compare against this to
     /// know when they have gone stale.
     generation: u64,
+    software: bool,
 }
 
 unsafe impl Send for D2DSurface {}
@@ -47,8 +56,16 @@ unsafe impl Sync for D2DSurface {}
 
 impl D2DSurface {
     pub fn new() -> windows::core::Result<Self> {
-        let factory: ID2D1Factory =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let factory = FACTORY.with(|slot| -> windows::core::Result<Arc<ID2D1Factory>> {
+            if let Some(f) = slot.borrow().upgrade() {
+                return Ok(f);
+            }
+            let factory: ID2D1Factory =
+                unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+            let factory = Arc::new(factory);
+            *slot.borrow_mut() = Arc::downgrade(&factory);
+            Ok(factory)
+        })?;
 
         Ok(Self {
             factory,
@@ -61,7 +78,15 @@ impl D2DSurface {
             height: 0,
             scale: 1.0,
             generation: 0,
+            software: false,
         })
+    }
+
+    /// Small surfaces can avoid allocating a per-window graphics device.
+    pub(crate) fn lightweight() -> windows::core::Result<Self> {
+        let mut surface = Self::new()?;
+        surface.software = true;
+        Ok(surface)
     }
 
     pub fn target(&self) -> Option<&ID2D1DCRenderTarget> {
@@ -171,7 +196,11 @@ impl D2DSurface {
             let old_hbitmap = SelectObject(mem_dc, hbitmap);
 
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                r#type: if self.software {
+                    windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_TYPE_SOFTWARE
+                } else {
+                    D2D1_RENDER_TARGET_TYPE_DEFAULT
+                },
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,

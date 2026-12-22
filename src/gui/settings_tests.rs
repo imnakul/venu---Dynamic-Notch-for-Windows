@@ -1765,6 +1765,43 @@ fn setting_rows_center_labels_and_controls_between_dividers() {
 }
 
 #[test]
+fn previews_stop_when_settings_is_hidden_and_resume_on_show() {
+    let ctx = egui::Context::default();
+    let mut cfg = AppConfig::default();
+    cfg.settings_window.view = SettingsView::New;
+    cfg.control_center = true;
+    let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg)), true);
+    for page in [PageId::Appearance, PageId::ControlCenter] {
+        app.active = NEW_PAGES.iter().position(|p| p.id == page).unwrap();
+        for (visible, minimized) in [(true, false), (false, false), (true, true), (true, false)] {
+            app.on_screen = visible;
+            slots::PREVIEW_RECTS.take(&ctx);
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::from(WINDOW_SIZE),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&input.viewport_id)
+                .unwrap()
+                .minimized = Some(minimized);
+            let _ = ctx.run(input, |c| {
+                app.render_settings(c, |_| panic!("unexpected save"))
+            });
+            assert_eq!(
+                slots::PREVIEW_RECTS.get(&ctx).is_some(),
+                visible && !minimized
+            );
+        }
+    }
+    feature_preview::release();
+    notch_preview::release_stage();
+}
+
+#[test]
 fn editor_fits_the_narrowest_content_column() {
     let ctx = egui::Context::default();
     let mut cfg = AppConfig::default();
@@ -1772,8 +1809,13 @@ fn editor_fits_the_narrowest_content_column() {
     cfg.notch.offset_x = 84;
     cfg.overlay_enabled = true;
     cfg.flash.enabled = true;
+    cfg.dock.enabled = true;
+    cfg.control_center = true;
+    cfg.window_swipe = true;
+    cfg.settings_window.window_swipe_seen = true;
+    cfg.settings_window.dock_features_seen = true;
     let cfg = Arc::new(RwLock::new(cfg));
-    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
     let mut errors = vec![];
     for view in [
         SettingsView::Old,
@@ -2128,6 +2170,160 @@ fn github_card_opens_only_the_venu_repository_in_both_sidebar_sizes() {
             opened,
             ["https://github.com/imnakul/venu---Dynamic-Notch-for-Windows"]
         );
+    }
+}
+
+#[test]
+fn control_center_scrolls_from_preview_to_last_control_and_back() {
+    for (view, width, height) in [
+        (SettingsView::New, 1140., 820.),
+        (SettingsView::Old, 720., 480.),
+        (SettingsView::Experimental, 900., 600.),
+    ] {
+        let ctx = egui::Context::default();
+        let mut cfg = AppConfig::default();
+        cfg.settings_window.view = view;
+        cfg.control_center = true;
+        cfg.notch.click_through = true;
+        let mut app = SettingsApp::with_context(&ctx, Arc::new(RwLock::new(cfg)), true);
+        app.active = pages_for(view)
+            .iter()
+            .position(|p| p.id == PageId::ControlCenter)
+            .unwrap();
+        let mut time = 0.;
+        let mut render = |events| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, height),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |c| {
+                app.render_settings(c, |_| panic!("scroll should not save"))
+            });
+            let stage = slots::PREVIEW_RECTS.get(&ctx).unwrap().0;
+            let title = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
+            (stage, title, out)
+        };
+        let (start, title, _) = render(vec![]);
+        let wheel = |pos, y| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0., y),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for _ in 0..5 {
+            render(wheel(start.center(), -400.));
+        }
+        let (bottom, bar, out) = render(vec![]);
+        assert!(
+            bottom.top() < start.top() - 10.,
+            "wheel over the preview must move the page in {view:?}"
+        );
+        assert_eq!(bar, title);
+        assert!((bottom.height() - start.height()).abs() < 0.1);
+        let label = |s: &str| {
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(s) => {
+                        let rect = t.visual_bounding_rect();
+                        assert!(
+                            shape.clip_rect.contains_rect(rect),
+                            "{s} is clipped in {view:?}"
+                        );
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {s} in {view:?}"))
+        };
+        let last = label("This preview uses sample data");
+        assert!(last.bottom() < height);
+        let tab = label("Controls");
+        assert!(tab.top() >= bottom.bottom());
+        // The preview tools must still answer at their scrolled positions.
+        let mut click = |pos| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(vec![egui::Event::PointerMoved(pos)]);
+            render(vec![button(true)]);
+            render(vec![button(false)]);
+            render(vec![]).0
+        };
+        click(label("Tray").center());
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<usize>(egui::Id::new("cc_stage"))),
+            Some(1)
+        );
+        let large = click(bottom.right_bottom() - Vec2::splat(31.));
+        assert!(notch_preview::stage_state(&ctx).enlarged);
+        assert!(large.height() > start.height());
+        let restored = click(large.right_bottom() - Vec2::splat(31.));
+        assert!(!notch_preview::stage_state(&ctx).enlarged);
+        assert!(
+            (restored.top() - bottom.top()).abs() < 1.,
+            "{view:?} start {start:?} bottom {bottom:?} restored {restored:?}"
+        );
+        for _ in 0..5 {
+            render(wheel(last.center(), 400.));
+        }
+        let (back, bar, _) = render(vec![]);
+        assert_eq!(bar, title);
+        assert!((back.top() - start.top()).abs() < 1.);
+        // A physical wheel detent over the calendar should advance the sample
+        // list only. Once the last pair is visible, scroll the settings page.
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("cc_stage"), 2usize));
+        for _ in 0..8 {
+            render(vec![]);
+        }
+        let detent = |y| {
+            vec![
+                egui::Event::PointerMoved(start.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0., y),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for _ in 0..3 {
+            render(detent(-1.));
+            for _ in 0..4 {
+                assert!(
+                    (render(vec![]).0.top() - start.top()).abs() < 1.,
+                    "page moved with the sample list in {view:?}"
+                );
+            }
+        }
+        render(detent(-1.));
+        assert!(
+            render(vec![]).0.top() < start.top() - 1.,
+            "page stuck at list boundary in {view:?}"
+        );
+        for _ in 0..4 {
+            render(detent(1.));
+        }
+        for _ in 0..6 {
+            render(vec![]);
+        }
+        assert!(
+            (render(vec![]).0.top() - start.top()).abs() < 1.,
+            "cannot scroll back over the preview in {view:?}"
+        );
+        feature_preview::release();
     }
 }
 
@@ -2639,4 +2835,277 @@ fn general_tab_shows_the_update_row_for_each_state() {
     text_rect(&store, "Venu updates through the Microsoft Store.");
     assert!(!has(&store, "Check for updates"));
     assert!(!has(&store, "Check automatically"));
+}
+
+#[test]
+fn dock_alone_keeps_on_screen_heading() {
+    let ctx = egui::Context::default();
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.overlay_enabled = false;
+    cfg.flash.enabled = false;
+    cfg.dock.enabled = true;
+    let cfg = Arc::new(RwLock::new(cfg));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), false);
+    cfg.write().settings_window.view = SettingsView::New;
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1180., 820.),
+            )),
+            ..Default::default()
+        },
+        |c| app.render_settings(c, |_| panic!("navigation should not save")),
+    );
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"On screen") && labels.contains(&"Dock"));
+}
+
+#[test]
+fn window_swipe_stands_alone_in_sidebar_and_search() {
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.dock.enabled = false;
+    cfg.overlay_enabled = false;
+    cfg.flash.enabled = false;
+    cfg.window_swipe = true;
+    for view in [
+        SettingsView::Old,
+        SettingsView::New,
+        SettingsView::Experimental,
+    ] {
+        let index = page_index(view, PageId::WindowSwipe).unwrap();
+        let swipe = &pages_for(view)[index];
+        assert!(swipe.feature.enabled(&cfg));
+        assert_eq!(
+            finder::search_in(view, "swipe sensitivity", &cfg),
+            vec![(index, 0)]
+        );
+        cfg.window_swipe = false;
+        assert!(!swipe.feature.enabled(&cfg));
+        assert!(finder::search_in(view, "swipe sensitivity", &cfg).is_empty());
+        cfg.window_swipe = true;
+    }
+}
+
+#[test]
+fn swipe_badge_is_new_even_after_dock_features_were_seen() {
+    let mut cfg = AppConfig::default();
+    cfg.settings_window.dock_features_seen = true;
+    assert!(SettingsApp::show_feature_badges(
+        &egui::Context::default(),
+        &cfg
+    ));
+    let labels = texts_of(&mut cfg, SettingsApp::tab_settings_features);
+    assert_eq!(labels.iter().filter(|s| *s == "New").count(), 1);
+    cfg.settings_window.window_swipe_seen = true;
+    assert!(!SettingsApp::show_feature_badges(
+        &egui::Context::default(),
+        &cfg
+    ));
+}
+
+#[test]
+fn window_swipe_recording_ignores_slider_clicks_and_keeps_keyboard_selection() {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut cfg = AppConfig {
+        window_swipe: true,
+        ..Default::default()
+    };
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut changed = false;
+    let mut recording = Some(SettingsApp::SWIPE_KEY);
+    let mut draw = |events: Vec<egui::Event>, recording: &mut Option<usize>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    ui.button("Menu trigger").request_focus();
+                    SettingsApp::window_swipe_controls(
+                        ui,
+                        &mut PageCtx {
+                            cfg: &mut cfg,
+                            changed: &mut changed,
+                            preview: &mut preview,
+                            native_notification_action: &mut action,
+                            recording_hotkey: recording,
+                        },
+                    );
+                });
+            },
+        );
+        cfg.swipe_key.clone()
+    };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(draw(vec![key(egui::Key::F8)], &mut recording), "F8");
+    assert_eq!(recording, None);
+    recording = Some(SettingsApp::SWIPE_KEY);
+    let press = egui::Event::PointerButton {
+        pos: egui::pos2(600., 300.),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(
+        draw(vec![press, key(egui::Key::Num5)], &mut recording),
+        "F8"
+    );
+    assert_eq!(recording, None);
+}
+
+#[test]
+fn window_swipe_shortcut_is_independent_of_dock_and_notch() {
+    let mut cfg = AppConfig::default();
+    cfg.notch.enabled = false;
+    cfg.dock.enabled = false;
+    let page = SettingsApp::tab_settings_features;
+    let off = texts_of(&mut cfg, page);
+    assert!(off.iter().any(|t| t == "Switch Windows"));
+    assert!(!off.iter().any(|t| t == "Mouse gesture" || t == "Hold key"));
+    cfg.window_swipe = true;
+    let enabled = texts_of(&mut cfg, page);
+    assert!(enabled.iter().any(|t| t == "Switch Windows"));
+    assert!(!enabled
+        .iter()
+        .any(|t| matches!(t.as_str(), "Mouse gesture" | "Hold key" | "Sensitivity")));
+    let page = SettingsApp::window_swipe_controls;
+    let labels = texts_of(&mut cfg, page);
+    assert!(labels.iter().any(|t| t == "Sensitivity"));
+    assert!(labels.iter().any(|t| t == "Alt"));
+    assert!(labels.iter().any(|t| t == "Swipe mouse"));
+    for expected in ["Show activation hint", "Background", "Frosted glass"] {
+        assert!(labels.iter().any(|t| t == expected), "{expected}");
+    }
+    cfg.swipe_trigger = crate::swipe::Trigger::Scroll;
+    cfg.swipe_key = "F8".into();
+    let on = texts_of(&mut cfg, page);
+    assert!(on.iter().any(|t| t == "Sensitivity"));
+    assert!(on.iter().any(|t| t == "Scroll mouse"));
+    assert!(on.iter().any(|t| t == "F8"));
+    assert!(on.iter().any(|t| t.contains("type this key")));
+    assert!(!cfg.notch.enabled && !cfg.dock.enabled);
+}
+
+#[test]
+fn dock_lock_is_also_available_on_the_pins_page() {
+    let mut cfg = AppConfig::default();
+    let locked = texts_of(&mut cfg, SettingsApp::dock_pins);
+    assert!(locked.iter().any(|t| t == "Lock Dock"));
+    cfg.dock.locked = false;
+    let unlocked = texts_of(&mut cfg, SettingsApp::dock_pins);
+    assert!(unlocked.iter().any(|t| t.contains("Drag within")));
+}
+
+#[test]
+fn dock_sliders_use_switch_label_height() {
+    let mut cfg = AppConfig::default();
+    let rows = new_view_texts_at(&mut cfg, 860., SettingsApp::dock_appearance);
+    let reference = text_rect(&rows, "Genie").height();
+    for name in [
+        "Icon size",
+        "Glass opacity",
+        "Roundedness",
+        "Window previews",
+    ] {
+        assert_eq!(text_rect(&rows, name).height(), reference, "{name}");
+    }
+}
+
+#[test]
+fn installation_news_and_feature_badges_are_independent_of_card_reads() {
+    let ctx = egui::Context::default();
+    let mut data = AppConfig::default();
+    data.settings_window.view_switch_tried = true;
+    data.settings_window
+        .read_announcement_ids
+        .push("future-id".into());
+    let cfg = Arc::new(RwLock::new(data));
+    let mut app = SettingsApp::with_context(&ctx, cfg.clone(), true);
+    app.news_open = cfg.read().settings_window.news_due();
+    assert!(app.news_open);
+    let mut time = 0.;
+    let mut frame = |app: &mut SettingsApp| {
+        time += 0.1;
+        let out = ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1140., 820.),
+                )),
+                ..Default::default()
+            },
+            |c| app.render_settings(c, |_| Ok(())),
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    frame(&mut app);
+    let labels = frame(&mut app);
+    assert!(labels.iter().any(|s| s == "Mark all as read"));
+    assert!(!cfg.read().settings_window.news_due());
+    assert!(!cfg.read().settings_window.dock_features_seen);
+    app.news_open = false;
+    app.active = prefs_page(SettingsView::New);
+    frame(&mut app);
+    let count = |labels: Vec<String>| labels.iter().filter(|s| *s == "New").count();
+    assert_eq!(count(frame(&mut app)), 2, "rail and Features tab");
+    app.go_to(
+        &ctx,
+        &cfg.read(),
+        navigation::ControlId("settings.features.control_center"),
+    );
+    for _ in 0..5 {
+        frame(&mut app);
+    }
+    let switches = frame(&mut app);
+    assert!(switches.iter().any(|s| s == "Control Center"));
+    assert_eq!(
+        count(switches),
+        5,
+        "all five badges stay in place during the first visit"
+    );
+    assert!(cfg.read().settings_window.dock_features_seen);
+    app.active = 0;
+    frame(&mut app);
+    app.go_to(
+        &ctx,
+        &cfg.read(),
+        navigation::ControlId("settings.features.dock"),
+    );
+    frame(&mut app);
+    assert_eq!(count(frame(&mut app)), 0);
+    let (mut loaded, _) =
+        AppConfig::from_saved_json(&serde_json::to_string(&*cfg.read()).unwrap()).unwrap();
+    assert_eq!(loaded.settings_window.read_announcement_ids, ["future-id"]);
+    assert!(!loaded.settings_window.news_due());
+    assert!(loaded.settings_window.dock_features_seen);
+    assert!(loaded.settings_window.window_swipe_seen);
+    loaded.settings_window.last_news_version = "previous".into();
+    assert!(loaded.settings_window.news_due());
 }

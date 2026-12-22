@@ -269,7 +269,7 @@ pub fn monitor_rects() -> Vec<RECT> {
 
 /// Whether the window in front fills the monitor `notch` is on, the way a
 /// full-screen video or game does. The desktop and taskbar never count.
-unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
+pub(crate) unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
     let front = GetForegroundWindow();
     if front.is_invalid() || front == notch {
         return false;
@@ -1755,7 +1755,7 @@ impl NotchWindow {
             clock: if clock_visible { clock_key() } else { 0 },
             media: self.painter.media.revision(),
             notifications: notification_revision,
-            usage: crate::notch::notify::usage_revision(),
+            usage: crate::notch::usage::revision(&cfg.notch.usage, shows(SlideKind::Usage)),
             // An effect scoped away from the notch's current state draws nothing,
             // so it must not keep the frames coming either.
             effect: self

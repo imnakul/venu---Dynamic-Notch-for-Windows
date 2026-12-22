@@ -104,6 +104,7 @@ pub const BINDINGS: &[Binding] = &[
     both("widgets.clipboard.options", S::Widget(SlideKind::Clipboard)),
     both("widgets.wallpaper.options", S::Widget(SlideKind::Wallpaper)),
     both("widgets.marquee.options", S::Widget(SlideKind::Marquee)),
+    both("widgets.usage.options", S::Widget(SlideKind::Usage)),
     both("widgets.stats.options", S::Widget(SlideKind::Stats)),
     both("widgets.timer.options", S::Widget(SlideKind::Timer)),
     both("widgets.calendar.options", S::Widget(SlideKind::Calendar)),
@@ -127,6 +128,13 @@ pub const BINDINGS: &[Binding] = &[
     both("settings.features.notch", S::Features),
     both("settings.features.banner", S::Features),
     both("settings.features.flash", S::Features),
+    both("settings.features.dock", S::Features),
+    both("settings.features.control_center", S::Features),
+    both("settings.features.window_swipe", S::Features),
+    both("dock.appearance", S::DockAppearance),
+    both("dock.pins", S::DockPins),
+    both("control_center.preview", S::ControlCenter),
+    both("window_swipe.controls", S::WindowSwipe),
     both("settings.theme", S::Theme),
     both("settings.accent", S::Theme),
     both("settings.glass", S::Theme),
@@ -168,6 +176,9 @@ fn feature_switch(feature: Feature) -> ControlId {
     match feature {
         Feature::Notch => ControlId("settings.features.notch"),
         Feature::Banner => ControlId("settings.features.banner"),
+        Feature::Dock => ControlId("settings.features.dock"),
+        Feature::ControlCenter => ControlId("settings.features.control_center"),
+        Feature::WindowSwipe => ControlId("settings.features.window_swipe"),
         Feature::Flash => ControlId("settings.features.flash"),
         Feature::Settings => ControlId("settings.view"),
     }
@@ -224,6 +235,7 @@ mod tests {
         ("Widgets", "Clipboard"),
         ("Widgets", "Wallpaper"),
         ("Widgets", "Moving text"),
+        ("Widgets", "AI usage"),
         ("Widgets", "Stats"),
         ("Widgets", "Focus timer"),
         ("Widgets", "Calendar"),
@@ -239,6 +251,10 @@ mod tests {
         ("Flash", "Content"),
         ("Flash", "Style"),
         ("Flash", "Animation"),
+        ("Dock", "Appearance"),
+        ("Dock", "Pinned items"),
+        ("Control Center", "Preview"),
+        ("Switch Windows", "Controls"),
         ("Settings", "Features"),
         ("Settings", "Theme"),
         ("Settings", "General"),
@@ -251,6 +267,9 @@ mod tests {
         cfg.notch.enabled = true;
         cfg.overlay_enabled = true;
         cfg.flash.enabled = true;
+        cfg.dock.enabled = true;
+        cfg.control_center = true;
+        cfg.window_swipe = true;
         cfg
     }
 
@@ -310,6 +329,8 @@ mod tests {
     #[test]
     fn all_routes_and_brand_hidden_targets_fall_back_to_the_feature_switch() {
         let mut cfg = all_on();
+        cfg.dock.enabled = false;
+        cfg.window_swipe = false;
         cfg.overlay_enabled = false;
         cfg.notch.enabled = false;
         for view in [
@@ -317,6 +338,10 @@ mod tests {
             SettingsView::New,
             SettingsView::Experimental,
         ] {
+            let dock = resolve(view, ControlId("dock.appearance"), &cfg).unwrap();
+            assert_eq!(dock.control, ControlId("settings.features.dock"));
+            let swipe = resolve(view, ControlId("window_swipe.controls"), &cfg).unwrap();
+            assert_eq!(swipe.control, ControlId("settings.features.window_swipe"));
             let dest = resolve(view, ControlId("banner.message"), &cfg).unwrap();
             assert_eq!(dest.control, ControlId("settings.features.banner"));
             assert_eq!(dest.section, SectionId::Features);

@@ -266,6 +266,13 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         return CallNextHookEx(None, code, wparam, lparam);
     }
 
+    if wparam.0 as u32 == WM_MOUSEWHEEL {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        if !(WHEEL_ACTIVE.load(Ordering::Acquire) && within(info.pt)) && crate::swipe::wheel(info) {
+            return LRESULT(1);
+        }
+    }
+
     // Moves are the overwhelming majority of what arrives here and match
     // neither arm, so the common case costs one integer compare.
     match wparam.0 as u32 {

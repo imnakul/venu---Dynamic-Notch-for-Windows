@@ -303,12 +303,21 @@ pub struct SettingsWindowConfig {
     pub reduce_motion: bool,
     /// IDs of release cards already read. Unknown IDs are kept untouched.
     pub read_announcement_ids: Vec<String>,
+    /// Last build whose What's New panel actually appeared.
+    pub last_news_version: String,
+    /// First visit to the Dock and Control Center switches.
+    pub dock_features_seen: bool,
+    pub window_swipe_seen: bool,
     /// Whether the layout has ever been switched. Until it has, a small
     /// "New" badge points at the switcher in the title bar.
     pub view_switch_tried: bool,
 }
 
 impl SettingsWindowConfig {
+    pub fn news_due(&self) -> bool {
+        self.last_news_version != env!("CARGO_PKG_VERSION")
+    }
+
     /// Below this, light text over a bright desktop stops being legible.
     pub const MIN_GLASS: f32 = 0.15;
 }
@@ -324,6 +333,9 @@ impl Default for SettingsWindowConfig {
             interaction_sounds: true,
             reduce_motion: false,
             read_announcement_ids: Vec::new(),
+            last_news_version: String::new(),
+            dock_features_seen: false,
+            window_swipe_seen: false,
             view_switch_tried: false,
         }
     }
@@ -346,7 +358,7 @@ pub enum SlideKind {
     Media,
     /// Notification Center: alerts, task updates, and messages from allowed apps.
     Notifications,
-    /// Claude Code usage: context window, session cost, and rate limits.
+    /// Claude Code and Codex activity and reported limits.
     Usage,
     /// Live Windows system resource usage and power state.
     Stats,
@@ -397,7 +409,7 @@ impl SlideKind {
             SlideKind::Wallpaper => "Wallpaper",
             SlideKind::Media => "Now playing",
             SlideKind::Notifications => "Notifications",
-            SlideKind::Usage => "Claude usage",
+            SlideKind::Usage => "AI usage",
             SlideKind::Stats => "Stats",
             SlideKind::Timer => "Focus timer",
             SlideKind::Calendar => "Calendar",
@@ -426,7 +438,7 @@ pub enum CollapsedMode {
     Media,
     /// Resets to Notifications unread indicator.
     Notifications,
-    /// Resets to Claude Code usage slide.
+    /// Resets to the AI usage slide.
     Usage,
     /// Resets to system stats slide.
     Stats,
@@ -463,7 +475,7 @@ impl CollapsedMode {
             CollapsedMode::Wallpaper => "Wallpaper",
             CollapsedMode::Media => "Now playing",
             CollapsedMode::Notifications => "Notifications",
-            CollapsedMode::Usage => "Claude usage",
+            CollapsedMode::Usage => "AI usage",
             CollapsedMode::Stats => "Stats",
             CollapsedMode::Timer => "Focus timer",
             CollapsedMode::Calendar => "Calendar",
@@ -1655,8 +1667,19 @@ impl ClipboardConfig {
     pub const MAX: u32 = 30;
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UsageConfig {
+    pub local: bool,
+    pub live_codex: bool,
+    pub claude_projects: String,
+    pub codex_sessions: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NotchConfig {
+    #[serde(default)]
+    pub usage: UsageConfig,
     pub enabled: bool,
     pub monitor_index: usize,
     pub align: NotchAlign,
@@ -1763,6 +1786,7 @@ impl Default for NotchConfig {
             expanded_width: 760,
             expanded_height: 208,
             slides: SlideKind::default_deck(),
+            usage: UsageConfig::default(),
             active_slide: 0,
             default_collapsed: CollapsedMode::LastActive,
             notifications: NotificationConfig::default(),
@@ -2283,6 +2307,32 @@ pub struct AppConfig {
     /// it existed, which therefore match the screen.
     #[serde(default)]
     pub frame_rate: FrameRateConfig,
+    #[serde(default)]
+    pub dock: crate::dock::Config,
+    #[serde(default)]
+    pub control_center: bool,
+    #[serde(default)]
+    pub window_swipe: bool,
+    #[serde(default)]
+    pub switch_background: crate::swipe::Background,
+    #[serde(default = "default_true")]
+    pub switch_hint: bool,
+    #[serde(default)]
+    pub swipe_trigger: crate::swipe::Trigger,
+    #[serde(default = "default_swipe_key")]
+    pub swipe_key: String,
+    #[serde(default = "default_gesture_sensitivity")]
+    pub swipe_sensitivity: u16,
+    #[serde(default = "default_gesture_sensitivity")]
+    pub scroll_sensitivity: u16,
+}
+
+fn default_gesture_sensitivity() -> u16 {
+    100
+}
+
+fn default_swipe_key() -> String {
+    "Alt".into()
 }
 
 fn default_phrase_spacing() -> u32 {
@@ -2316,6 +2366,15 @@ impl Default for AppConfig {
             launch_on_startup: false,
             check_for_updates: true,
             frame_rate: FrameRateConfig::default(),
+            dock: Default::default(),
+            control_center: false,
+            window_swipe: false,
+            switch_background: Default::default(),
+            switch_hint: true,
+            swipe_trigger: Default::default(),
+            swipe_key: default_swipe_key(),
+            swipe_sensitivity: default_gesture_sensitivity(),
+            scroll_sensitivity: default_gesture_sensitivity(),
         }
     }
 }
@@ -2438,7 +2497,19 @@ impl AppConfig {
         let mut config = serde_json::from_str::<AppConfig>(content).ok()?;
         let fonts = config.migrate_font_defaults();
         let deck = config.notch.upgrade_deck();
-        Some((config, fonts || deck))
+        let dock = config.dock.migrate_sizes();
+        // The original clock panel always included Control Center. Preserve
+        // that behaviour for users who had both the Dock and clock enabled.
+        let legacy_center = config.dock.enabled
+            && config.dock.tray
+            && !serde_json::from_str::<serde_json::Value>(content)
+                .ok()?
+                .as_object()?
+                .contains_key("control_center");
+        if legacy_center {
+            config.control_center = true;
+        }
+        Some((config, fonts || deck || dock || legacy_center))
     }
 }
 

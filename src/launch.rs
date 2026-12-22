@@ -9,6 +9,15 @@ where
     args.into_iter().any(|arg| arg.as_ref() == "--settings")
 }
 
+/// First manual run or the updater's restart. A background sign-in stays
+/// quiet and leaves the announcement for the next visible Settings visit.
+pub fn open_release_news(args: &[String], due: bool) -> bool {
+    due && (waits_for_previous_copy(args)
+        || !args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--startup" | "--minimized")))
+}
+
 /// `--updated`: started by an update, so the old copy may still be exiting.
 pub fn waits_for_previous_copy<I, S>(args: I) -> bool
 where
@@ -51,4 +60,14 @@ mod tests {
     fn unrelated_arguments_do_not_open_settings() {
         assert!(!settings_visible_from_args(["--something-else"]));
     }
+}
+
+#[test]
+fn news_opens_on_first_launch_or_update_but_not_every_sign_in() {
+    assert!(open_release_news(&[], true));
+    assert!(open_release_news(&["--updated".into()], true));
+    assert!(!open_release_news(&[], false));
+    assert!(!open_release_news(&["--updated".into()], false));
+    assert!(!open_release_news(&["--startup".into()], true));
+    assert!(!open_release_news(&["--minimized".into()], true));
 }

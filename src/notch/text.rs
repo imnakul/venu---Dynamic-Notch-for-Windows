@@ -30,6 +30,15 @@ unsafe impl Send for TextEngine {}
 unsafe impl Sync for TextEngine {}
 
 impl TextEngine {
+    /// A system-only label renderer avoids registering another private font collection.
+    pub(crate) fn system_only() -> windows::core::Result<Self> {
+        Ok(Self {
+            factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
+            private_collection: None,
+            private_families: Vec::new(),
+        })
+    }
+
     pub fn new() -> windows::core::Result<Self> {
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
 

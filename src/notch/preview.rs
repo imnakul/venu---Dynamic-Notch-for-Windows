@@ -90,6 +90,7 @@ impl Model {
     /// Play `secs` of time, in steps short enough for the springs.
     pub fn advance(&mut self, cfg: &AppConfig, drive: &Drive, secs: f32) {
         let mut left = secs.clamp(0.0, MAX_GAP);
+        let offset = self.state.marquee_offset;
         let mut moving = false;
         loop {
             let dt = left.min(STEP);
@@ -100,15 +101,18 @@ impl Model {
                 break;
             }
         }
-        self.moving = moving;
+        self.moving =
+            moving || (offset != self.state.marquee_offset && !cfg.text.trim().is_empty());
     }
 
     /// Bring everything to rest at once, for the first frame: the stage
     /// should open on the notch as it is, not on it growing in.
     pub fn settle(&mut self, cfg: &AppConfig, drive: &Drive) {
         for _ in 0..200 {
+            let offset = self.state.marquee_offset;
             self.step(cfg, drive, STEP);
             if !self.moving {
+                self.moving = offset != self.state.marquee_offset && !cfg.text.trim().is_empty();
                 break;
             }
         }
@@ -182,7 +186,7 @@ impl Model {
         self.moving = self.fingerprint() != before;
     }
 
-    /// Everything that moves the picture by itself, to tell when it stops.
+    /// Geometry changes. Continuous text must not keep settle() spinning.
     #[allow(clippy::type_complexity)]
     fn fingerprint(
         &self,
@@ -344,6 +348,28 @@ mod tests {
             resting: cfg.notch.effective_slides().first().copied(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn scrolling_text_keeps_frames_coming_only_while_moving() {
+        let mut cfg = AppConfig::default();
+        cfg.notch.slides = vec![SlideKind::Marquee];
+        cfg.text = "Preview".into();
+        cfg.animation.speed = 80.;
+        cfg.marquee.scroll = true;
+        let d = drive(&cfg);
+        let mut model = Model::new(&cfg);
+        model.settle(&cfg, &d);
+        assert!(model.moving());
+        for _ in 0..120 {
+            let before = model.state.marquee_offset;
+            model.advance(&cfg, &d, 1. / 120.);
+            assert_ne!(model.state.marquee_offset, before);
+            assert!(model.moving());
+        }
+        cfg.marquee.scroll = false;
+        model.advance(&cfg, &d, 1. / 120.);
+        assert!(!model.moving());
     }
 
     #[test]

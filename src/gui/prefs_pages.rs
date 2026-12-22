@@ -166,11 +166,422 @@ impl SettingsApp {
         changed
     }
 
+    // Indices 0 through 2 belong to the three notch shortcuts.
+    pub(super) const SWIPE_KEY: usize = 3;
+
     pub(super) fn tab_settings_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let cfg = &mut *cx.cfg;
         let mut changed = Self::feature_switch(ui, "Notch", None, &mut cfg.notch.enabled);
         changed |= Self::feature_switch(ui, "Banner", Some(BANNER_BLURB), &mut cfg.overlay_enabled);
         changed |= Self::feature_switch(ui, "Flash", Some(FLASH_BLURB), &mut cfg.flash.enabled);
+        let dock_new =
+            !cfg.settings_window.dock_features_seen || slots::NEW_SWITCHES.get(ui.ctx()).is_some();
+        let swipe_new =
+            !cfg.settings_window.window_swipe_seen || slots::NEW_SWIPE.get(ui.ctx()).is_some();
+        let switches = [
+            ("Dock", "Replace the Windows taskbar with Start, pins and open apps.",
+                &mut cfg.dock.enabled, dock_new, slots::SWITCHES_IN_VIEW),
+            ("Control Center", "Open quick controls, tray apps and notifications from Venu’s tray menu or the Dock clock.",
+                &mut cfg.control_center, dock_new, slots::SWITCHES_IN_VIEW),
+            ("Switch Windows", "Browse recent windows across screens. Release the key to switch or press Esc to cancel.",
+                &mut cfg.window_swipe, swipe_new, slots::SWIPE_IN_VIEW),
+        ];
+        for (title, help, on, show_new, seen) in switches {
+            let width = if show_new { 88. } else { 40. };
+            Self::setting_row(ui, title, Some(help), width, 12., |ui| {
+                let toggle = ui.toggle(on, "");
+                changed |= toggle.changed();
+                if show_new {
+                    Self::new_badge(ui.painter(), toggle.rect.left_center() - Vec2::new(19., 2.));
+                    seen.set(ui.ctx(), ui.is_rect_visible(toggle.rect));
+                }
+            });
+        }
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn control_center_preview(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        super::feature_preview::center_tabs(ui);
+        ui.add_space(8.);
+        ui.label(RichText::new(if cx.cfg.dock.enabled && cx.cfg.dock.tray {
+            "Open Control Center from the Dock clock or Venu’s tray menu. This preview uses sample data."
+        } else {
+            "Right-click Venu in the Windows tray and choose Open Control Center. This preview uses sample data."
+        }).size(theme::SIZE_HELP).color(theme::text_secondary()));
+    }
+
+    pub(super) fn window_swipe_controls(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        use crate::swipe::Trigger;
+        let cfg = &mut *cx.cfg;
+        let mut changed = false;
+        let help = match cfg.swipe_trigger {
+            Trigger::Swipe => {
+                "Move left for the last window or right for older windows. No click needed."
+            }
+            Trigger::Scroll => "Scroll up to move left or down to move right.",
+        };
+        Self::row_select(ui, "Mouse gesture", Some(help), |ui| {
+            if let Some(value) = controls::choice(
+                ui,
+                "swipe_trigger",
+                cfg.swipe_trigger,
+                &[
+                    (Trigger::Swipe, "Swipe mouse"),
+                    (Trigger::Scroll, "Scroll mouse"),
+                ],
+            ) {
+                cfg.swipe_trigger = value;
+                changed = true;
+            }
+        });
+        let listening = *cx.recording_hotkey == Some(Self::SWIPE_KEY);
+        let presets = [
+            "Alt",
+            "Ctrl",
+            "Shift",
+            "Ctrl + Alt",
+            "Ctrl + Shift",
+            "Alt + Shift",
+        ];
+        let selected = presets.iter().position(|k| *k == cfg.swipe_key);
+        let help = if listening {
+            "Press a letter, number or function key. Esc cancels."
+        } else if selected.is_none() {
+            "The active app may also type this key or run its shortcut."
+        } else {
+            "Choose a key to hold while you browse windows."
+        };
+        Self::row_select(ui, "Hold key", Some(help), |ui| {
+            if listening {
+                let button = controls::button(ui, "Press a key…");
+                // The dropdown returns focus to its trigger on keyboard
+                // selection. Only an active editor should take the next key.
+                let editing = ui
+                    .memory(|m| m.focused())
+                    .is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some());
+                if button.clicked()
+                    || ui.input(|i| {
+                        !i.focused || i.pointer.any_pressed() || i.key_pressed(egui::Key::Tab)
+                    })
+                    || editing
+                {
+                    *cx.recording_hotkey = None;
+                    return;
+                }
+                if let Some(key) = ui.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        } => Some(*key),
+                        _ => None,
+                    })
+                }) {
+                    if key == egui::Key::Escape {
+                        *cx.recording_hotkey = None;
+                    } else if crate::swipe::custom_key(key.name()).is_some() {
+                        cfg.swipe_key = key.name().to_owned();
+                        *cx.recording_hotkey = None;
+                        changed = true;
+                    }
+                }
+            } else {
+                let shown = cfg.swipe_key.clone();
+                controls::combo("window_swipe_key")
+                    .selected_text(RichText::new(shown).font(theme::medium(theme::SIZE_LABEL)))
+                    .width(controls::DROPDOWN_WIDTH)
+                    .show_ui(ui, |ui| {
+                        let mut current = selected;
+                        for (index, label) in presets.iter().enumerate() {
+                            if controls::pick(ui, &mut current, Some(index), *label).changed() {
+                                cfg.swipe_key = label.to_string();
+                                changed = true;
+                            }
+                        }
+                        if controls::pick(ui, &mut current, None, "Custom key…").clicked() {
+                            *cx.recording_hotkey = Some(Self::SWIPE_KEY);
+                        }
+                    });
+            }
+        });
+        if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
+            slots::SWIPE_RECORDING.set(ui.ctx(), ());
+        }
+        let (value, help) = match cfg.swipe_trigger {
+            Trigger::Swipe => (
+                &mut cfg.swipe_sensitivity,
+                "Lower values require more mouse movement per window. 100% is the original speed.",
+            ),
+            Trigger::Scroll => (
+                &mut cfg.scroll_sensitivity,
+                "At 50%, two notches move one window. Above 100%, quick scrolling moves faster.",
+            ),
+        };
+        Self::row_slider(ui, "Sensitivity", Some(help), |ui| {
+            changed |= ui
+                .add(
+                    controls::Slider::new(value, crate::swipe::SENSITIVITY)
+                        .step_by(5.)
+                        .suffix("%"),
+                )
+                .changed();
+        });
+        use crate::swipe::Background;
+        Self::row_select(
+            ui,
+            "Background",
+            Some("Choose what appears behind the window previews."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "switch_background",
+                    cfg.switch_background,
+                    &[
+                        (Background::Frosted, "Frosted glass"),
+                        (Background::Tint, "Transparent tint"),
+                        (Background::None, "None"),
+                        (Background::Solid, "Solid"),
+                    ],
+                ) {
+                    cfg.switch_background = value;
+                    changed = true;
+                }
+            },
+        );
+        changed |= Self::feature_switch(ui,"Show activation hint",
+            Some("Show a hint beside the pointer after holding the key for 300 ms. You can start moving or scrolling immediately."),
+            &mut cfg.switch_hint);
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn dock_appearance(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let d = &mut cx.cfg.dock;
+        let mut changed = false;
+        changed |= Self::feature_switch(
+            ui,
+            "Clock and system tray",
+            Some("Show the time, date and system tray. Clicks open Windows panels when Control Center is off."),
+            &mut d.tray,
+        );
+        use crate::dock::{GenieMode, Spacing};
+        if d.tray {
+            Self::row_slider(ui, "Clock text", Some("Resize the time and date."), |ui| {
+                changed |= ui
+                    .add(controls::Slider::new(&mut d.clock_scale, 60..=120).suffix("%"))
+                    .changed();
+            });
+            Self::row_slider(
+                ui,
+                "Tray icons",
+                Some("Resize the network, sound and battery symbols."),
+                |ui| {
+                    changed |= ui
+                        .add(controls::Slider::new(&mut d.icon_scale, 60..=120).suffix("%"))
+                        .changed();
+                },
+            );
+        }
+        Self::row_select(
+            ui,
+            "Genie",
+            Some("Choose how windows move into and out of the Dock."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "dock_genie",
+                    d.genie,
+                    &[
+                        (GenieMode::Instant, "Instant"),
+                        (GenieMode::Quick, "Quick Genie"),
+                        (GenieMode::MacDock, "MacDock Genie"),
+                    ],
+                ) {
+                    d.genie = value;
+                    changed = true;
+                }
+            },
+        );
+        changed |= Self::feature_switch(
+            ui,
+            "Window previews",
+            Some("Hover over a running app to see a snapshot of its window."),
+            &mut d.previews,
+        );
+        Self::row_slider(ui, "Icon size", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.size, 32..=72).suffix(" px"))
+                .changed();
+        });
+        Self::row_select(
+            ui,
+            "Icon spacing",
+            Some("Adjust the gaps in both the Dock and the system tray."),
+            |ui| {
+                if let Some(value) = controls::choice(
+                    ui,
+                    "dock_spacing",
+                    d.spacing,
+                    &[
+                        (Spacing::Compact, "Compact"),
+                        (Spacing::Standard, "Standard"),
+                        (Spacing::Spacious, "Spacious"),
+                    ],
+                ) {
+                    d.spacing = value;
+                    changed = true;
+                }
+            },
+        );
+        Self::row_slider(
+            ui,
+            "Space below the Dock",
+            Some("Lift the Dock and the tray off the bottom edge of the screen. At 0 they sit on the edge."),
+            |ui| {
+                changed |= ui
+                    .add(controls::Slider::new(&mut d.bottom_gap, 0..=24).suffix(" px"))
+                    .changed();
+            },
+        );
+        Self::row_slider(
+            ui,
+            "Space around icons",
+            Some("Room above and below the icons. The Dock keeps its height, so more space makes the icons smaller."),
+            |ui| {
+                changed |= ui
+                    .add(
+                        controls::Slider::new(
+                            &mut d.padding,
+                            crate::dock::PADDING_MIN..=crate::dock::PADDING_MAX,
+                        )
+                        .suffix("%"),
+                    )
+                    .changed();
+            },
+        );
+        Self::row_slider(ui, "Glass opacity", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.opacity, 18..=90).suffix("%"))
+                .changed();
+        });
+        Self::row_slider(ui, "Roundedness", None, |ui| {
+            changed |= ui
+                .add(controls::Slider::new(&mut d.roundness, 0..=100).suffix("%"))
+                .changed();
+        });
+        changed |= Self::feature_switch(
+            ui,
+            "Icon backgrounds",
+            Some("Frame each icon in glass that matches the Dock."),
+            &mut d.icon_backgrounds,
+        );
+        changed |= Self::feature_switch(
+            ui,
+            "Christmas theme",
+            Some("Add a dusting of snow along the top of the Dock."),
+            &mut d.christmas,
+        );
+        ui.label(
+            RichText::new("Click to open, minimize or restore an app. Right-click for its menu.")
+                .size(theme::SIZE_HELP)
+                .color(theme::text_secondary()),
+        );
+
+        *cx.changed |= changed;
+    }
+
+    pub(super) fn dock_pins(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
+        let d = &mut cx.cfg.dock;
+        let mut changed = Self::feature_switch(
+            ui, "Lock Dock", Some("Prevent dragging items and dropping files on the Dock. You can still edit pins here."), &mut d.locked,
+        );
+        ui.horizontal_wrapped(|ui| {
+            if controls::button(ui, "Pin apps or files…").clicked() {
+                for path in filedlg::pick_files("Pin to Dock") {
+                    changed |= d.pin(path);
+                }
+            }
+            if controls::button(ui, "Pin folder…").clicked() {
+                if let Some(path) = filedlg::pick_folder("Pin a folder to the Dock") {
+                    changed |= d.pin(path);
+                }
+            }
+            if controls::button(ui, "Add separator").clicked() {
+                d.pins.push(None);
+                changed = true;
+            }
+        });
+        ui.label(
+                RichText::new(if d.locked {
+                    "You can also unlock the Dock from its right-click menu."
+                } else {
+                    "Drag within the pinned or running section to reorder. Drop files and folders to pin them."
+                })
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
+        let mut remove = None;
+        let mut swap = None;
+        for (i, pin) in d.pins.iter().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(controls::Btn::new("Remove").small()).clicked() {
+                        remove = Some(i);
+                    }
+                    if i > 0 && ui.add(controls::Btn::new("Up").small()).clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                    if i + 1 < d.pins.len() && ui.add(controls::Btn::new("Down").small()).clicked()
+                    {
+                        swap = Some((i, i + 1));
+                    }
+                    ui.label(egui::RichText::new(
+                        pin.as_deref()
+                            .map(crate::notch::shelf::display_name)
+                            .unwrap_or_else(|| "Separator".into()),
+                    ))
+                    .on_hover_text(pin.as_deref().unwrap_or("Separator"));
+                })
+            });
+        }
+        ui.add_space(12.);
+        ui.label(RichText::new("Windows taskbar").font(theme::semibold(theme::SIZE_HEADING)));
+        ui.label(RichText::new("These pins follow Windows. Choose Keep in Venu to keep one even after you unpin it in Windows.").size(theme::SIZE_HELP).color(theme::text_secondary()));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+        let windows = crate::dock::windows_pins();
+        if windows.is_empty() {
+            ui.label(
+                RichText::new("No additional Windows pins to show.")
+                    .size(theme::SIZE_HELP)
+                    .color(theme::text_secondary()),
+            );
+        }
+        for (path, name) in windows {
+            ui.push_id(&path, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(controls::Btn::new("Keep in Venu").small()).clicked() {
+                        if let Some(saved) = crate::dock::keep_pin(&path) {
+                            changed |= d.pin(saved);
+                        }
+                    }
+                    ui.label(name).on_hover_text(&path);
+                })
+            });
+        }
+        ui.add_space(12.);
+        ui.collapsing("Dock credits", |ui| {
+            ui.label(include_str!("../../THIRD_PARTY_NOTICES.md"));
+        });
+        if let Some(i) = remove {
+            d.remove_pin(i);
+            changed = true;
+        }
+        if let Some((a, b)) = swap {
+            d.pins.swap(a, b);
+            changed = true;
+        }
         if changed {
             *cx.changed = true;
         }

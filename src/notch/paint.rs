@@ -878,7 +878,7 @@ impl Painter {
 
         // The right-click menu floats over everything.
         if let Some(menu) = menu {
-            self.paint_menu(&t, cfg, menu);
+            self.paint_menu(&t, cfg, menu, origin, may_capture);
         }
 
         unsafe { t.EndDraw(None, None)? };
@@ -1814,39 +1814,44 @@ impl Painter {
             }
 
             SlideKind::Usage => {
-                let snapshot = crate::notch::notify::usage_store().read().clone();
-                let dot_r = 3.0;
-                let dot_x = shape.left + pad + dot_r;
-                self.dot(
-                    t,
-                    dot_x,
-                    cy,
-                    dot_r,
-                    theme::fade(cfg.notch.accent, alpha * 0.8),
-                );
-
-                let text_x = dot_x + dot_r + 9.0;
-                let avail = (shape.right - pad - text_x).max(10.0);
-                let text = match snapshot.context_used_pct {
-                    Some(pct) => format!("Context {:.0}%", pct),
-                    None => "Claude usage".to_string(),
-                };
-
-                let Ok(fmt) =
-                    self.text
-                        .format(family, theme::SIZE_PILL, DWRITE_FONT_WEIGHT_SEMI_BOLD)
-                else {
+                let view = crate::notch::usage::view::View::current(&cfg.notch.usage);
+                let avail = (shape.right - shape.left - 2.0 * pad).max(10.0);
+                let mut text = view.pill(avail > 220.0);
+                let mut size = theme::SIZE_PILL;
+                let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+                if let Some((_, width, _)) = self.measure_text(family, &text, size, weight) {
+                    if width > avail {
+                        text = view.pill(false);
+                        if let Some((_, width, _)) = self.measure_text(family, &text, size, weight)
+                        {
+                            size = (size * avail / width.max(1.0)).clamp(10.5, size);
+                        }
+                    }
+                }
+                let Ok(fmt) = self.text.format(family, size, weight) else {
                     return;
                 };
                 self.text.set_ellipsis(&fmt);
                 let Ok(layout) = self.text.layout(&text, &fmt, avail, shape.height()) else {
                     return;
                 };
-                let (_, th) = TextEngine::measure(&layout);
+                let (tw, th) = TextEngine::measure(&layout);
+                let dot = avail > tw + 16.0;
+                let left =
+                    shape.left + pad + ((avail - tw) * 0.5).max(0.0) + if dot { 6.0 } else { 0.0 };
+                if dot {
+                    self.dot(
+                        t,
+                        left - 10.0,
+                        cy,
+                        3.0,
+                        theme::fade(cfg.notch.accent, alpha),
+                    );
+                }
                 self.draw_layout(
                     t,
                     &layout,
-                    text_x,
+                    left,
                     cy - th * 0.5,
                     theme::fade(self.pal.text_hi, alpha),
                 );
@@ -2906,123 +2911,244 @@ impl Painter {
         body: D2D_RECT_F,
         alpha: f32,
     ) {
+        let view = crate::notch::usage::view::View::current(&cfg.notch.usage);
         let family = &cfg.notch.font_family;
-        let snapshot = crate::notch::notify::usage_store().read().clone();
-
-        self.label(
-            t,
-            family,
-            "CLAUDE CODE USAGE",
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body.right - body.left,
-            body.left,
-            body.top,
-            theme::fade(self.pal.text_lo, alpha * 0.9),
-        );
-
-        if snapshot.updated_at_secs == 0 {
+        let w = body.right - body.left;
+        let h = body.bottom - body.top;
+        if w < 40.0 || h < 20.0 {
+            return;
+        }
+        let hi = theme::fade(self.pal.text_hi, alpha);
+        let mid = theme::fade(self.pal.text_mid, alpha);
+        let accent = theme::fade(cfg.notch.accent, alpha);
+        self.clip(t, body);
+        if view.disabled {
+            let y = body.top + (h - 52.0) * 0.5;
             self.label(
                 t,
                 family,
-                "Waiting for the Claude Code status line…",
-                theme::SIZE_BODY,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                0.0,
-                body.right - body.left,
-                body.left,
-                body.top + 28.0,
-                theme::fade(self.pal.text_hi, alpha * 0.85),
-            );
-            return;
-        }
-
-        // Cost, top right
-        if let Some(cost) = snapshot.cost_usd {
-            self.label(
-                t,
-                crate::fonts::GEIST_MONO,
-                &format!("${:.2} session", cost),
-                theme::SIZE_LEAD - 2.0,
+                "Claude Code & Codex",
+                theme::SIZE_LEAD,
                 DWRITE_FONT_WEIGHT_BOLD,
                 0.0,
-                body.right - body.left,
-                body.left,
-                body.top + 2.0,
-                theme::fade(cfg.notch.accent, alpha),
-            );
-        }
-
-        let rows: [(&str, Option<f32>, Option<&str>); 3] = [
-            ("CONTEXT WINDOW", snapshot.context_used_pct, None),
-            (
-                "5-HOUR LIMIT",
-                snapshot.rate_5h_pct,
-                snapshot.rate_5h_resets_at.as_deref(),
-            ),
-            (
-                "7-DAY LIMIT",
-                snapshot.rate_7d_pct,
-                snapshot.rate_7d_resets_at.as_deref(),
-            ),
-        ];
-
-        let row_h = 26.0;
-        let mut y = body.top + 34.0;
-        let bar_w = body.right - body.left;
-
-        for (label_text, pct, resets_at) in rows {
-            let Some(pct) = pct else {
-                y += row_h;
-                continue;
-            };
-
-            let mut caption = format!("{}  {:.0}%", label_text, pct);
-            if let Some(resets) = resets_at {
-                caption.push_str("  ·  resets ");
-                caption.push_str(resets);
-            }
-
-            self.label(
-                t,
-                crate::fonts::GEIST_MONO,
-                &caption,
-                theme::SIZE_LABEL - 1.0,
-                DWRITE_FONT_WEIGHT_BOLD,
-                theme::TRACK_LABEL * 0.5,
-                bar_w,
+                w,
                 body.left,
                 y,
-                theme::fade(self.pal.text_lo, alpha * 0.9),
+                hi,
             );
-
-            let bar_y = y + 15.0;
-            let track = D2D_RECT_F {
-                left: body.left,
-                top: bar_y,
-                right: body.left + bar_w,
-                bottom: bar_y + 4.0,
-            };
-            self.fill_rrect(t, track, 2.0, theme::fade(self.pal.well, alpha * 2.4));
-
-            let fill_color = if pct >= 90.0 {
-                [0.94, 0.27, 0.27, 1.0]
-            } else if pct >= 70.0 {
-                [1.00, 0.65, 0.00, 1.0]
-            } else {
-                cfg.notch.accent
-            };
-            let filled = D2D_RECT_F {
-                left: body.left,
-                top: bar_y,
-                right: body.left + bar_w * (pct / 100.0).clamp(0.0, 1.0),
-                bottom: bar_y + 4.0,
-            };
-            self.fill_rrect(t, filled, 2.0, theme::fade(fill_color, alpha));
-
-            y += row_h;
+            self.label(
+                t,
+                family,
+                "Enable local reading in Widgets › AI usage",
+                theme::SIZE_BODY,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                0.0,
+                w,
+                body.left,
+                y + 30.0,
+                mid,
+            );
+            self.unclip(t);
+            return;
         }
+        let gap = if w >= 440.0 { 40.0 } else { 16.0 };
+        let width = (w - gap) * 0.5;
+        let center = body.left + w * 0.5;
+        self.fill_rrect(
+            t,
+            D2D_RECT_F {
+                left: center,
+                top: body.top + 4.0,
+                right: center + 1.0,
+                bottom: body.bottom - 4.0,
+            },
+            0.5,
+            theme::fade(self.pal.rule, alpha),
+        );
+        for (i, c) in &view.columns {
+            let paired = view.columns.iter().any(|(j, _)| *j == i % 2 + 2);
+            let height = if paired { h * 0.5 } else { h };
+            let x = if i % 2 == 0 {
+                body.left
+            } else {
+                center + gap * 0.5
+            };
+            let y = body.top + if *i >= 2 { height } else { 0.0 };
+            let tight = height < 106.0;
+            let small = height < 63.0;
+            let title_size = if tight { 13.0 } else { theme::SIZE_LEAD };
+            let value_size = if tight || width < 165.0 {
+                12.0
+            } else {
+                theme::SIZE_LEAD
+            };
+            let top = y + ((height - 158.0) * 0.5).max(0.0);
+            let header = self
+                .measure_text(family, &c.title, title_size, DWRITE_FONT_WEIGHT_BOLD)
+                .map_or(90.0, |r| r.1);
+            self.label(
+                t,
+                family,
+                &c.title,
+                title_size,
+                DWRITE_FONT_WEIGHT_BOLD,
+                0.0,
+                width,
+                x,
+                top,
+                hi,
+            );
+            let hint_size = theme::SIZE_LABEL + 0.5;
+            let hint = |s: &str| {
+                self.measure_text(family, s, hint_size, DWRITE_FONT_WEIGHT_MEDIUM)
+                    .map_or(0.0, |r| r.1 + 2.0)
+            };
+            let source = hint(&c.source);
+            if width > header + source + 8.0 {
+                self.label(
+                    t,
+                    family,
+                    &c.source,
+                    hint_size,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
+                    source,
+                    x + width - source,
+                    top + title_size - hint_size,
+                    mid,
+                );
+            }
+            if small {
+                let summary = c
+                    .rows
+                    .iter()
+                    .map(|r| format!("{} {}", r.label, r.value))
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                self.label(
+                    t,
+                    family,
+                    &summary,
+                    11.0,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
+                    width,
+                    x,
+                    y + 16.0,
+                    mid,
+                );
+                continue;
+            }
+            let show_footer = height >= 135.0 && !c.footer.is_empty();
+            let header_h = if tight { 20.0 } else { 32.0 };
+            let footer_h = if show_footer { 21.0 } else { 0.0 };
+            let row_h = (height.min(158.0) - header_h - footer_h) * 0.5;
+            for (j, r) in c.rows.iter().enumerate() {
+                let row_y = top + header_h + j as f32 * row_h;
+                let num = self
+                    .measure_text(
+                        crate::fonts::GEIST_MONO,
+                        &r.value,
+                        value_size,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                    )
+                    .map_or(0.0, |r| r.1 + 2.0);
+                let label_size = if tight || width < 165.0 {
+                    11.5
+                } else {
+                    theme::SIZE_BODY
+                };
+                let baseline = row_y + (value_size - label_size) * 0.6;
+                let space = if r.value.is_empty() {
+                    width
+                } else {
+                    width - num - 6.0
+                };
+                self.label(
+                    t,
+                    family,
+                    &r.label,
+                    label_size,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    0.0,
+                    space.max(1.0),
+                    x,
+                    baseline,
+                    mid,
+                );
+                if !r.value.is_empty() {
+                    self.label(
+                        t,
+                        crate::fonts::GEIST_MONO,
+                        &r.value,
+                        value_size,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        0.0,
+                        num,
+                        x + width - num,
+                        row_y,
+                        hi,
+                    );
+                }
+                if let Some(percent) = r.percent {
+                    if space > hint(&r.hint) + 82.0 {
+                        self.label(
+                            t,
+                            family,
+                            &r.hint,
+                            hint_size,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            0.0,
+                            space - 77.0,
+                            x + 77.0,
+                            baseline + 1.0,
+                            mid,
+                        );
+                    }
+                    let bar_y = row_y + value_size + if tight { 4.0 } else { 9.0 };
+                    let track = D2D_RECT_F {
+                        left: x,
+                        right: x + width,
+                        top: bar_y,
+                        bottom: bar_y + if tight { 2.0 } else { 4.0 },
+                    };
+                    self.fill_rrect(t, track, 2.0, theme::fade(self.pal.well, alpha * 2.4));
+                    let color = if percent >= 90.0 {
+                        theme::fade([0.94, 0.27, 0.27, 1.0], alpha)
+                    } else if percent >= 70.0 {
+                        theme::fade([1.0, 0.65, 0.0, 1.0], alpha)
+                    } else {
+                        accent
+                    };
+                    if percent > 0.0 {
+                        self.fill_rrect(
+                            t,
+                            D2D_RECT_F {
+                                right: x + width * (percent / 100.0).min(1.0),
+                                ..track
+                            },
+                            2.0,
+                            color,
+                        );
+                    }
+                }
+            }
+            if show_footer {
+                self.label(
+                    t,
+                    family,
+                    &c.footer,
+                    hint_size,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
+                    width,
+                    x,
+                    top + height.min(158.0) - 17.0,
+                    mid,
+                );
+            }
+        }
+        self.unclip(t);
     }
 
     fn paint_stats(

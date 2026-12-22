@@ -428,7 +428,13 @@ impl SettingsApp {
             }
         }
 
-        if view != SettingsView::Old && (cfg.overlay_enabled || cfg.flash.enabled) {
+        if view != SettingsView::Old
+            && (cfg.overlay_enabled
+                || cfg.flash.enabled
+                || cfg.dock.enabled
+                || cfg.control_center
+                || cfg.window_swipe)
+        {
             Self::rail_group_label(ui, "On screen");
         }
         for (index, page) in pages_for(view).iter().enumerate().skip(notch_pages(view)) {
@@ -469,6 +475,15 @@ impl SettingsApp {
             None,
             active == prefs,
         );
+        if Self::show_feature_badges(ui.ctx(), cfg) {
+            let compact = RAIL_COMPACT.with(|c| c.get());
+            let anchor = if compact {
+                rect.center_top() + Vec2::new(9., 0.)
+            } else {
+                rect.right_center() - Vec2::new(19., 2.)
+            };
+            Self::new_badge(ui.painter(), anchor);
+        }
         // A new version waits in Preferences › General.
         if crate::updates::status().available() {
             let gear = if RAIL_COMPACT.with(|c| c.get()) {
@@ -652,6 +667,9 @@ impl SettingsApp {
             let icon = match page.feature {
                 Feature::Notch => Icon::Notch,
                 Feature::Banner => Icon::Monitor,
+                Feature::Dock => Icon::Layout,
+                Feature::ControlCenter => Icon::ControlCenter,
+                Feature::WindowSwipe => Icon::WindowSwipe,
                 Feature::Flash => Icon::Bolt,
                 Feature::Settings => Icon::Gear,
             };
@@ -1026,7 +1044,7 @@ impl SettingsApp {
 
     /// A small "New" pill in the accent colour, centred on `corner`, the
     /// way apps mark a feature that has not been tried yet.
-    fn new_badge(painter: &egui::Painter, corner: egui::Pos2) {
+    pub(super) fn new_badge(painter: &egui::Painter, corner: egui::Pos2) {
         let fill = theme::accent();
         // Dark text on a light accent, white on everything else.
         let [r, g, b, _] = fill.to_array().map(f32::from);

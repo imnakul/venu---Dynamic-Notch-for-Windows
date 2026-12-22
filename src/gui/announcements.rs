@@ -20,6 +20,42 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "glass-dock",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Keep your apps on the Dock",
+        body: "Turn on the Dock to replace the Windows taskbar. It follows your Windows pins and keeps your folders and separators. Right-click to unlock and reorder apps. Try window previews, Genie, and a separate clock panel.",
+        action: "Open Dock settings",
+        target: ControlId("dock.appearance"),
+    },
+    Announcement {
+        id: "control-center",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Open Control Center with or without the Dock",
+        body: "Open Control Center from Venu’s tray menu or the Dock clock for quick controls, tray apps and notifications. Scroll through sample lists in Settings. Right-click a running app in either menu to see CPU and RAM usage. End task stops it immediately and can discard unsaved changes.",
+        action: "Preview Control Center",
+        target: ControlId("control_center.preview"),
+    },
+    Announcement {
+        id: "window-swipe",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "Swipe or scroll through recent windows",
+        body: "Enable Switch Windows under Preferences › Features. Hold your chosen key and move the mouse or scroll to browse previews. Release to switch or press Esc to cancel. Try it in Settings and adjust sensitivity, the background and the optional hint.",
+        action: "Set up Switch Windows",
+        target: ControlId("window_swipe.controls"),
+    },
+    Announcement {
+        id: "ai-usage-local",
+        version: "0.10.0",
+        date: "22 Dec 2026",
+        title: "See Claude Code and Codex usage without hooks",
+        body: "Turn on local reading to see token counts in the notch. Expand it for 24-hour and seven-day totals, reported limits and reset times. Add a separate history folder for a second profile per tool.",
+        action: "Open AI usage",
+        target: ControlId("widgets.usage.options"),
+    },
+    Announcement {
         id: "update-check",
         version: "0.9.0",
         date: "14 Dec 2026",
@@ -192,7 +228,8 @@ mod tests {
     #[test]
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
-        assert_eq!(RELEASES.len(), 11);
+        assert_eq!(RELEASES[0].version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(RELEASES.len(), 15);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));

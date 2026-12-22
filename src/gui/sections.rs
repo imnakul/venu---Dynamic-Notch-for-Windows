@@ -138,6 +138,12 @@ pub const WIDGETS: &[Section] = &[
         SettingsApp::tab_slides_marquee,
     ),
     section(
+        SectionId::Widget(SlideKind::Usage),
+        "AI usage",
+        "claude code codex ai tokens limits accounts profiles sessions",
+        SettingsApp::tab_slides_usage,
+    ),
+    section(
         SectionId::Widget(SlideKind::Stats),
         "Stats",
         "cpu ram memory gpu power battery system usage monitor",
@@ -241,10 +247,39 @@ pub const FLASH: &[Section] = &[
     ),
 ];
 
+pub const DOCK: &[Section] = &[
+    section(
+        SectionId::DockAppearance,
+        "Appearance",
+        "glass tray clock date network sound start genie hover thumbnail window previews instant quick macdock spacing spacious compact standard tray icons clock text scale font size bottom gap space below lift edge margin opacity roundedness radius background snow christmas taskbar",
+        SettingsApp::dock_appearance,
+    ),
+    section(
+        SectionId::DockPins,
+        "Pinned items",
+        "windows pins shortcuts folders separators taskbar lock unlock drag reorder",
+        SettingsApp::dock_pins,
+    ),
+];
+
+pub const CONTROL_CENTER: &[Section] = &[section(
+    SectionId::ControlCenter,
+    "Preview",
+    "control center centre wifi bluetooth tray notifications brightness sound",
+    SettingsApp::control_center_preview,
+)];
+
+pub const WINDOW_SWIPE: &[Section] = &[section(
+    SectionId::WindowSwipe,
+    "Controls",
+    "window swipe switch mouse gesture scroll wheel sensitivity speed slow fast shortcut hold key custom alt ctrl shift background transparent tint frosted glass blur solid activation hint",
+    SettingsApp::window_swipe_controls,
+)];
+
 pub const FEATURES: Section = section(
     SectionId::Features,
     "Features",
-    "enable disable on off notch banner edge marquee flash flashscreen show hide",
+    "enable disable on off notch banner edge marquee flash flashscreen show hide dock taskbar control center centre tray quick settings notifications switch windows swipe",
     SettingsApp::tab_settings_features,
 );
 

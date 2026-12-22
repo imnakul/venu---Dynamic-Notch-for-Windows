@@ -350,18 +350,16 @@ impl Drop for FolderWatch {
 /// The shell's own picture for a path: a thumbnail for images and videos,
 /// the app's icon for programs and shortcuts, the folder icon for folders.
 fn extract_icon(path: &str) -> Option<Icon> {
+    icon_for(path, ICON_PX)
+}
+
+pub(crate) fn icon_for(path: &str, px: i32) -> Option<Icon> {
     unsafe {
         let wide = HSTRING::from(path);
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
         let bitmap = factory
-            .GetImage(
-                SIZE {
-                    cx: ICON_PX,
-                    cy: ICON_PX,
-                },
-                SIIGBF_RESIZETOFIT,
-            )
+            .GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT)
             .ok()?;
         let icon = read_bitmap(bitmap);
         let _ = DeleteObject(bitmap);
@@ -370,7 +368,14 @@ fn extract_icon(path: &str) -> Option<Icon> {
 }
 
 /// Copy an `HBITMAP` out as premultiplied, top-down BGRA.
-unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Icon> {
+pub(crate) unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Icon> {
+    let mut image = read_bitmap_raw(bitmap)?;
+    normalise_alpha(&mut image.bgra);
+    Some(image)
+}
+
+/// Window previews use only the color channels. Skip the icon transparency pass.
+pub(crate) unsafe fn read_bitmap_raw(bitmap: HBITMAP) -> Option<Icon> {
     let mut info = BITMAP::default();
     let got = GetObjectW(
         bitmap,
@@ -408,7 +413,6 @@ unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Icon> {
     if rows == 0 {
         return None;
     }
-    normalise_alpha(&mut bgra);
     Some(Icon {
         width: w as u32,
         height: h as u32,
@@ -441,6 +445,7 @@ fn normalise_alpha(bgra: &mut [u8]) {
 /// Open a path the way a double-click in Explorer would. On its own thread:
 /// the shell can take a moment to start an app, and the notch must not wait.
 pub fn open(path: &str) {
+    crate::dock::note_open(path);
     let path = path.to_owned();
     let _ = std::thread::Builder::new()
         .name("Venu open".to_owned())

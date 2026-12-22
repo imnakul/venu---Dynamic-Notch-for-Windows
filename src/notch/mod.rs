@@ -46,6 +46,7 @@ pub mod text;
 pub mod theme;
 pub mod timer;
 pub mod toggles;
+pub mod usage;
 pub mod window;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -207,6 +208,7 @@ impl NotchManager {
         // debounce, then go — the same exit the tray's Exit takes.
         if outcome.quit {
             self.config.read().save();
+            crate::dock::prepare_exit();
             std::process::exit(0);
         }
 

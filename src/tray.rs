@@ -24,6 +24,47 @@ const ID_TRAY_EXIT: usize = 2002;
 const ID_TRAY_OPEN_NOTCH: usize = 2003;
 const ID_TRAY_CLICK_THROUGH: usize = 2004;
 const ID_TRAY_RESET: usize = 2005;
+pub(crate) const ID_TRAY_CENTER: usize = 2006;
+
+/// Both the native tray and the glass menu use the same command IDs and handlers.
+pub(crate) fn commands() -> impl Iterator<Item = (usize, &'static str, &'static str)> {
+    let check = if crate::notch::rescue::click_through_on() {
+        "\u{e73e}"
+    } else {
+        "\u{e739}"
+    };
+    [
+        (ID_TRAY_SETTINGS, "Open Settings", "\u{e713}"),
+        (ID_TRAY_CENTER, "Open Control Center", "\u{e9e9}"),
+        (ID_TRAY_OPEN_NOTCH, "Open the notch", "\u{e70e}"),
+        (
+            ID_TRAY_CLICK_THROUGH,
+            "Clicks pass through the notch",
+            check,
+        ),
+        (ID_TRAY_RESET, "Reset notch controls", "\u{e777}"),
+        (ID_TRAY_EXIT, "Exit Application", "\u{e7e8}"),
+    ]
+    .into_iter()
+    .filter(|(id, _, _)| *id != ID_TRAY_CENTER || crate::dock::center_enabled())
+}
+
+pub(crate) fn run_command(id: usize) {
+    if id == ID_TRAY_SETTINGS {
+        restore_settings_window();
+    } else if id == ID_TRAY_CENTER {
+        crate::dock::request_center();
+    } else if id == ID_TRAY_OPEN_NOTCH {
+        crate::notch::rescue::request(crate::notch::rescue::OPEN);
+    } else if id == ID_TRAY_CLICK_THROUGH {
+        crate::notch::rescue::request(crate::notch::rescue::TOGGLE_CLICK_THROUGH);
+    } else if id == ID_TRAY_RESET {
+        crate::notch::rescue::request(crate::notch::rescue::RESET_CONTROLS);
+    } else if id == ID_TRAY_EXIT {
+        crate::dock::prepare_exit();
+        std::process::exit(0);
+    }
+}
 
 static TRAY_CLASS_NAME: &str = "VenuTrayClass";
 
@@ -220,42 +261,24 @@ impl SystemTray {
                     let _ = GetCursorPos(&mut pos);
 
                     let menu = CreatePopupMenu().unwrap();
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_STRING,
-                        ID_TRAY_SETTINGS,
-                        PCWSTR(HSTRING::from("⚙ Open Settings").as_ptr()),
-                    );
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_STRING,
-                        ID_TRAY_OPEN_NOTCH,
-                        PCWSTR(HSTRING::from("Open the notch").as_ptr()),
-                    );
-                    let through = if crate::notch::rescue::click_through_on() {
-                        MF_STRING | MF_CHECKED
-                    } else {
-                        MF_STRING
-                    };
-                    let _ = AppendMenuW(
-                        menu,
-                        through,
-                        ID_TRAY_CLICK_THROUGH,
-                        PCWSTR(HSTRING::from("Clicks pass through the notch").as_ptr()),
-                    );
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_STRING,
-                        ID_TRAY_RESET,
-                        PCWSTR(HSTRING::from("Reset notch controls").as_ptr()),
-                    );
-                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_STRING,
-                        ID_TRAY_EXIT,
-                        PCWSTR(HSTRING::from("❌ Exit Application").as_ptr()),
-                    );
+                    for (id, label, _) in commands() {
+                        if id == ID_TRAY_EXIT {
+                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                        }
+                        let flags = if id == ID_TRAY_CLICK_THROUGH
+                            && crate::notch::rescue::click_through_on()
+                        {
+                            MF_STRING | MF_CHECKED
+                        } else {
+                            MF_STRING
+                        };
+                        let label = match id {
+                            ID_TRAY_SETTINGS => "⚙ Open Settings",
+                            ID_TRAY_EXIT => "❌ Exit Application",
+                            _ => label,
+                        };
+                        let _ = AppendMenuW(menu, flags, id, PCWSTR(HSTRING::from(label).as_ptr()));
+                    }
 
                     let _ = SetForegroundWindow(hwnd);
                     let _ = TrackPopupMenu(
@@ -273,17 +296,7 @@ impl SystemTray {
             }
             WM_COMMAND => {
                 let id = wparam.0 & 0xffff;
-                if id == ID_TRAY_SETTINGS {
-                    restore_settings_window();
-                } else if id == ID_TRAY_OPEN_NOTCH {
-                    crate::notch::rescue::request(crate::notch::rescue::OPEN);
-                } else if id == ID_TRAY_CLICK_THROUGH {
-                    crate::notch::rescue::request(crate::notch::rescue::TOGGLE_CLICK_THROUGH);
-                } else if id == ID_TRAY_RESET {
-                    crate::notch::rescue::request(crate::notch::rescue::RESET_CONTROLS);
-                } else if id == ID_TRAY_EXIT {
-                    std::process::exit(0);
-                }
+                run_command(id);
                 LRESULT(0)
             }
             other if other != 0 && other == WM_TASKBAR_CREATED.load(Ordering::SeqCst) => {

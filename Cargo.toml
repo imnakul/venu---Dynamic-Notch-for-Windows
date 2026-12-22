@@ -1,6 +1,6 @@
 [package]
 name = "venu"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 description = "A sleek, hardware-accelerated Dynamic Notch for Windows with live background blur, media controls, multi-glass finishes, and desktop notifications."
 license = "MIT"
@@ -31,6 +31,11 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
+    "Networking_Connectivity",
+    "Devices_Radios",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Devices_Display",
     "ApplicationModel",
     "UI_Notifications",
     "UI_Notifications_Management",
@@ -40,6 +45,12 @@ features = [
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Storage_Xps",
+    "Win32_UI_HiDpi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Web_Http",
@@ -53,8 +64,10 @@ features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Registry",
@@ -66,8 +79,12 @@ features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Storage_EnhancedStorage",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
 ]
