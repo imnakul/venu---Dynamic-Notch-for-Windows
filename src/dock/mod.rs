@@ -14,6 +14,7 @@ pub(crate) mod stage;
 mod status;
 mod task;
 pub(crate) mod taskbar;
+mod usage;
 mod watch;
 mod work_area;
 pub(crate) use apps::window_pid;
@@ -387,6 +388,10 @@ struct Dock {
     applied: apps::Pins,
     worker: Worker,
     waiting: bool,
+    /// Windows asked to close from the menu, watched so the Dock updates the
+    /// moment they go instead of at its next regular check.
+    closing: Vec<(isize, Instant)>,
+    stale: bool,
     cfg: Config,
     index: usize,
     area: RECT,
@@ -414,6 +419,32 @@ struct Dock {
     watch: watch::Watch,
 }
 
+/// Whether the Dock hides for the window in front. A full-screen app hides it.
+/// A window that is also always on top, like a screenshot tool, covers the Dock
+/// without help, so nothing changes until it closes. Hiding there made the Dock
+/// blink out after every screenshot.
+/// Stop watching windows that have gone, and say whether any did. An app may
+/// stay open to ask about unsaved work, so give up on it after a while.
+fn any_closed(
+    closing: &mut Vec<(isize, Instant)>,
+    now: Instant,
+    open: impl Fn(isize) -> bool,
+) -> bool {
+    let count = closing.len();
+    closing.retain(|&(id, _)| open(id));
+    let gone = closing.len() != count;
+    closing.retain(|(_, asked)| now.saturating_duration_since(*asked).as_secs() < 30);
+    gone
+}
+
+fn hides(fills_screen: bool, covers: bool, hidden: bool) -> bool {
+    if covers {
+        hidden
+    } else {
+        fills_screen
+    }
+}
+
 impl Dock {
     unsafe fn new() -> windows::core::Result<Self> {
         INPUT.with(|q| q.borrow_mut().clear());
@@ -434,6 +465,8 @@ impl Dock {
             applied: Vec::new(),
             worker: Worker::new(),
             waiting: false,
+            closing: Vec::new(),
+            stale: false,
             cfg: Config::default(),
             index: 0,
             area: Default::default(),
@@ -497,7 +530,11 @@ impl Dock {
                 }
             }
         }
-        let hide = window::foreground_fills_monitor(self.layer.hwnd);
+        let hide = hides(
+            window::foreground_fills_monitor(self.layer.hwnd),
+            window::cover_in_front(self.layer.hwnd),
+            self.hidden,
+        );
         if hide != self.hidden {
             self.hidden = hide;
             self.dirty = true;
@@ -557,6 +594,14 @@ impl Dock {
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
+        if window::cover_in_front(self.layer.hwnd) {
+            // The pointer belongs to the window on top. Reacting to it would
+            // raise the Dock over a screenshot in progress.
+            p = POINT {
+                x: -32000,
+                y: -32000,
+            };
+        }
         self.tick_at(shared, dt, p)
     }
 
@@ -654,6 +699,18 @@ impl Dock {
                     self.dirty = true;
                 }
             }
+        }
+        if !self.closing.is_empty() {
+            let settings = crate::gui::find_settings_hwnd();
+            self.stale |= any_closed(&mut self.closing, Instant::now(), |id| unsafe {
+                apps::window_pid(HWND(id as _), settings).is_some()
+            });
+        }
+        // A list requested before the window went could still show it, so wait
+        // for that one and ask again.
+        if self.stale && !self.waiting && !self.hidden {
+            self.stale = false;
+            self.refresh();
         }
         let mut slots = self.area;
         if self.cfg.tray && !self.hidden && self.area.right > self.area.left {
@@ -1187,9 +1244,16 @@ impl Dock {
                     }
                 }
             }
-            Close(id) => popup.close(id),
+            Close(id) => {
+                popup.close(id);
+                self.closing.push((id, Instant::now()));
+            }
             ExitVenu => popup.exit_venu(),
-            EndTask => popup.end_task(),
+            EndTask => {
+                popup.end_task();
+                let now = Instant::now();
+                self.closing.extend(popup.windows().map(|id| (id, now)));
+            }
             _ => {}
         }
     }

@@ -29,6 +29,30 @@ fn sample() -> Vec<Item> {
     .collect()
 }
 #[test]
+fn a_closed_window_is_noticed_once_and_a_save_prompt_is_not_a_close() {
+    let start = Instant::now();
+    let later = |s| start + std::time::Duration::from_secs(s);
+    let mut closing = vec![(1, start), (2, start)];
+    assert!(!any_closed(&mut closing, later(1), |_| true));
+    assert!(any_closed(&mut closing, later(2), |id| id == 2));
+    assert!(!any_closed(&mut closing, later(3), |id| id == 2));
+    assert_eq!(closing.len(), 1);
+    // Still asking about unsaved work. Stop watching without calling it closed.
+    assert!(!any_closed(&mut closing, later(31), |_| true));
+    assert!(closing.is_empty());
+}
+
+#[test]
+fn a_screenshot_tool_leaves_the_dock_as_it_was() {
+    assert!(!hides(false, false, true), "back after a full-screen app");
+    assert!(hides(true, false, false), "a full-screen app hides it");
+    assert!(!hides(true, true, false), "a screenshot must not hide it");
+    assert!(
+        hides(true, true, true),
+        "a screenshot over a full-screen app"
+    );
+}
+#[test]
 fn every_pixel_between_icons_has_one_owner() {
     let items = sample();
     for scale in [1., 1.25, 1.5, 2.] {

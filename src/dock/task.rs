@@ -1,12 +1,13 @@
 //! A single running app instance, shared by the Dock and Control Center.
 //! Never use a tray label, saved launch path or bare PID as authority to stop an app.
+use super::usage::Meter;
 use std::{collections::HashMap, path::Path, time::Duration};
 use windows::{
     core::{HSTRING, PWSTR},
     Win32::{
         Foundation::*,
         Security::*,
-        System::{Diagnostics::ToolHelp::*, ProcessStatus::*, Threading::*},
+        System::{Diagnostics::ToolHelp::*, Threading::*},
         UI::WindowsAndMessaging::*,
     },
 };
@@ -29,7 +30,10 @@ pub(super) enum Command {
     End,
 }
 
-struct Handle(HANDLE);
+/// Long enough for a steady first CPU figure, short enough to feel live.
+const FIRST_READING: Duration = Duration::from_millis(400);
+
+pub(super) struct Handle(pub(super) HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe {
@@ -38,11 +42,11 @@ impl Drop for Handle {
     }
 }
 
-fn ticks(t: FILETIME) -> u64 {
+pub(super) fn ticks(t: FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
-unsafe fn times(h: HANDLE) -> Option<(u64, u64)> {
+pub(super) unsafe fn times(h: HANDLE) -> Option<(u64, u64)> {
     let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
     GetProcessTimes(h, &mut start, &mut end, &mut kernel, &mut user).ok()?;
     Some((ticks(start), ticks(kernel) + ticks(user)))
@@ -63,6 +67,14 @@ unsafe fn login(h: HANDLE) -> Option<LUID> {
     )
     .ok()?;
     Some(stats.AuthenticationId)
+}
+
+pub(super) unsafe fn process_file(pid: u32) -> Option<String> {
+    let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+    let mut buf = [0u16; 2048];
+    let mut n = buf.len() as u32;
+    QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).ok()?;
+    Some(String::from_utf16_lossy(&buf[..n as usize]))
 }
 
 pub(super) unsafe fn running() -> Option<HashMap<String, Vec<u32>>> {
@@ -279,39 +291,42 @@ impl Task {
         Ok(())
     }
 
-    fn usage(&self) -> Option<String> {
-        unsafe {
-            let h = self.open(PROCESS_ACCESS_RIGHTS(0)).ok()?;
-            let sample = || {
-                let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
-                GetSystemTimes(None, Some(&mut kernel), Some(&mut user)).ok()?;
-                Some((times(h.0)?.1, ticks(kernel) + ticks(user)))
-            };
-            let (used, total) = sample()?;
-            std::thread::sleep(Duration::from_millis(200));
-            let (now, elapsed) = sample()?;
-            let cpu = 100. * now.saturating_sub(used) as f64
-                / elapsed.saturating_sub(total).max(1) as f64;
-            let mut mem = PROCESS_MEMORY_COUNTERS::default();
-            let bytes = std::mem::size_of_val(&mem) as u32;
-            GetProcessMemoryInfo(h.0, &mut mem, bytes).ok()?;
-            Some(format!(
-                "CPU {:.1}%   ·   RAM {} MB",
-                cpu.min(100.),
-                mem.WorkingSetSize / 1_048_576
-            ))
-        }
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
     }
 
-    // No permanent sampler. One short measurement only while a menu opens.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        self.open(PROCESS_ACCESS_RIGHTS(0)).is_ok()
+    }
+
+    fn usage(&self) -> Option<String> {
+        let mut meter = Meter::new(self)?;
+        std::thread::sleep(FIRST_READING);
+        meter.read()
+    }
+
+    // No permanent sampler. Readings stop when the menu drops the receiver.
     pub(super) fn summary(&self) -> std::sync::mpsc::Receiver<String> {
         let (tx, rx) = std::sync::mpsc::channel();
         let task = self.clone();
         let _ = std::thread::Builder::new()
             .name("Venu app usage".into())
             .spawn(move || {
-                if let Some(s) = task.usage() {
-                    let _ = tx.send(s);
+                let Some(mut meter) = Meter::new(&task) else {
+                    return;
+                };
+                let mut wait = FIRST_READING;
+                loop {
+                    std::thread::sleep(wait);
+                    let Some(text) = meter.read() else { return };
+                    if tx.send(text).is_err() {
+                        return;
+                    }
+                    wait = Duration::from_secs(1);
                 }
             });
         rx
@@ -564,7 +579,7 @@ mod tests {
         assert_eq!(Task::for_window(id, &target.path).as_ref(), Some(&target));
         assert_eq!(Task::for_window(id, "unrelated.exe"), None);
         let usage = target.usage().expect("live process sample");
-        assert!(usage.contains("CPU") && usage.contains("RAM"));
+        assert!(usage.contains("CPU") && usage.contains("RAM") && usage.contains("GPU"));
         target.execute(Command::Close, Some(id)).unwrap();
         for _ in 0..100 {
             if !unsafe { IsWindowVisible(window) }.as_bool() {

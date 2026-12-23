@@ -43,8 +43,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetForegroundWindow,
-    GetSystemMetrics, GetWindowRect, IsZoomed, LoadCursorW, RegisterClassW, SetCursor,
-    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, IsZoomed, LoadCursorW, RegisterClassW,
+    SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
     GWL_EXSTYLE, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CHAR,
     WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_NCHITTEST, WM_SETCURSOR,
@@ -294,6 +294,14 @@ pub(crate) unsafe fn foreground_fills_monitor(notch: HWND) -> bool {
         return false;
     }
     fills_monitor(rect, info.rcMonitor, IsZoomed(front).as_bool())
+}
+
+/// Whether an always-on-top window fills the monitor `surface` is on, the way
+/// a screenshot tool does while you pick an area. It covers Venu by itself.
+pub(crate) unsafe fn cover_in_front(surface: HWND) -> bool {
+    // The cheap check first: this runs every tick.
+    let style = GetWindowLongW(GetForegroundWindow(), GWL_EXSTYLE) as u32;
+    style & WS_EX_TOPMOST.0 != 0 && foreground_fills_monitor(surface)
 }
 
 /// A window fills a monitor when it covers all of it. A maximised window

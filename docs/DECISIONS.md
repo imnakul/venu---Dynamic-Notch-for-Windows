@@ -21,7 +21,7 @@ The sample Tray and Notifications lists take the wheel over the panel body while
 
 - Supersedes the automatic Windows tray handoff from December 19. Keep the glass menu usable even when Explorer exposes no button. Ask for the app’s menu only when a live button is available and keep Open Windows tray explicit.
 - Close window lets the app handle unsaved work or hide in the tray. Following feedback on 1289a18, End task immediately stops the verified process and any tray activity it owns, matching the Windows taskbar. Unsaved work can be lost. Avoid guessing across unrelated instances. Restart still asks for confirmation and waits for normal exit to prevent a second copy.
-- Sample CPU and memory when the menu opens. No background polling. See [Dock](specs/dock.md).
+- Read CPU, memory and GPU once a second while the menu is open. No background polling. Updated 2026-12-24: count the app’s helper processes too, use private memory as Task Manager does, and leave out apps started from it that have their own window. See [Dock](specs/dock.md).
 
 ## 2026-12-21 — Feature previews in Settings
 
