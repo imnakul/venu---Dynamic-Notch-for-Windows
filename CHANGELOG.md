@@ -4,6 +4,8 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
 ### New
 
 - Hold your mouse’s Back or Forward button to use Switch Windows. A quick tap still goes back or forward.
@@ -11,6 +13,9 @@ What's new in each version of Venu, written for the people who use it.
 ### Improved
 
 - On Windows 11, the Dock, Control Center, notch, menus, previews and flash now appear in screenshots, screen recordings and screen sharing, glass included. Windows draws the blur, so Frosted, Blurred and Acrylic now differ only in tint.
+- The Dock no longer disappears for a moment after you take a screenshot.
+- The right-click menu for a running app now adds GPU, updates every second and counts the app’s helper processes. Before, it read only one process, so CPU often showed 0 and RAM was wrong.
+- Close window and End task now update the Dock as soon as the window is gone.
 - The “Clicks pass through the notch” line in Settings now shows only on notch pages.
 - Choosing a custom hold key now shows a button to set it and a Cancel button. Leaving the page brings the dropdown back.
 
