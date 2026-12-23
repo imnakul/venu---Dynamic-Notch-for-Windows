@@ -15,6 +15,7 @@ mod stats;
 mod stats_math;
 mod swipe;
 mod tray;
+mod underlay;
 mod updates;
 
 use parking_lot::RwLock;
@@ -166,6 +167,9 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         );
     }
 
+    // Before any glass surface exists; each picks its kind of blur once.
+    underlay::init();
+
     let _tray = match SystemTray::new() {
         Ok(tray) => Some(tray),
         Err(_) => {
@@ -220,6 +224,8 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         }
         let dt = now.duration_since(last_instant).as_secs_f32();
         last_instant = now;
+
+        underlay::tick();
 
         // Each of these reports whether it still has something in flight.
         // None of them do while Venu sits in the tray with the notch shut,

@@ -5,6 +5,7 @@
 //! performance counter.
 
 use parking_lot::{Condvar, Mutex};
+use std::collections::HashSet;
 use std::ffi::CStr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,7 +22,8 @@ use windows::Win32::System::Threading::GetSystemTimes;
 
 pub(crate) use crate::stats_math::format_bytes;
 use crate::stats_math::{
-    busiest_gpu_engine, cpu_utilization, normalize_power, power_hint, power_value, CpuTimes,
+    busiest_gpu_engine, cpu_utilization, gpu_process, normalize_power, power_hint, power_value,
+    CpuTimes,
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
@@ -179,7 +181,9 @@ fn sample_worker(shared: Arc<(Mutex<SharedState>, Condvar)>) {
     }
 }
 
-struct GpuQuery {
+type Samples<'a> = dyn Iterator<Item = (&'a str, f64)> + 'a;
+
+pub(crate) struct GpuQuery {
     // windows 0.58 exposes PDH handles as isize, not named handle wrappers.
     query: isize,
     counter: isize,
@@ -188,7 +192,7 @@ struct GpuQuery {
 }
 
 impl GpuQuery {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         unsafe {
             let mut query = 0isize;
             if PdhOpenQueryA(PCSTR::null(), 0, &mut query) != 0 {
@@ -214,6 +218,21 @@ impl GpuQuery {
     }
 
     fn sample(&mut self) -> Option<f32> {
+        self.read(|samples| busiest_gpu_engine(samples))?
+    }
+
+    /// The busiest engine for these processes alone. Zero when Windows lists
+    /// no GPU work for them, None when it gives no reading at all.
+    pub(crate) fn sample_for(&mut self, pids: &HashSet<u32>) -> Option<f32> {
+        self.read(|samples| {
+            busiest_gpu_engine(
+                samples.filter(|(name, _)| gpu_process(name).is_some_and(|p| pids.contains(&p))),
+            )
+            .unwrap_or(0.0)
+        })
+    }
+
+    fn read<R>(&mut self, use_samples: impl FnOnce(&mut Samples<'_>) -> R) -> Option<R> {
         unsafe {
             if PdhCollectQueryData(self.query) != 0 {
                 return None;
@@ -253,14 +272,14 @@ impl GpuQuery {
             // Names are borrowed straight out of the PDH buffer rather than
             // copied: instance names are ASCII, and one that is not could not
             // be parsed as an engine anyway.
-            busiest_gpu_engine(slice.iter().filter_map(|item| {
+            Some(use_samples(&mut slice.iter().filter_map(|item| {
                 // 0 = valid data, 1 = new data. Ignore stale/error entries.
                 if item.FmtValue.CStatus > 1 || item.szName.is_null() {
                     return None;
                 }
                 let name = CStr::from_ptr(item.szName.0 as *const i8).to_str().ok()?;
                 Some((name, item.FmtValue.Anonymous.doubleValue))
-            }))
+            })))
         }
     }
 }

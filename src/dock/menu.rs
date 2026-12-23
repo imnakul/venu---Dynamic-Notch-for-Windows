@@ -438,6 +438,10 @@ impl Popup {
             task.run(task::Command::End, None);
         }
     }
+    /// The app's windows when the menu opened.
+    pub fn windows(&self) -> impl Iterator<Item = isize> + '_ {
+        self.owners.iter().map(|&(id, _)| id)
+    }
     pub fn scroll(&mut self, delta: isize) {
         let max = self.rows.len() - self.capacity;
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
@@ -445,12 +449,12 @@ impl Popup {
         self.dirty = true;
     }
     pub unsafe fn update(&mut self, p: POINT, cfg: &Config) -> Result<()> {
+        // A new reading arrives every second while the menu is open.
         if let Some(rx) = &self.usage {
             match rx.try_recv() {
                 Ok(info) => {
+                    self.dirty |= self.summary.as_ref() != Some(&info);
                     self.summary = Some(info);
-                    self.usage = None;
-                    self.dirty = true;
                 }
                 Err(TryRecvError::Disconnected) => self.usage = None,
                 Err(TryRecvError::Empty) => {}
@@ -732,7 +736,8 @@ fn popup_probe() {
             .push(Row::new("End task", "\u{e7e8}", Action::EndTask));
         menu.track(Some(task::Task::example()));
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send("CPU 4.2%   ·   RAM 128 MB".into()).unwrap();
+        tx.send("CPU 12.4%  ·  RAM 1023 MB  ·  GPU 10.5%".into())
+            .unwrap();
         menu.usage = Some(rx);
         let cfg = Config::default();
         menu.update(POINT::default(), &cfg).unwrap();

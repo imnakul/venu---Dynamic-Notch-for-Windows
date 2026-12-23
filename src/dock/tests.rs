@@ -29,6 +29,30 @@ fn sample() -> Vec<Item> {
     .collect()
 }
 #[test]
+fn a_closed_window_is_noticed_once_and_a_save_prompt_is_not_a_close() {
+    let start = Instant::now();
+    let later = |s| start + std::time::Duration::from_secs(s);
+    let mut closing = vec![(1, start), (2, start)];
+    assert!(!any_closed(&mut closing, later(1), |_| true));
+    assert!(any_closed(&mut closing, later(2), |id| id == 2));
+    assert!(!any_closed(&mut closing, later(3), |id| id == 2));
+    assert_eq!(closing.len(), 1);
+    // Still asking about unsaved work. Stop watching without calling it closed.
+    assert!(!any_closed(&mut closing, later(31), |_| true));
+    assert!(closing.is_empty());
+}
+
+#[test]
+fn a_screenshot_tool_leaves_the_dock_as_it_was() {
+    assert!(!hides(false, false, true), "back after a full-screen app");
+    assert!(hides(true, false, false), "a full-screen app hides it");
+    assert!(!hides(true, true, false), "a screenshot must not hide it");
+    assert!(
+        hides(true, true, true),
+        "a screenshot over a full-screen app"
+    );
+}
+#[test]
 fn every_pixel_between_icons_has_one_owner() {
     let items = sample();
     for scale in [1., 1.25, 1.5, 2.] {
@@ -460,6 +484,7 @@ fn shape_and_snow_preferences_round_trip() {
 #[ignore = "uses two overlapping offscreen Windows surfaces without changing the taskbar"]
 fn magnified_icons_stay_in_front() {
     unsafe {
+        crate::underlay::init();
         let shared = RwLock::new(AppConfig::default());
         let mut dock = Dock::new().unwrap();
         dock.cfg.tray = false;
@@ -513,6 +538,11 @@ fn magnified_icons_stay_in_front() {
             app,
             "the lifted icon is behind the app"
         );
+        assert_eq!(
+            floor::lower(dock.layer.lowest(), app),
+            app,
+            "the glass stayed behind the app"
+        );
         let cover = || {
             SetWindowPos(
                 app,
@@ -562,6 +592,10 @@ fn hover_probe() {
     use crate::frame_rate::*;
     use std::time::Duration;
     unsafe {
+        // Set VENU_SAMPLED_BLUR to time the older blur instead.
+        if std::env::var_os("VENU_SAMPLED_BLUR").is_none() {
+            assert!(crate::underlay::init());
+        }
         let shared = RwLock::new(AppConfig::default());
         let mut dock = Dock::new().unwrap();
         dock.area = RECT {
@@ -713,5 +747,69 @@ fn control_center_preserves_existing_clock_users_and_independent_switches() {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "shows striped test windows on the primary screen for a few seconds"]
+fn dock_glass_is_in_screenshots() {
+    use crate::underlay::probe::*;
+    start();
+    let _back = stripes(200, 200, 700, 300);
+    pump(150);
+    assert!(
+        contrast(&row(300, 300, 200)) > 200,
+        "stripes are not on top"
+    );
+    unsafe {
+        let mut layer = Layer::new(false).unwrap();
+        let mut frame = |w: i32, at: POINT, alpha: u8| {
+            let size = SIZE { cx: w, cy: 120 };
+            let t = layer.begin(size).unwrap();
+            let r = render::round(render::rect(10., 10., w as f32 - 20., 100.), 24.);
+            layer.glass(&t, at, size, &r, 0.3).unwrap();
+            t.EndDraw(None, None).unwrap();
+            layer.present_alpha(at, size, alpha).unwrap();
+        };
+        let at = POINT { x: 260, y: 260 };
+        frame(400, at, 255);
+        pump(400);
+        let glass = row(at.x + 60, at.y + 60, 280);
+        save("dock", 220, 240, 480, 160);
+        let edge = row(at.x + 11, at.y + 11, 4);
+        eprintln!("glass contrast {} at {}", contrast(&glass), glass[100]);
+        assert!(contrast(&glass) < 90, "no blur in the capture");
+        assert!(contrast(&edge) > 200, "blur leaks past the rounded corner");
+        // Grow, slide and fade like the menus and Control Center do.
+        for i in 0..60 {
+            let at = POINT {
+                x: 220 + i * 3,
+                y: 260,
+            };
+            frame(300 + i * 4, at, (55 + i * 3) as u8);
+            pump(8);
+        }
+        frame(400, at, 255);
+        pump(300);
+        assert!(contrast(&row(at.x + 60, at.y + 60, 280)) < 90);
+        // The stripes show through at 28 % either way; only the blur differs.
+        let blurred = row(at.x + 60, at.y + 60, 280);
+        transparency(false);
+        pump(300);
+        save("dock-solid", 220, 240, 480, 160);
+        let solid = row(at.x + 60, at.y + 60, 280);
+        assert!(solid[100] < blurred[100], "still blurring");
+        transparency(true);
+        pump(300);
+        assert_eq!(row(at.x + 60, at.y + 60, 280), blurred);
+        assert!(visible_to_capture(layer.hwnd));
+        assert_ne!(layer.lowest(), layer.hwnd);
+        layer.hide();
+        pump(200);
+        assert!(
+            contrast(&row(at.x + 60, at.y + 60, 280)) > 200,
+            "glass left behind"
+        );
+        assert_eq!(layer.lowest(), layer.hwnd);
     }
 }

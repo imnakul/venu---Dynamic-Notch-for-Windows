@@ -18,7 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
-use super::Painter;
+use super::{Blur, Painter};
 use crate::config::AppConfig;
 use crate::notch::clipboard;
 use crate::notch::geom;
@@ -28,6 +28,7 @@ use crate::notch::shelf::{self, Icon, ShelfEntry};
 use crate::notch::state::NotchState;
 use crate::notch::text::TextEngine;
 use crate::notch::theme;
+use crate::underlay::{self, Shape};
 use windows::core::Interface;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::{
@@ -220,7 +221,7 @@ impl Painter {
         cfg: &AppConfig,
         menu: &MenuView,
         origin: (i32, i32),
-        may_capture: bool,
+        blur: Blur,
     ) {
         let a = menu.alpha();
         if a <= 0.004 {
@@ -260,7 +261,24 @@ impl Painter {
         }
 
         // The desktop behind the card, blurred, as in the Dock.
-        if may_capture {
+        if blur == Blur::Windows {
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: card,
+                radiusX: r,
+                radiusY: r,
+            };
+            let glass = unsafe { t.GetFactory() }
+                .and_then(|f| unsafe { f.CreateRoundedRectangleGeometry(&rounded) })
+                .and_then(|g| underlay::placed(t, &g.cast()?));
+            if let Ok(geometry) = glass {
+                // The card may lie over the open notch, which it hides.
+                let _ = underlay::punch(t, &geometry, a);
+                self.glass.push(Shape {
+                    geometry,
+                    opacity: 0.72 * a,
+                });
+            }
+        } else if blur == Blur::Sampled {
             let (x, y) = (origin.0 + card.left as i32, origin.1 + card.top as i32);
             let (w, h) = (
                 (card.right - card.left) as i32,

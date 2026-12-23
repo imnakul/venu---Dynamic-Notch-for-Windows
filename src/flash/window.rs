@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::FlashConfig;
 use crate::flash::renderer::{FlashRenderer, Viewport};
 use crate::notch::backdrop;
+use crate::underlay::Underlay;
 
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -31,6 +32,8 @@ const CLASS_NAME: &str = "VenuFlashClass";
 pub struct FlashWindow {
     hwnd: HWND,
     renderer: FlashRenderer,
+    /// Windows' own blur, under this window. `None` where it cannot do it.
+    under: Option<Underlay>,
     x: i32,
     y: i32,
     width: u32,
@@ -83,9 +86,13 @@ impl FlashWindow {
             )?
         };
 
+        let under = Underlay::new();
+        let mut renderer = FlashRenderer::new()?;
+        renderer.windows_blur = under.is_some();
         let mut window = Self {
             hwnd,
-            renderer: FlashRenderer::new()?,
+            renderer,
+            under,
             x: 0,
             y: 0,
             width: 0,
@@ -131,12 +138,12 @@ impl FlashWindow {
         unsafe {
             SetWindowLongW(self.hwnd, GWL_EXSTYLE, Self::ex_style(cfg).0 as i32);
 
-            // The blurred backgrounds sample the screen behind the window, so
+            // Where Windows cannot draw the blur, these backgrounds sample the screen, so
             // the window must be kept out of its own capture or each frame
             // would smear the last one into feedback. The trade-off — the
             // flash then also stays out of screenshots — is the same one the
             // notch's frosted theme makes.
-            if cfg.bg_kind.samples_desktop() {
+            if self.under.is_none() && cfg.bg_kind.samples_desktop() {
                 backdrop::exclude_from_capture(self.hwnd);
             } else {
                 backdrop::include_in_capture(self.hwnd);
@@ -172,6 +179,9 @@ impl FlashWindow {
     /// Windows would otherwise re-compose the last frame for a beat when the
     /// window is shown again for the next flash.
     pub fn hide(&mut self) {
+        if let Some(under) = &mut self.under {
+            under.hide();
+        }
         if let Err(e) = self.blank() {
             eprintln!("[flash] blank frame error: {e:?}");
         }
@@ -199,6 +209,22 @@ impl FlashWindow {
         match self.renderer.render_frame(view, cfg, elapsed, turn) {
             Ok(Some(mem_dc)) => {
                 self.push_frame(mem_dc, cfg.always_on_top);
+                if let Some(under) = &mut self.under {
+                    under.update(
+                        self.hwnd,
+                        POINT {
+                            x: self.x,
+                            y: self.y,
+                        },
+                        SIZE {
+                            cx: self.width as i32,
+                            cy: self.height as i32,
+                        },
+                        POINT::default(),
+                        &self.renderer.glass,
+                        1.0,
+                    );
+                }
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -290,6 +316,52 @@ impl Drop for FlashWindow {
             if !self.hwnd.is_invalid() {
                 let _ = DestroyWindow(self.hwnd);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "shows a test flash over striped windows on the primary screen for a few seconds"]
+    fn flash_glass_is_in_screenshots() {
+        use crate::config::FlashBackground;
+        use crate::underlay::probe::*;
+        start();
+        let screen = crate::notch::window::monitor_rects()[0];
+        let x = (screen.left + screen.right) / 2;
+        let y = (screen.top + screen.bottom) / 2;
+        let _back = stripes(x - 700, y - 300, 1400, 600);
+        for kind in [FlashBackground::Frosted, FlashBackground::Blur] {
+            let cfg = FlashConfig {
+                bg_kind: kind,
+                bg_strength: 1.0,
+                bg_padding: 60.0,
+                always_on_top: true,
+                click_through: true,
+                ..FlashConfig::default()
+            };
+            let mut flash = FlashWindow::create(&cfg).unwrap();
+            flash.show();
+            flash.render(&cfg, cfg.safe_duration() / 2.0, 0).unwrap();
+            pump(400);
+            save(&format!("flash-{kind:?}"), x - 500, y - 200, 1000, 400);
+            // The padding above the text.
+            let rows: Vec<_> = (0..300)
+                .map(|up| contrast(&row(x - 40, y - up, 80)))
+                .collect();
+            let blurred = rows.iter().filter(|c| **c < 60).count();
+            eprintln!("{kind:?} blurred rows {blurred}");
+            assert!(blurred > 40, "{kind:?}: no blur in the capture");
+            assert!(visible_to_capture(flash.hwnd));
+            flash.hide();
+            pump(150);
+            assert!(
+                contrast(&row(x - 40, y - 50, 80)) > 200,
+                "glass left behind"
+            );
         }
     }
 }

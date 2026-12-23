@@ -841,7 +841,7 @@ impl SettingsApp {
             },
         );
 
-        if cfg.flash.bg_kind.samples_desktop() {
+        if cfg.flash.bg_kind.samples_desktop() && !crate::underlay::supported() {
             ui.label(
                 RichText::new(
                     "While Frosted or Blur is on, the flash is kept out of screenshots and \

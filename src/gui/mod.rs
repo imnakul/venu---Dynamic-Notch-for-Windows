@@ -1978,8 +1978,8 @@ impl SettingsApp {
                 }
 
                 // While clicks pass through the notch, the way back stays one
-                // click away above every page, as it does in the tray menu.
-                if cfg_guard.notch.click_through {
+                // click away above every notch page. The tray menu has it too.
+                if cfg_guard.notch.click_through && page.feature == Feature::Notch {
                     let mut turn_off = false;
                     let mut reset = false;
                     ui.horizontal(|ui| {
@@ -2262,10 +2262,11 @@ impl SettingsApp {
             });
 
         if slots::SWIPE_RECORDING.take(ctx).is_none()
-            && self.recording_hotkey == Some(Self::SWIPE_KEY)
+            && Self::editing_swipe_key(self.recording_hotkey)
         {
             self.recording_hotkey = None;
         }
+        crate::swipe::side::set_recording(self.recording_hotkey == Some(Self::SWIPE_KEY));
         // Acknowledge each release's switches independently, only once visible.
         match slots::SWIPE_IN_VIEW.take(ctx) {
             Some(true) if self.on_screen && !self.news_open && self.finder.is_none() => {

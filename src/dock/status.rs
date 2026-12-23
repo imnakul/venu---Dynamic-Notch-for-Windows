@@ -302,6 +302,9 @@ impl Panel {
     pub fn hwnd(&self) -> HWND {
         self.layer.hwnd
     }
+    pub fn lowest(&self) -> HWND {
+        self.layer.lowest()
+    }
     pub unsafe fn update(&mut self, mut v: View, cfg: &Config, p: POINT) -> Result<()> {
         v.hover = v.hit(p).filter(|_| super::mouse_hover());
         v.pressed = self.pressed;

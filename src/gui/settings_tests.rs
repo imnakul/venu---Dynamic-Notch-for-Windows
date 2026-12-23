@@ -1891,7 +1891,7 @@ fn editor_fits_the_narrowest_content_column() {
                         .1;
                     let selector = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
                     let bar = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
-                    // Click-through is on: its way back sits on its own line
+                    // Click-through is on: on notch pages its way back sits on its own line
                     // under the title bar, never crowding the bar itself.
                     let rescue: Vec<_> = texts
                         .iter()
@@ -1901,7 +1901,12 @@ fn editor_fits_the_narrowest_content_column() {
                                 || (*text == "Reset controls" && page.title != "Behaviour")
                         })
                         .collect();
-                    assert!(rescue.len() >= 2, "{view:?} {} at {w}", page.title);
+                    // Pages about anything else do not carry it.
+                    if page.feature == Feature::Notch {
+                        assert!(rescue.len() >= 2, "{view:?} {} at {w}", page.title);
+                    } else {
+                        assert!(rescue.is_empty(), "{view:?} {} at {w}", page.title);
+                    }
                     for (text, r) in rescue {
                         assert!(r.top() >= bar.bottom(), "{text} overlaps the title bar");
                         assert!(r.right() <= w, "{text} runs off the window at {w}");
@@ -2970,7 +2975,100 @@ fn window_swipe_recording_ignores_slider_clicks_and_keeps_keyboard_selection() {
         draw(vec![press, key(egui::Key::Num5)], &mut recording),
         "F8"
     );
+    // A stray click stops listening but leaves the custom key row open.
+    assert_eq!(recording, Some(SettingsApp::SWIPE_KEY_READY));
+    assert_eq!(draw(vec![key(egui::Key::Num5)], &mut recording), "F8");
+    let side = |button| egui::Event::PointerButton {
+        pos: egui::pos2(600., 300.),
+        button,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (button, name) in [
+        (egui::PointerButton::Extra1, "Mouse Back"),
+        (egui::PointerButton::Extra2, "Mouse Forward"),
+    ] {
+        recording = Some(SettingsApp::SWIPE_KEY);
+        assert_eq!(draw(vec![side(button)], &mut recording), name);
+        assert_eq!(recording, None);
+    }
+    recording = Some(SettingsApp::SWIPE_KEY);
+    draw(vec![key(egui::Key::Escape)], &mut recording);
     assert_eq!(recording, None);
+}
+
+#[test]
+fn custom_key_row_replaces_the_dropdown_until_cancelled() {
+    let ctx = egui::Context::default();
+    setup_custom_fonts(&ctx);
+    let mut cfg = AppConfig {
+        window_swipe: true,
+        ..Default::default()
+    };
+    let mut preview = wallpaper::PreviewCache::default();
+    let mut action = None;
+    let mut changed = false;
+    let mut draw = |events: Vec<egui::Event>, recording: &mut Option<usize>| {
+        let out = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(720., 800.),
+                )),
+                ..Default::default()
+            },
+            |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    SettingsApp::window_swipe_controls(
+                        ui,
+                        &mut PageCtx {
+                            cfg: &mut cfg,
+                            changed: &mut changed,
+                            preview: &mut preview,
+                            native_notification_action: &mut action,
+                            recording_hotkey: recording,
+                        },
+                    );
+                });
+            },
+        );
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() / 2.))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut recording = Some(SettingsApp::SWIPE_KEY_READY);
+    let mut click = |label: &str, recording: &mut Option<usize>| {
+        draw(vec![], recording);
+        let shown = draw(vec![], recording);
+        assert!(!shown.iter().any(|(t, _)| t == "Alt"), "dropdown is hidden");
+        let pos = shown.iter().find(|(t, _)| t == label).unwrap().1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(pos)], recording);
+        draw(vec![button(true)], recording);
+        draw(vec![button(false)], recording);
+    };
+    click("Click to set", &mut recording);
+    assert_eq!(recording, Some(SettingsApp::SWIPE_KEY));
+    click("Press a key…", &mut recording);
+    assert_eq!(recording, Some(SettingsApp::SWIPE_KEY_READY));
+    click("Click to set", &mut recording);
+    click("Cancel", &mut recording);
+    assert_eq!(recording, None);
+    assert!(draw(vec![], &mut recording).iter().any(|(t, _)| t == "Alt"));
+    assert!(!changed);
 }
 
 #[test]

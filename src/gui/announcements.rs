@@ -20,6 +20,33 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "window-swipe-side-buttons",
+        version: "0.11.0",
+        date: "24 Dec 2026",
+        title: "Switch windows with a side mouse button",
+        body: "Choose Custom key under Hold key, click the button, then press Back or Forward on your mouse. Hold it to browse windows. A quick tap still goes back or forward.",
+        action: "Choose a hold key",
+        target: ControlId("window_swipe.controls"),
+    },
+    Announcement {
+        id: "glass-in-screenshots",
+        version: "0.11.0",
+        date: "24 Dec 2026",
+        title: "Venu now shows up in screenshots",
+        body: "On Windows 11, the Dock, Control Center, notch, menus and flash appear in screenshots, recordings and screen sharing, glass included. The Dock also stays put when a capture ends.",
+        action: "Adjust the Dock’s glass",
+        target: ControlId("dock.appearance"),
+    },
+    Announcement {
+        id: "app-usage-live",
+        version: "0.11.0",
+        date: "24 Dec 2026",
+        title: "See an app’s live CPU, RAM and GPU",
+        body: "Right-click a running app in the Dock or Control Center. The figures update every second and include the app’s helper processes. Icons also leave the Dock as soon as their window closes.",
+        action: "Open Dock settings",
+        target: ControlId("dock.appearance"),
+    },
+    Announcement {
         id: "glass-dock",
         version: "0.10.0",
         date: "22 Dec 2026",
@@ -229,7 +256,7 @@ mod tests {
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
         assert_eq!(RELEASES[0].version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(RELEASES.len(), 15);
+        assert_eq!(RELEASES.len(), 18);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));

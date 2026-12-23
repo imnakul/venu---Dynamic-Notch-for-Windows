@@ -1,7 +1,7 @@
 # Venu Privacy Policy
 Last updated: 22 December 2026
 
-Venu is developed by Nakul Srivastava and published by JagatBandhu. This policy describes Venu 0.10.0 and its optional integrations.
+Venu is developed by Nakul Srivastava and published by JagatBandhu. This policy describes Venu 0.11.0 and its optional integrations.
 
 ## Local processing
 Venu processes desktop features on your device. Depending on the features you use, this can include media titles, artists and artwork, system statistics, calendar event details, reminders and status items, selected images, Shelf file paths, clipboard text, Windows notification content, developer-tool usage data, and messages sent to its local notification endpoint. Glass rendering reads desktop pixels behind the notch into memory. No Venu account is required.

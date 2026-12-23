@@ -2,6 +2,15 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-24 — Windows draws the glass
+
+- Put a click-through window holding Windows’ own live blur directly under each glass surface, and stop hiding Venu from screen capture. The surfaces keep their painting, input and drag and drop. See [the spec](specs/host-backdrop-glass.md) and `src/underlay.rs`.
+- Rejected the spec’s first design, which split every surface into an input window and a composed picture. It needed a graphics device, per-frame uploads, click regions and device-loss recovery for the same result.
+- Rejected the Magnification API, which can capture the screen without Venu in it. It crashed when its window was resized in our test, and WebRTC avoids it with several monitors for the same reason.
+- Before Windows 11, keep the sampled blur and stay hidden from capture rather than lose the blur. With transparency effects off or energy saver on, use a solid fill.
+- Accept Windows’ fixed blur strength. Frosted, Blurred and Acrylic differ only in tint, and the flash’s strength sets how much of the screen the blur covers.
+- Add `windows-core` as a direct dependency. It was already built as part of `windows`, whose `implement` macro needs it by name.
+
 ## 2026-12-22 — Control Center settings
 
 When the Control Center preview sits above its controls, scroll both together so the large drawer leaves every control reachable. Keep the title and notch recovery buttons fixed. The enlarged preview and side-by-side layout keep their existing space.
@@ -12,7 +21,7 @@ The sample Tray and Notifications lists take the wheel over the panel body while
 
 - Supersedes the automatic Windows tray handoff from December 19. Keep the glass menu usable even when Explorer exposes no button. Ask for the app’s menu only when a live button is available and keep Open Windows tray explicit.
 - Close window lets the app handle unsaved work or hide in the tray. Following feedback on 1289a18, End task immediately stops the verified process and any tray activity it owns, matching the Windows taskbar. Unsaved work can be lost. Avoid guessing across unrelated instances. Restart still asks for confirmation and waits for normal exit to prevent a second copy.
-- Sample CPU and memory when the menu opens. No background polling. See [Dock](specs/dock.md).
+- Read CPU, memory and GPU once a second while the menu is open. No background polling. Updated 2026-12-24: count the app’s helper processes too, use private memory as Task Manager does, and leave out apps started from it that have their own window. See [Dock](specs/dock.md).
 
 ## 2026-12-21 — Feature previews in Settings
 

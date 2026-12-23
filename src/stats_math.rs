@@ -71,6 +71,11 @@ fn parse_gpu_engine_identity(name: &str) -> Option<GpuEngineKey> {
     })
 }
 
+/// The process a GPU Engine instance belongs to.
+pub(crate) fn gpu_process(name: &str) -> Option<u32> {
+    name.strip_prefix("pid_")?.split('_').next()?.parse().ok()
+}
+
 pub(crate) fn busiest_gpu_engine<'a>(
     samples: impl IntoIterator<Item = (&'a str, f64)>,
 ) -> Option<f32> {
@@ -201,6 +206,16 @@ mod tests {
             ),
         ]);
         assert_eq!(value, Some(50.0));
+    }
+
+    #[test]
+    fn gpu_instances_name_their_process() {
+        assert_eq!(
+            gpu_process("pid_4120_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_3D"),
+            Some(4120)
+        );
+        assert_eq!(gpu_process("pid_x_luid_0x0_0x1"), None);
+        assert_eq!(gpu_process("luid_0x0"), None);
     }
 
     #[test]
