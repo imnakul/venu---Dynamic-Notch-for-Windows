@@ -1,4 +1,5 @@
-//! The live blur behind the frosted theme.
+//! The sampled blur behind the glass themes, for Windows versions that cannot
+//! draw it themselves. Windows 11 uses [`crate::underlay`] instead.
 //!
 //! Real frosted glass needs whatever is behind the notch, blurred. There is no
 //! way to sample the desktop from inside a layered window, so the desktop is

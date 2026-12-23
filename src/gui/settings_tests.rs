@@ -1891,7 +1891,7 @@ fn editor_fits_the_narrowest_content_column() {
                         .1;
                     let selector = slots::VIEW_SWITCH_RECT.get(&ctx).unwrap();
                     let bar = slots::TITLE_BAR_RECT.get(&ctx).unwrap();
-                    // Click-through is on: its way back sits on its own line
+                    // Click-through is on: on notch pages its way back sits on its own line
                     // under the title bar, never crowding the bar itself.
                     let rescue: Vec<_> = texts
                         .iter()
@@ -1901,7 +1901,12 @@ fn editor_fits_the_narrowest_content_column() {
                                 || (*text == "Reset controls" && page.title != "Behaviour")
                         })
                         .collect();
-                    assert!(rescue.len() >= 2, "{view:?} {} at {w}", page.title);
+                    // Pages about anything else do not carry it.
+                    if page.feature == Feature::Notch {
+                        assert!(rescue.len() >= 2, "{view:?} {} at {w}", page.title);
+                    } else {
+                        assert!(rescue.is_empty(), "{view:?} {} at {w}", page.title);
+                    }
                     for (text, r) in rescue {
                         assert!(r.top() >= bar.bottom(), "{text} overlaps the title bar");
                         assert!(r.right() <= w, "{text} runs off the window at {w}");

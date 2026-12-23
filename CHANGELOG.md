@@ -10,6 +10,8 @@ What's new in each version of Venu, written for the people who use it.
 
 ### Improved
 
+- On Windows 11, the Dock, Control Center, notch, menus, previews and flash now appear in screenshots, screen recordings and screen sharing, glass included. Windows draws the blur, so Frosted, Blurred and Acrylic now differ only in tint.
+- The “Clicks pass through the notch” line in Settings now shows only on notch pages.
 - Choosing a custom hold key now shows a button to set it and a Cancel button. Leaving the page brings the dropdown back.
 
 ## [0.10.0] - 2026-12-22

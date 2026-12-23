@@ -45,6 +45,18 @@ use crate::notch::state::{Badge, NotchState};
 use crate::notch::surface::D2DSurface;
 use crate::notch::text::TextEngine;
 use crate::notch::theme::{self, Rgba};
+use crate::underlay::Shape;
+
+/// Where the blur behind the glass themes comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blur {
+    /// No blur: the Settings preview, or the notch is still visible to capture.
+    Off,
+    /// The painter samples the screen, with the notch hidden from capture.
+    Sampled,
+    /// Windows blurs in the window underneath; see [`crate::underlay`].
+    Windows,
+}
 
 #[path = "paint_panels.rs"]
 mod panels;
@@ -165,6 +177,8 @@ pub struct Painter {
     /// GDI capture surface for the frosted theme's blur. Allocated lazily and
     /// only ever touched while that theme is active.
     backdrop: crate::notch::backdrop::BackdropCache,
+    /// The glass of the last frame, for the window that blurs under it.
+    pub glass: Vec<Shape>,
     /// Resolved once per frame from the configured theme, so no drawing code
     /// ever has to branch on which theme is active.
     pal: theme::Palette,
@@ -308,6 +322,7 @@ impl Painter {
         Ok(Self {
             text,
             backdrop: Default::default(),
+            glass: Vec::new(),
             pal: theme::Palette::for_theme(crate::config::NotchTheme::Dark),
             wic,
             image: None,
@@ -646,10 +661,10 @@ impl Painter {
     // -- frame --------------------------------------------------------------
 
     /// Paint one frame into `surface`. `shape` is in window-local coordinates.
-    /// `origin` is where the window sits on the desktop; the frosted theme
-    /// needs it to know which part of the screen to capture. `may_capture` is
-    /// false until the window is confirmed hidden from screen capture, without
-    /// which sampling the desktop would sample the notch itself.
+    /// `origin` is where the window sits on the desktop; sampled
+    /// blur needs it to know which part of the screen to capture. With
+    /// [`Blur::Windows`] the glass is left clear and its outlines are put in
+    /// [`Painter::glass`] for the window underneath.
     // Each input comes from a different owner; bundling them would only move the list.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
@@ -660,7 +675,7 @@ impl Painter {
         shape: NotchShape,
         scene: &Scene,
         origin: (i32, i32),
-        may_capture: bool,
+        blur: Blur,
         menu: Option<&crate::notch::menu::MenuView>,
     ) -> windows::core::Result<()> {
         let (win_w, win_h) = surface.size();
@@ -677,6 +692,7 @@ impl Painter {
         self.pal.shadow_strength *= finish.shadow_strength();
         // Each frame reports its own motion from scratch.
         self.motion.set(Motion::Still);
+        self.glass.clear();
 
         let surface_dips = surface.dip_size();
         let generation = surface.generation();
@@ -736,7 +752,7 @@ impl Painter {
 
         // Frosted and friends lay a blurred capture of the desktop under a
         // half-transparent tint. One capture covers the notch and its pods.
-        if self.pal.blur_backdrop && may_capture {
+        if self.pal.blur_backdrop && blur != Blur::Off {
             let mut slabs: Vec<(&ID2D1PathGeometry, &NotchShape, f32)> = Vec::with_capacity(3);
             for (pod, geo) in scene.pods.iter().zip(&pod_geometry) {
                 if let (Some(pod), Some(geo)) = (pod, geo) {
@@ -746,7 +762,15 @@ impl Painter {
             if let Some(geo) = &geometry {
                 slabs.push((geo, &shape, 1.0));
             }
-            self.paint_backdrop(&t, &slabs, origin);
+            if blur == Blur::Windows {
+                for (geometry, _, opacity) in slabs {
+                    if let Ok(geometry) = geometry.cast() {
+                        self.glass.push(Shape { geometry, opacity });
+                    }
+                }
+            } else {
+                self.paint_backdrop(&t, &slabs, origin);
+            }
         }
 
         // Pods before the slab: while they bud out they are tucked under it.
@@ -878,7 +902,7 @@ impl Painter {
 
         // The right-click menu floats over everything.
         if let Some(menu) = menu {
-            self.paint_menu(&t, cfg, menu, origin, may_capture);
+            self.paint_menu(&t, cfg, menu, origin, blur);
         }
 
         unsafe { t.EndDraw(None, None)? };

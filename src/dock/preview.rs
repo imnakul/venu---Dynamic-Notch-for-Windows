@@ -413,15 +413,7 @@ impl Preview {
         }
         if self.anchor != Some(anchor) || self.at != at {
             if let Some(layer) = &self.layer {
-                let _ = SetWindowPos(
-                    layer.hwnd,
-                    None,
-                    at.x,
-                    at.y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-                );
+                layer.move_to(at);
             }
             self.at = at;
             self.anchor = Some(anchor);

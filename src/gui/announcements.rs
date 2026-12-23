@@ -166,6 +166,14 @@ pub const UNRELEASED: &[Announcement] = &[Announcement {
     body: "Choose Custom key under Hold key, click the button, then press Back or Forward on your mouse. Hold it to browse windows. A quick tap still goes back or forward.",
     action: "Choose a hold key",
     target: ControlId("window_swipe.controls"),
+}, Announcement {
+    id: "glass-in-screenshots",
+    version: "",
+    date: "",
+    title: "Venu now shows up in screenshots",
+    body: "On Windows 11, the Dock, Control Center, notch, menus and flash appear in screenshots, recordings and screen sharing, glass included.",
+    action: "Adjust the Dock’s glass",
+    target: ControlId("dock.appearance"),
 }];
 
 /// How many of `cards` are not in `read`.

@@ -109,7 +109,8 @@ possible while they are on.
   the pill's split and pod footprint once, in `compute_placement`, so nothing
   is reallocated while they animate. The blit is still trimmed to what is
   drawn (`visible_rect` now takes the pods in).
-- **One backdrop capture.** Glass themes capture the desktop once over the
+- **One backdrop capture** (before Windows 11; later versions blur in
+  `src/underlay.rs` without capturing). Glass themes capture the desktop once over the
   bounding box of the notch and its pods, and fill every silhouette from that
   bitmap, instead of one capture per slab.
 - **Gated like everything else.** Segments and pods are part of `FrameKey`

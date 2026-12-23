@@ -520,8 +520,8 @@ impl Dock {
             }
             if let Some(floor) = &mut self.floor {
                 let below = match &self.tray {
-                    Some(tray) => floor::lower(self.layer.hwnd, tray.hwnd()),
-                    None => self.layer.hwnd,
+                    Some(tray) => floor::lower(self.layer.lowest(), tray.lowest()),
+                    None => self.layer.lowest(),
                 };
                 floor.show(self.reservation.strip(), below);
             }
@@ -922,6 +922,7 @@ impl Dock {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
+                self.layer.raised();
             }
         }
         let slot = hit

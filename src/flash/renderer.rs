@@ -46,6 +46,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::config::{FlashAnim, FlashBackground, FlashConfig, FlashContent, FlashLayout};
 use crate::notch::backdrop::BackdropCache;
+use crate::underlay::{self, Shape};
 
 /// How round the background's corners are. One place, so text and image can
 /// never disagree about the shape they share.
@@ -234,6 +235,10 @@ pub struct FlashRenderer {
     failed_images: std::collections::HashSet<String>,
     /// The desktop capture behind the block, for Frosted and Blur.
     backdrop: BackdropCache,
+    /// Leave the blur to the window underneath and only report its shape.
+    pub windows_blur: bool,
+    /// The glass of the last frame.
+    pub glass: Vec<Shape>,
 }
 
 unsafe impl Send for FlashRenderer {}
@@ -267,6 +272,8 @@ impl FlashRenderer {
             images: HashMap::new(),
             failed_images: std::collections::HashSet::new(),
             backdrop: BackdropCache::default(),
+            windows_blur: false,
+            glass: Vec::new(),
         })
     }
 
@@ -383,6 +390,7 @@ impl FlashRenderer {
         };
 
         let phase = phase_of(elapsed, cfg);
+        self.glass.clear();
 
         unsafe {
             target.BeginDraw();
@@ -962,6 +970,17 @@ impl FlashRenderer {
         let rect_h = rect.bottom - rect.top;
         if rect_w <= 1.0 || rect_h <= 1.0 {
             return None;
+        }
+
+        if self.windows_blur {
+            let shape = unsafe { t.GetFactory().ok()?.CreateRoundedRectangleGeometry(rounded) };
+            self.glass.push(Shape {
+                geometry: underlay::placed(t, &shape.ok()?.cast().ok()?).ok()?,
+                // Windows blurs by a fixed amount, so the strength is how much
+                // of the sharp screen it covers.
+                opacity: (0.4 + 0.6 * strength) * anim_alpha,
+            });
+            return Some(());
         }
 
         // Where the block rests on screen, ignoring the animation offset: the

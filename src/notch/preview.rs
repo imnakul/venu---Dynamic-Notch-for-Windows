@@ -14,7 +14,7 @@ use crate::notch::geom::NotchShape;
 use crate::notch::layout::{self, PodCandidates, PodKind};
 use crate::notch::notify::ToastAlert;
 pub use crate::notch::paint::Motion;
-use crate::notch::paint::{Painter, Scene, ToastFeed};
+use crate::notch::paint::{Blur, Painter, Scene, ToastFeed};
 use crate::notch::state::NotchState;
 use crate::notch::surface::D2DSurface;
 
@@ -307,7 +307,7 @@ impl Renderer {
             geo.shape,
             &geo.scene,
             (0, 0),
-            false,
+            Blur::Off,
             None,
         )?;
         let motion = self.painter.take_motion();

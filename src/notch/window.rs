@@ -63,10 +63,11 @@ use crate::notch::geom::NotchShape;
 use crate::notch::hook;
 use crate::notch::layout::{self, Hit, PillPart, PodCandidates, PodKind, Target};
 use crate::notch::menu::{glyph, Half, MenuCommand, MenuRow, MenuView};
-use crate::notch::paint::{clock_key, Motion, Painter, Scene};
+use crate::notch::paint::{clock_key, Blur, Motion, Painter, Scene};
 use crate::notch::state::{Badge, NotchState};
 use crate::notch::surface::D2DSurface;
 use crate::notch::theme;
+use crate::underlay::Underlay;
 
 const CLASS_NAME: &str = "VenuNotchClass";
 
@@ -345,7 +346,7 @@ struct FrameKey {
     marquee_offset: f32,
     badge_time: f32,
     selected_notification: Option<u64>,
-    capture_excluded: bool,
+    blur: Blur,
     /// Local time, to the second, while a Clock slide is on screen; zero
     /// otherwise.
     clock: u64,
@@ -415,9 +416,11 @@ pub struct NotchWindow {
     /// `SetWindowLongW` when something actually changed.
     ex_style: u32,
     /// Whether the window is currently hidden from screen capture. Only the
-    /// frosted theme needs it, and it is a visible trade-off for the user, so
+    /// sampled blur needs it, and it is a visible trade-off for the user, so
     /// it is turned back off the moment they leave that theme.
     capture_excluded: bool,
+    /// Windows' own blur, under this window. `None` where it cannot do it.
+    under: Option<Underlay>,
     last_wallpaper: String,
     /// Monitor rectangles, re-read every [`MONITOR_REFRESH`] rather than on
     /// every frame.
@@ -525,6 +528,7 @@ impl NotchWindow {
             placement,
             ex_style,
             capture_excluded: false,
+            under: Underlay::new(),
             last_wallpaper: cfg.wallpaper.path.clone(),
             monitors,
             monitors_read_at: Instant::now(),
@@ -1146,14 +1150,15 @@ impl NotchWindow {
             self.painter.invalidate_image();
         }
 
-        // Themes with live backdrop blur sample the desktop behind the notch. If the notch
+        // Where Windows cannot draw the blur, these themes sample the desktop. If the notch
         // were part of that sample it would re-blur its own last frame every
         // frame and smear into feedback within a second, so it takes itself
         // out of screen capture for as long as a glass blur theme is selected.
-        let wants_exclusion = matches!(
-            cfg.notch.theme,
-            NotchTheme::Frosted | NotchTheme::Blurred | NotchTheme::Acrylic
-        );
+        let wants_exclusion = self.under.is_none()
+            && matches!(
+                cfg.notch.theme,
+                NotchTheme::Frosted | NotchTheme::Blurred | NotchTheme::Acrylic
+            );
         if wants_exclusion != self.capture_excluded {
             let applied = if wants_exclusion {
                 backdrop::exclude_from_capture(self.hwnd)
@@ -1751,7 +1756,7 @@ impl NotchWindow {
             marquee_offset: self.state.marquee_offset,
             badge_time: self.state.badge_time,
             selected_notification: self.state.selected_notification_id,
-            capture_excluded: self.capture_excluded,
+            blur: self.blur(),
             clock: if clock_visible { clock_key() } else { 0 },
             media: self.painter.media.revision(),
             notifications: notification_revision,
@@ -2151,7 +2156,20 @@ impl NotchWindow {
                     | SWP_SHOWWINDOW,
             );
         }
+        if let Some(under) = &self.under {
+            under.place(self.hwnd);
+        }
         self.z_asserted_at = Instant::now();
+    }
+
+    fn blur(&self) -> Blur {
+        if self.under.is_some() {
+            Blur::Windows
+        } else if self.capture_excluded {
+            Blur::Sampled
+        } else {
+            Blur::Off
+        }
     }
 
     fn render(
@@ -2169,6 +2187,7 @@ impl NotchWindow {
         let h = self.placement.h.max(1) as u32;
 
         self.surface.ensure(w, h)?;
+        let blur = self.blur();
         self.painter.paint(
             &mut self.surface,
             cfg,
@@ -2176,7 +2195,7 @@ impl NotchWindow {
             shape,
             scene,
             (self.placement.x, self.placement.y),
-            self.capture_excluded,
+            blur,
             self.menu.as_ref(),
         )?;
 
@@ -2222,6 +2241,10 @@ impl NotchWindow {
             }
 
             let _ = ReleaseDC(None, screen_dc);
+
+            if let Some(under) = &mut self.under {
+                under.update(self.hwnd, dst, size, src, &self.painter.glass, 1.0);
+            }
         }
 
         Ok(())
@@ -2403,5 +2426,79 @@ mod tests {
         cfg.notch.pill_padding_y = 500;
         cfg.notch.collapsed_height = 18;
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
+    }
+
+    #[test]
+    #[ignore = "shows a test notch over striped windows on the primary screen for a few seconds"]
+    fn notch_glass_is_in_screenshots() {
+        use crate::underlay::probe::*;
+        start();
+        let screen = monitor_rects()[0];
+        let mut cfg = AppConfig::default();
+        cfg.notch.click_through = true;
+        cfg.notch.offset_y = 400;
+        cfg.notch.surface = [0.05, 0.05, 0.05, 0.35];
+        let mut notch = NotchWindow::create(&cfg).unwrap();
+        let middle = (screen.left + screen.right) / 2;
+        let _back = stripes(middle - 500, screen.top + 300, 1000, 300);
+        for theme in [
+            NotchTheme::Frosted,
+            NotchTheme::Blurred,
+            NotchTheme::Acrylic,
+            NotchTheme::Frosted,
+        ] {
+            cfg.notch.theme = theme;
+            unsafe {
+                SetWindowPos(
+                    notch.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOACTIVATE,
+                )
+                .unwrap();
+            }
+            for _ in 0..60 {
+                notch.tick(&mut cfg, 1. / 60.);
+                pump(8);
+            }
+            // Just under the top edge of the pill, above its text.
+            save(
+                &format!("notch-{theme:?}"),
+                middle - 300,
+                screen.top + 380,
+                600,
+                120,
+            );
+            let glass = row(middle - 30, screen.top + 404, 60);
+            eprintln!("{theme:?} contrast {} at {}", contrast(&glass), glass[30]);
+            assert!(contrast(&glass) < 90, "{theme:?}: no blur in the capture");
+            assert!(glass[30] > 40, "{theme:?}: the glass is not see-through");
+            assert!(visible_to_capture(notch.hwnd));
+        }
+
+        // The right-click menu, with its shadow, over plain stripes.
+        let at = (notch.placement.center_x, notch.placement.top + 60.0);
+        let shape = notch.last_key.as_ref().unwrap().shape;
+        let rows = notch.menu_for(&cfg, at.0, at.1, shape);
+        notch.menu = Some(MenuView::new(rows, at, notch.menu_frame()));
+        for i in 0..40 {
+            notch.tick(&mut cfg, 1. / 60.);
+            pump(8);
+            if i == 5 {
+                save(
+                    "notch-menu-opening",
+                    middle - 300,
+                    screen.top + 380,
+                    600,
+                    220,
+                );
+            }
+        }
+        save("notch-menu", middle - 300, screen.top + 380, 600, 220);
     }
 }

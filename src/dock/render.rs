@@ -1,12 +1,15 @@
 use super::{apps::Item, Config};
-use crate::notch::{
-    backdrop::{exclude_from_capture, BackdropCache},
-    surface::D2DSurface,
-    text::TextEngine,
+use crate::{
+    notch::{
+        backdrop::{exclude_from_capture, include_in_capture, BackdropCache},
+        surface::D2DSurface,
+        text::TextEngine,
+    },
+    underlay::{self, Shape, Underlay},
 };
 use std::time::Instant;
 use windows::{
-    core::{w, Result},
+    core::{w, Interface, Result},
     Foundation::Numerics::Matrix3x2,
     Win32::{
         Foundation::*,
@@ -27,7 +30,11 @@ pub struct Layer {
     pub text: TextEngine,
     cache: BackdropCache,
     sample: Option<(ID2D1BitmapBrush, Instant, POINT)>,
+    /// Sample the screen for the blur, where Windows cannot draw it.
     blur: bool,
+    /// Windows' own blur, under this window.
+    under: Option<Underlay>,
+    shapes: Vec<Shape>,
     icons: Vec<Option<ID2D1Bitmap>>,
     /// The plate sits on the screen's bottom edge: square bottom corners.
     pub flush: bool,
@@ -242,7 +249,12 @@ impl Layer {
         let (w, h) = (size.cx as f32, size.cy as f32);
         let radius = if hint.is_some() { h * 0.5 } else { 22. * scale };
         let plate = round(rect(1., 1., w - 2., h - 2.), radius);
-        layer.blur &= blur;
+        if !blur {
+            layer.under = None;
+            if std::mem::take(&mut layer.blur) {
+                include_in_capture(layer.hwnd);
+            }
+        }
         layer.glass(
             &t,
             at,
@@ -271,6 +283,8 @@ impl Layer {
             surface: D2DSurface::lightweight()?,
             text: TextEngine::system_only()?,
             blur: false,
+            under: None,
+            shapes: vec![],
             cache: Default::default(),
             sample: None,
             icons: vec![],
@@ -311,22 +325,56 @@ impl Layer {
             None,
         )?;
 
-        let blur = exclude_from_capture(hwnd);
+        // The sampled blur would see its own window, so only that one hides.
+        let under = Underlay::new();
+        let blur = under.is_none() && exclude_from_capture(hwnd);
         Ok(Self {
             hwnd,
             surface,
             text,
             blur,
+            under,
+            shapes: vec![],
             cache: Default::default(),
             sample: None,
             icons: vec![],
             flush: false,
         })
     }
-    pub fn hide(&self) {
+    pub fn hide(&mut self) {
+        if let Some(under) = &mut self.under {
+            under.hide();
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+    /// Keep the glass directly under the window after it was raised.
+    pub fn raised(&self) {
+        if let Some(under) = &self.under {
+            under.place(self.hwnd);
+        }
+    }
+    pub unsafe fn move_to(&self, at: POINT) {
+        let _ = SetWindowPos(
+            self.hwnd,
+            None,
+            at.x,
+            at.y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        if let Some(under) = &self.under {
+            under.move_to(at);
+        }
+    }
+    /// The lowest window that belongs to this surface.
+    pub fn lowest(&self) -> HWND {
+        self.under
+            .as_ref()
+            .and_then(Underlay::hwnd)
+            .unwrap_or(self.hwnd)
     }
     pub fn invalidate(&mut self) {
         self.icons.clear();
@@ -340,6 +388,15 @@ impl Layer {
         r: &D2D1_ROUNDED_RECT,
         tint: f32,
     ) -> Result<()> {
+        if self.under.is_some() {
+            let shape = t.GetFactory()?.CreateRoundedRectangleGeometry(r)?.cast()?;
+            let geometry = underlay::placed(t, &shape)?;
+            underlay::punch(t, &geometry, 1.)?;
+            self.shapes.push(Shape {
+                geometry,
+                opacity: 0.72,
+            });
+        }
         if self.blur
             && self
                 .sample
@@ -382,14 +439,15 @@ impl Layer {
             self.invalidate();
         }
         let t = self.surface.target().unwrap().clone();
+        self.shapes.clear();
         t.BeginDraw();
         t.Clear(None);
         Ok(t)
     }
-    pub unsafe fn present(&self, at: POINT, size: SIZE) -> Result<()> {
+    pub unsafe fn present(&mut self, at: POINT, size: SIZE) -> Result<()> {
         self.present_alpha(at, size, 255)
     }
-    pub unsafe fn present_alpha(&self, at: POINT, size: SIZE, alpha: u8) -> Result<()> {
+    pub unsafe fn present_alpha(&mut self, at: POINT, size: SIZE, alpha: u8) -> Result<()> {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             SourceConstantAlpha: alpha,
@@ -409,6 +467,16 @@ impl Layer {
         )?;
         if !IsWindowVisible(self.hwnd).as_bool() {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if let Some(under) = &mut self.under {
+            under.update(
+                self.hwnd,
+                at,
+                size,
+                POINT::default(),
+                &self.shapes,
+                alpha as f32 / 255.,
+            );
         }
         Ok(())
     }

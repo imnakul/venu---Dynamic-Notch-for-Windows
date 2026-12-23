@@ -2,6 +2,15 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-24 — Windows draws the glass
+
+- Put a click-through window holding Windows’ own live blur directly under each glass surface, and stop hiding Venu from screen capture. The surfaces keep their painting, input and drag and drop. See [the spec](specs/host-backdrop-glass.md) and `src/underlay.rs`.
+- Rejected the spec’s first design, which split every surface into an input window and a composed picture. It needed a graphics device, per-frame uploads, click regions and device-loss recovery for the same result.
+- Rejected the Magnification API, which can capture the screen without Venu in it. It crashed when its window was resized in our test, and WebRTC avoids it with several monitors for the same reason.
+- Before Windows 11, keep the sampled blur and stay hidden from capture rather than lose the blur. With transparency effects off or energy saver on, use a solid fill.
+- Accept Windows’ fixed blur strength. Frosted, Blurred and Acrylic differ only in tint, and the flash’s strength sets how much of the screen the blur covers.
+- Add `windows-core` as a direct dependency. It was already built as part of `windows`, whose `implement` macro needs it by name.
+
 ## 2026-12-22 — Control Center settings
 
 When the Control Center preview sits above its controls, scroll both together so the large drawer leaves every control reachable. Keep the title and notch recovery buttons fixed. The enlarged preview and side-by-side layout keep their existing space.
