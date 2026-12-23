@@ -168,6 +168,12 @@ impl SettingsApp {
 
     // Indices 0 through 2 belong to the three notch shortcuts.
     pub(super) const SWIPE_KEY: usize = 3;
+    /// The custom key row is open but not listening yet.
+    pub(super) const SWIPE_KEY_READY: usize = 4;
+
+    pub(super) fn editing_swipe_key(recording: Option<usize>) -> bool {
+        matches!(recording, Some(Self::SWIPE_KEY | Self::SWIPE_KEY_READY))
+    }
 
     pub(super) fn tab_settings_features(ui: &mut egui::Ui, cx: &mut PageCtx<'_>) {
         let cfg = &mut *cx.cfg;
@@ -235,6 +241,7 @@ impl SettingsApp {
             }
         });
         let listening = *cx.recording_hotkey == Some(Self::SWIPE_KEY);
+        let editing_key = Self::editing_swipe_key(*cx.recording_hotkey);
         let presets = [
             "Alt",
             "Ctrl",
@@ -244,45 +251,94 @@ impl SettingsApp {
             "Alt + Shift",
         ];
         let selected = presets.iter().position(|k| *k == cfg.swipe_key);
+        use crate::swipe::side;
         let help = if listening {
-            "Press a letter, number or function key. Esc cancels."
+            "Press a letter, number, function key or side mouse button. Esc cancels."
+        } else if editing_key {
+            "Click the button, then press the key or side mouse button you want."
+        } else if [side::BACK, side::FORWARD].contains(&cfg.swipe_key.as_str()) {
+            "Hold the button to browse windows. A quick tap still works as usual."
         } else if selected.is_none() {
             "The active app may also type this key or run its shortcut."
         } else {
             "Choose a key to hold while you browse windows."
         };
         Self::row_select(ui, "Hold key", Some(help), |ui| {
-            if listening {
-                let button = controls::button(ui, "Press a key…");
-                // The dropdown returns focus to its trigger on keyboard
-                // selection. Only an active editor should take the next key.
-                let editing = ui
-                    .memory(|m| m.focused())
-                    .is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some());
-                if button.clicked()
-                    || ui.input(|i| {
-                        !i.focused || i.pointer.any_pressed() || i.key_pressed(egui::Key::Tab)
-                    })
-                    || editing
-                {
+            if editing_key {
+                // Laid out from the right, so Cancel stays put as the other
+                // label changes.
+                let cancel = controls::button(ui, "Cancel");
+                let text = if listening {
+                    "Press a key…"
+                } else {
+                    "Click to set"
+                };
+                let button = ui.add(controls::Btn::new(text).selected(listening));
+                if cancel.clicked() {
                     *cx.recording_hotkey = None;
                     return;
                 }
-                if let Some(key) = ui.input(|i| {
+                if button.clicked() {
+                    *cx.recording_hotkey = Some(if listening {
+                        Self::SWIPE_KEY_READY
+                    } else {
+                        Self::SWIPE_KEY
+                    });
+                    return;
+                }
+                if !listening {
+                    return;
+                }
+                // The dropdown returns focus to its trigger on keyboard
+                // selection. Only an active editor should take the next key.
+                let typing = ui
+                    .memory(|m| m.focused())
+                    .is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some());
+                let on_buttons = cancel.contains_pointer() || button.contains_pointer();
+                // A click elsewhere stops listening but keeps the row open.
+                if typing
+                    || ui.input(|i| {
+                        !i.focused
+                            || i.key_pressed(egui::Key::Tab)
+                            || (!on_buttons
+                                && [
+                                    egui::PointerButton::Primary,
+                                    egui::PointerButton::Secondary,
+                                    egui::PointerButton::Middle,
+                                ]
+                                .into_iter()
+                                .any(|b| i.pointer.button_pressed(b)))
+                    })
+                {
+                    *cx.recording_hotkey = Some(Self::SWIPE_KEY_READY);
+                    return;
+                }
+                let pressed = ui.input(|i| {
                     i.events.iter().find_map(|event| match event {
                         egui::Event::Key {
                             key,
                             pressed: true,
                             repeat: false,
                             ..
-                        } => Some(*key),
+                        } => Some(key.name()),
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Extra1,
+                            pressed: true,
+                            ..
+                        } => Some(side::BACK),
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Extra2,
+                            pressed: true,
+                            ..
+                        } => Some(side::FORWARD),
                         _ => None,
                     })
-                }) {
-                    if key == egui::Key::Escape {
+                });
+                if let Some(name) = pressed {
+                    if name == egui::Key::Escape.name() {
                         *cx.recording_hotkey = None;
-                    } else if crate::swipe::custom_key(key.name()).is_some() {
-                        cfg.swipe_key = key.name().to_owned();
+                    } else if crate::swipe::custom_key(name).is_some() {
+                        cfg.swipe_key = name.to_owned();
                         *cx.recording_hotkey = None;
                         changed = true;
                     }
@@ -301,12 +357,12 @@ impl SettingsApp {
                             }
                         }
                         if controls::pick(ui, &mut current, None, "Custom key…").clicked() {
-                            *cx.recording_hotkey = Some(Self::SWIPE_KEY);
+                            *cx.recording_hotkey = Some(Self::SWIPE_KEY_READY);
                         }
                     });
             }
         });
-        if *cx.recording_hotkey == Some(Self::SWIPE_KEY) {
+        if Self::editing_swipe_key(*cx.recording_hotkey) {
             slots::SWIPE_RECORDING.set(ui.ctx(), ());
         }
         let (value, help) = match cfg.swipe_trigger {

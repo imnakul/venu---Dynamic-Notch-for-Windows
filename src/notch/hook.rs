@@ -14,11 +14,12 @@
 //! Everything the callback needs to make a decision is published as plain
 //! integers by the render thread.
 //!
-//! It watches for four things: the wheel, for switching slides; a
+//! It watches for five things: the wheel, for switching slides; a
 //! left-plus-right button chord over the notch, which toggles click-through;
 //! the user's chosen mouse trigger (middle click, a side button, or a
-//! modifier plus click) over the notch, which opens or closes it; and, while
-//! the notch is held open by a click, any press outside it, which closes it.
+//! modifier plus click) over the notch, which opens or closes it; while the
+//! notch is held open by a click, any press outside it, which closes it; and
+//! a side button set as the Switch Windows hold key (see `swipe::side`).
 //! The chord has to be caught here rather than in the window procedure,
 //! because the whole point of click-through is that the window stops
 //! receiving mouse messages — once it is on, no click could ever reach the
@@ -370,6 +371,9 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 SWALLOW_RELEASE.store(release, Ordering::Release);
                 return LRESULT(1);
             }
+            if msg == WM_XBUTTONDOWN && crate::swipe::side::press(info) {
+                return LRESULT(1);
+            }
         }
 
         msg @ (WM_MBUTTONUP | WM_XBUTTONUP) => {
@@ -380,6 +384,10 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             };
             if SWALLOW_RELEASE.load(Ordering::Acquire) == release {
                 SWALLOW_RELEASE.store(0, Ordering::Release);
+                return LRESULT(1);
+            }
+            let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            if msg == WM_XBUTTONUP && crate::swipe::side::release(info) {
                 return LRESULT(1);
             }
         }

@@ -158,7 +158,15 @@ pub const RELEASES: &[Announcement] = &[
 
 /// Cards waiting for a release. Never shown; version and date are filled in
 /// when the release ships (see AGENTS.md).
-pub const UNRELEASED: &[Announcement] = &[];
+pub const UNRELEASED: &[Announcement] = &[Announcement {
+    id: "window-swipe-side-buttons",
+    version: "",
+    date: "",
+    title: "Switch windows with a side mouse button",
+    body: "Choose Custom key under Hold key, click the button, then press Back or Forward on your mouse. Hold it to browse windows. A quick tap still goes back or forward.",
+    action: "Choose a hold key",
+    target: ControlId("window_swipe.controls"),
+}];
 
 /// How many of `cards` are not in `read`.
 pub fn unread_count(cards: &[Announcement], read: &[String]) -> usize {

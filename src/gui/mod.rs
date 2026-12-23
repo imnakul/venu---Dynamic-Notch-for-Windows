@@ -2262,10 +2262,11 @@ impl SettingsApp {
             });
 
         if slots::SWIPE_RECORDING.take(ctx).is_none()
-            && self.recording_hotkey == Some(Self::SWIPE_KEY)
+            && Self::editing_swipe_key(self.recording_hotkey)
         {
             self.recording_hotkey = None;
         }
+        crate::swipe::side::set_recording(self.recording_hotkey == Some(Self::SWIPE_KEY));
         // Acknowledge each release's switches independently, only once visible.
         match slots::SWIPE_IN_VIEW.take(ctx) {
             Some(true) if self.on_screen && !self.news_open && self.finder.is_none() => {

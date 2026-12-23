@@ -4,6 +4,14 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+### New
+
+- Hold your mouse’s Back or Forward button to use Switch Windows. A quick tap still goes back or forward.
+
+### Improved
+
+- Choosing a custom hold key now shows a button to set it and a Cancel button. Leaving the page brings the dropdown back.
+
 ## [0.10.0] - 2026-12-22
 
 ### New

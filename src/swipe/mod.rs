@@ -1,6 +1,7 @@
 //! The overlay thread owns the gesture, frozen window order and previews.
 //! The shared mouse hook only consumes wheel input for the configured shortcut.
 mod preview;
+pub(crate) mod side;
 pub(crate) use preview::{layout as preview_layout, visible_strip};
 
 use crate::{config::AppConfig, dock, frame_rate, gui::motion, notch};
@@ -49,6 +50,9 @@ const CTRL: u16 = 512;
 const SHIFT: u16 = 1024;
 
 pub fn custom_key(name: &str) -> Option<u16> {
+    if let Some(button) = side::from_name(name) {
+        return Some(button);
+    }
     let code = notch::keys::vk_for(name)?;
     matches!(code, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x87).then_some(code as u16)
 }
@@ -76,7 +80,7 @@ fn modifiers() -> u16 {
 
 fn held(key: u16) -> bool {
     if key < ALT {
-        pressed(VIRTUAL_KEY(key))
+        side::held(key) || pressed(VIRTUAL_KEY(key))
     } else {
         modifiers() & key == key
     }
@@ -98,7 +102,7 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 static DELTA: AtomicI32 = AtomicI32::new(0);
 
 pub fn take_input_wake() -> bool {
-    DELTA.load(Ordering::Acquire) != 0
+    DELTA.load(Ordering::Acquire) != 0 || side::tap_waiting()
 }
 
 pub(crate) fn wheel(info: &MSLLHOOKSTRUCT) -> bool {
@@ -111,18 +115,24 @@ pub(crate) fn wheel(info: &MSLLHOOKSTRUCT) -> bool {
     {
         return false;
     }
+    side::mark_used();
     let delta = (info.mouseData >> 16) as i16 as i32;
     if DELTA.fetch_add(delta, Ordering::AcqRel) == 0 {
-        unsafe {
-            let _ = PostThreadMessageW(
-                THREAD.load(Ordering::Relaxed),
-                WM_NULL,
-                WPARAM(0),
-                LPARAM(0),
-            );
-        }
+        wake();
     }
     true
+}
+
+/// Cut the overlay thread's idle sleep short.
+fn wake() {
+    unsafe {
+        let _ = PostThreadMessageW(
+            THREAD.load(Ordering::Relaxed),
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +470,16 @@ impl Manager {
     }
 
     pub fn tick(&mut self, cfg: &AppConfig) -> Option<u32> {
+        let rate = self.step(cfg);
+        if self.cancelled {
+            side::mark_used();
+        }
+        // After the gesture has had its say: a quick flick is not a tap.
+        side::replay_tap();
+        rate
+    }
+
+    fn step(&mut self, cfg: &AppConfig) -> Option<u32> {
         let binding = cfg.window_swipe.then(|| {
             (
                 cfg.swipe_trigger,
@@ -476,14 +496,19 @@ impl Manager {
                 self.recent.clear();
                 self.last = HWND::default();
             }
-            if let Some((Trigger::Scroll, key, _)) = binding {
+            let key = binding.map_or(0, |(_, key, _)| key);
+            let scroll = matches!(binding, Some((Trigger::Scroll, ..)));
+            if scroll || side::is_side(key) {
                 THREAD.store(
                     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
                     Ordering::Release,
                 );
                 notch::hook::install();
+            }
+            if scroll {
                 WHEEL_KEY.store(key, Ordering::Release);
             }
+            side::arm(key);
         }
         let (mode, key, sensitivity) = binding?;
         unsafe {
@@ -539,6 +564,7 @@ impl Manager {
                     self.hint = preview::hint(cursor, mode);
                 }
                 if deliberate {
+                    side::mark_used();
                     self.session = Window::origin(hwnd)
                         .and_then(|front| Session::new(front, start, &self.recent, cfg));
                     if self.session.is_none() {
@@ -758,6 +784,10 @@ mod tests {
         assert_eq!(shortcut("F9"), VK_F9.0);
         assert_eq!(custom_key("Escape"), None);
         assert_eq!(custom_key("Tab"), None);
+        assert_eq!(shortcut(side::BACK), VK_XBUTTON1.0);
+        assert_eq!(shortcut(side::FORWARD), VK_XBUTTON2.0);
+        // Holding a side button must not count as its own conflicting key.
+        assert!(!shortcut_keys(ALT).any(|v| side::is_side(v.0)));
     }
 
     #[test]

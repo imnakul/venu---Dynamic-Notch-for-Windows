@@ -85,7 +85,7 @@ Enable any of these under **Preferences → Features**. Each opens its own setti
 
 - **Dock** replaces the Windows taskbar while enabled. It follows your Windows pins and leaves room for maximized windows. Add folders and separators, unlock the Dock to reorder items, and choose a Genie style. Hover for window previews or right-click for recent files and app controls.
 - **Control Center** opens from Venu’s tray menu or the Dock clock. Switch between quick controls, tray apps and notifications. With Control Center off, the clock panel opens Windows controls.
-- **Switch Windows** lets you hold Alt or another key and swipe the mouse or scroll through window previews. Release to switch or press Esc to cancel. Adjust the background and sensitivity in Settings.
+- **Switch Windows** lets you hold Alt, another key or a side mouse button and swipe the mouse or scroll through window previews. Release to switch or press Esc to cancel. Adjust the background and sensitivity in Settings.
 
 **Close window** lets an app handle unsaved work or stay in the tray. **End task** stops the selected process immediately and can discard unsaved changes.
 
