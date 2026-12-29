@@ -4,6 +4,32 @@ What's new in each version of Venu, written for the people who use it.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-29
+
+### Improved
+
+- The Dock, Control Center and their menus now use the accent colour and font you chose for the notch.
+- Control Center is laid out on one grid: titles, icons, switches and sliders line up on every tab, and long notifications wrap neatly with the title on its own.
+- The Dock menu, the notch menu and window previews now share the same row height, text size, switches and rounded corners.
+- Your roundness setting now applies to everything inside Control Center and the menus, down to fully square.
+- Small text in the notch is easier to read in the Dark and Light themes, including times, hints and switched-off toggles.
+- Progress tracks, rows and outlines in the notch now show at their intended strength. Before, they were almost invisible.
+- Moving Text now fades out at the edges in every theme, glass included.
+- App names in alerts are centered and no longer cut short when they fit. Your PC no longer shows an extra subtitle and a cut-off “Live” label.
+- Control Center sliders keep the knob inside the track at 0% and 100%, and hover highlights follow each card’s rounded corners.
+- Every Settings page now shares one layout: names on the left, controls lined up on the right, and help text next to the setting it explains.
+- Some Settings names are clearer, such as “Side padding”, “Sideways offset” and “Clicks pass through”. The Dock has its own icon in the sidebar.
+- Switched-off toggles that can’t be used yet are now visible in the Light theme.
+- Switch Windows shows window names in the font you chose for the notch.
+- Your PC now says “Plugged in” and “On battery” instead of capital-letter labels.
+- The banner uses far less processor time. Windows now scrolls it, so Venu draws the text once instead of on every frame.
+- Moving text in the notch uses far less processor time in the same way, once it has settled.
+- The pulsing dot in the Status and Notifications widgets takes less processor time.
+
+### Fixed
+
+- Closing Settings no longer leaves Venu using a whole processor core in the background.
+
 ## [0.11.0] - 2026-12-24
 
 ### New
