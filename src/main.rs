@@ -1,5 +1,6 @@
 mod autostart;
 mod config;
+mod design;
 mod dock;
 mod flash;
 mod font_families;
@@ -188,6 +189,10 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
     let timer = frame_rate::FrameTimer::new();
     let mut last_instant = Instant::now();
     let mut next_tick = last_instant;
+    // Set while Venu itself moves the banner text. It has its own clock so
+    // the notch and dock do not run at the animation rate along with it.
+    let mut next_banner: Option<Instant> = None;
+    let mut last_banner = last_instant;
 
     loop {
         // Process Win32 Message Queue for layered windows & System Tray
@@ -218,8 +223,17 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
                 frame_rate::frame_interval(frame_rate::target_fps(&overlay_config.read()));
             next_tick = next_tick.min(last_instant + interval);
         }
+        if next_banner.unwrap_or(next_tick) <= now {
+            let dt = now.duration_since(last_banner).as_secs_f32();
+            last_banner = now;
+            let cfg = overlay_config.read();
+            next_banner = manager.render_tick(&cfg, dt).then(|| {
+                let interval = frame_rate::frame_interval(frame_rate::target_fps(&cfg));
+                frame_rate::next_deadline(next_banner.unwrap_or(now), now, interval)
+            });
+        }
         if now < next_tick {
-            timer.wait_until(next_tick);
+            timer.wait_until(next_banner.map_or(next_tick, |due| due.min(next_tick)));
             continue;
         }
         let dt = now.duration_since(last_instant).as_secs_f32();
@@ -232,11 +246,10 @@ fn run_overlay_thread(overlay_config: Arc<RwLock<AppConfig>>) {
         // which is the state it is in almost all of the time.
         let (mut animating, mut fps) = {
             let cfg = overlay_config.read();
-            let overlays = manager.render_tick(&cfg, dt);
             let flashing = flash.tick(&cfg, dt);
             let swiping = swipe.tick(&cfg);
             let fps = swiping.unwrap_or_else(|| frame_rate::target_fps(&cfg));
-            (overlays || flashing || swiping.is_some(), fps)
+            (flashing || swiping.is_some(), fps)
         };
 
         // Takes its own lock: inline editing writes back into the config.

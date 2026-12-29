@@ -17,7 +17,7 @@ impl SettingsApp {
         Frame::none()
             .fill(theme::surface())
             .stroke(Stroke::new(1.0_f32, theme::divider()))
-            .rounding(Rounding::same(14.0))
+            .rounding(Rounding::same(16.0))
             .inner_margin(Margin::same(20.0))
             .show(ui, |ui| {
                 ui.set_min_height(206.0);
@@ -40,7 +40,7 @@ impl SettingsApp {
                                 .font(theme::medium(theme::SIZE_HELP))
                                 .color(theme::text_secondary()),
                         );
-                        ui.add_space(7.0);
+                        ui.add_space(8.0);
                         let (dot_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                         ui.painter()
@@ -79,7 +79,7 @@ impl SettingsApp {
                                     .desired_width(column.available_width()),
                             );
                         } else {
-                            column.add_space(11.0);
+                            column.add_space(12.0);
                             column.label(
                                 RichText::new("Waiting for sample")
                                     .font(theme::help_font())
@@ -89,9 +89,9 @@ impl SettingsApp {
                     }
                 });
 
-                ui.add_space(13.0);
+                ui.add_space(12.0);
                 ui.separator();
-                ui.add_space(5.0);
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new("Memory")
@@ -112,7 +112,7 @@ impl SettingsApp {
                             .font(egui::FontId::monospace(12.0))
                             .color(theme::text_primary()),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(16.0);
                     ui.label(
                         RichText::new("Power")
                             .font(theme::medium(theme::SIZE_HELP))
@@ -131,7 +131,7 @@ impl SettingsApp {
                 });
             });
 
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         Self::section_title(ui, "When the notch closes");
         let mut default_stats =
             cx.cfg.notch.default_collapsed == crate::config::CollapsedMode::Stats;

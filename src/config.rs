@@ -58,6 +58,17 @@ pub struct AnimConfig {
     pub reverse: bool,
 }
 
+impl AnimConfig {
+    /// Pixels per second along the strip, negative when reversed.
+    pub fn velocity(&self) -> f32 {
+        if self.reverse {
+            -self.speed
+        } else {
+            self.speed
+        }
+    }
+}
+
 impl Default for AnimConfig {
     fn default() -> Self {
         Self {

@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// One Fine-tune row: the height every one-line setting has.
+const FINE_ROW: f32 = 44.;
+const RESET_BUTTON: f32 = 28.;
+
 impl SettingsApp {
     /// New View's shape tiles: the first six presets, and the rest behind
     /// "All shapes". The chosen one is always shown, even with the rest
@@ -62,7 +66,7 @@ impl SettingsApp {
                     let selected = preset == current;
                     ui.painter().rect_filled(
                         rect,
-                        9.,
+                        10.,
                         if selected {
                             theme::accent_wash()
                         } else {
@@ -76,7 +80,7 @@ impl SettingsApp {
                     let highlighted = selected || response.hovered() || response.has_focus();
                     ui.painter().rect_stroke(
                         rect,
-                        9.,
+                        10.,
                         Stroke::new(
                             1.,
                             if highlighted {
@@ -133,8 +137,8 @@ impl SettingsApp {
     ) -> bool {
         let result = ui
             .horizontal(|ui| {
-                ui.set_height(42.);
-                let text = ui.label(RichText::new(label).font(theme::medium(14.)));
+                ui.set_height(FINE_ROW);
+                let text = ui.label(RichText::new(label).font(theme::setting_label()));
                 if !help.is_empty() {
                     text.on_hover_text(help);
                 }
@@ -163,7 +167,7 @@ impl SettingsApp {
                 None => Self::strength_slider(value),
             };
             changed = ui.add(slider).changed();
-            let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(RESET_BUTTON), Sense::click());
             let tip = format!("Reset {}", label.to_lowercase());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tip));
             paint_icon(
@@ -189,21 +193,23 @@ impl SettingsApp {
     /// `add` lays out a short track, its value and a 28 px button cell.
     fn fine_track(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
         ui.horizontal(|ui| {
-            ui.set_height(42.);
+            ui.set_height(FINE_ROW);
             let w = ui.available_width();
-            let (label_rect, _) = ui.allocate_exact_size(
-                Vec2::new((w - COMPACT_TRACK - 116.).max(w * 0.43), 32.),
-                Sense::hover(),
-            );
+            let gap = ui.spacing().item_spacing.x;
+            // The value box and its reset button together are as wide as a
+            // value box alone, so tracks line up with every other page's.
+            let control = (INLINE_TRACK + SLIDER_VALUE_WIDTH).min(w * 0.6);
+            let (label_rect, _) =
+                ui.allocate_exact_size(Vec2::new(w - control - gap, 32.), Sense::hover());
             ui.painter().text(
                 label_rect.left_center(),
                 Align2::LEFT_CENTER,
                 label,
-                theme::medium(14.),
+                theme::setting_label(),
                 theme::text_primary(),
             );
-            ui.spacing_mut().interact_size.x = 70.;
-            ui.spacing_mut().slider_width = ui.available_width() - 116.;
+            ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX - gap - RESET_BUTTON;
+            ui.spacing_mut().slider_width = ui.available_width() - SLIDER_VALUE_WIDTH;
             add(ui);
         });
         Self::fine_rule(ui);
@@ -216,7 +222,7 @@ impl SettingsApp {
             Self::section_title(ui, "Live preview");
             let mode = Self::preview_mode(ui, "shape_preview_open");
             notch_preview::show(ui, cfg, mode, notch_preview::Content::Plain);
-            ui.add_space(18.0);
+            ui.add_space(16.0);
         }
 
         if cfg.settings_window.view != SettingsView::Old {
@@ -230,7 +236,7 @@ impl SettingsApp {
                 sound::offer(ui.ctx(), sound::Cue::Shape);
             }
             // Hovering only previews; say so, or a tile looks already applied.
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new("Hover a shape to preview it above · click to use it")
                     .font(theme::help_font())
@@ -495,7 +501,7 @@ impl SettingsApp {
         }
 
         if new_view {
-            ui.add_space(14.);
+            ui.add_space(12.0);
             ui.label(RichText::new("Finish").font(theme::semibold(16.)));
             let defaults = ShapeConfig::default();
             for (label, value, default) in [

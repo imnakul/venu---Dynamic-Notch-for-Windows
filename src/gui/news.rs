@@ -48,7 +48,7 @@ impl SettingsApp {
                 Frame::none()
                     .fill(theme::popup())
                     .stroke(Stroke::new(1.0, theme::outline()))
-                    .rounding(9.)
+                    .rounding(10.0)
                     // The right padding holds the scrollbar, so it never
                     // sits on the cards: card, gap, bar, edge.
                     .inner_margin(Margin {
@@ -121,14 +121,14 @@ impl SettingsApp {
                                 if discover_features {
                                     Frame::none()
                                         .fill(theme::card())
-                                        .rounding(9.)
+                                        .rounding(10.0)
                                         .inner_margin(Margin::same(14.))
                                         .stroke(Stroke::new(1., theme::accent()))
                                         .show(ui, |ui| {
                                             ui.set_width(width - 32.);
                                             ui.label(
                                                 RichText::new("Explore Dock and Control Center")
-                                                    .font(theme::semibold(15.))
+                                                    .font(theme::semibold(16.0))
                                                     .color(theme::text_primary()),
                                             );
                                             ui.label(
@@ -149,7 +149,7 @@ impl SettingsApp {
                                     Frame::none()
                                         .fill(theme::card())
                                         .inner_margin(Margin::same(14.))
-                                        .rounding(9.)
+                                        .rounding(10.0)
                                         .stroke(Stroke::new(1., theme::outline()))
                                         .show(ui, |ui| {
                                             ui.set_width(width - 32.);
@@ -193,7 +193,7 @@ impl SettingsApp {
                                                 }
                                                 ui.label(
                                                     RichText::new(card.title)
-                                                        .font(theme::semibold(15.)),
+                                                        .font(theme::semibold(16.0)),
                                                 );
                                             });
                                             ui.label(

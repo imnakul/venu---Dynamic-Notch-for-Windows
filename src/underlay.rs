@@ -201,7 +201,7 @@ fn blur_allowed(transparency: bool, energy_saver: bool) -> bool {
     transparency && !energy_saver
 }
 
-unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -580,15 +580,20 @@ pub mod probe {
 
     /// What a screenshot tool gets: brightness of `w` pixels along a row.
     pub fn row(x: i32, y: i32, w: i32) -> Vec<i32> {
+        area(x, y, w, 1)
+    }
+
+    /// The same for `h` rows at one moment, top to bottom.
+    pub fn area(x: i32, y: i32, w: i32, h: i32) -> Vec<i32> {
         unsafe {
             let screen = GetDC(None);
             let dc = CreateCompatibleDC(screen);
-            let bitmap = CreateCompatibleBitmap(screen, w, 1);
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
             let old = SelectObject(dc, bitmap);
-            BitBlt(dc, 0, 0, w, 1, screen, x, y, SRCCOPY | CAPTUREBLT).unwrap();
-            let row = (0..w)
+            BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT).unwrap();
+            let area = (0..w * h)
                 .map(|i| {
-                    let c = GetPixel(dc, i, 0).0;
+                    let c = GetPixel(dc, i % w, i / w).0;
                     ((c & 255) + (c >> 8 & 255) + (c >> 16 & 255)) as i32 / 3
                 })
                 .collect();
@@ -596,16 +601,13 @@ pub mod probe {
             let _ = DeleteObject(bitmap);
             let _ = DeleteDC(dc);
             ReleaseDC(None, screen);
-            row
+            area
         }
     }
 
     /// Keep a picture of the test's own part of the screen in the temp folder.
     pub fn save(name: &str, x: i32, y: i32, w: i32, h: i32) {
-        let pixels: Vec<u8> = (0..h)
-            .flat_map(|i| row(x, y + i, w))
-            .map(|v| v as u8)
-            .collect();
+        let pixels: Vec<u8> = area(x, y, w, h).into_iter().map(|v| v as u8).collect();
         let file = std::env::temp_dir().join(format!("venu-glass-{name}.png"));
         image::save_buffer(file, &pixels, w as u32, h as u32, image::ColorType::L8).unwrap();
     }

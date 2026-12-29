@@ -197,11 +197,11 @@ fn dock_probe() {
         let out = |file: &str| std::path::PathBuf::from(&dir).join(file);
         let mut layer = Layer::new(false).unwrap();
         let mut data = Vec::new();
-        let cfg = Config {
+        let cfg = Styled::from(Config {
             icon_backgrounds: true,
             christmas: true,
             ..Config::default()
-        };
+        });
         let area = RECT {
             left: 0,
             top: 0,

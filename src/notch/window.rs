@@ -55,6 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::{
     AppConfig, BorderEffectConfig, InputConfig, MouseTrigger, NotchAlign, NotchTheme, SlideKind,
 };
+use crate::design;
 use crate::notch::anim::smoothstep;
 use crate::notch::audio::{self, AudioMeter};
 use crate::notch::backdrop;
@@ -66,6 +67,7 @@ use crate::notch::menu::{glyph, Half, MenuCommand, MenuRow, MenuView};
 use crate::notch::paint::{clock_key, Blur, Motion, Painter, Scene};
 use crate::notch::state::{Badge, NotchState};
 use crate::notch::surface::D2DSurface;
+use crate::notch::text_strip::{StripLook, TextStrip};
 use crate::notch::theme;
 use crate::underlay::Underlay;
 
@@ -75,6 +77,12 @@ const CLASS_NAME: &str = "VenuNotchClass";
 fn layout_rect(r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F) -> layout::Rect {
     layout::Rect::new(r.left, r.top, r.right, r.bottom)
 }
+/// How long moving text has to stay put before Windows takes it over.
+const STRIP_SETTLE: Duration = Duration::from_millis(250);
+/// How long both draw it, so there is never a frame without text.
+const STRIP_OVERLAP: Duration = Duration::from_millis(80);
+/// How long an unused strip is kept.
+const STRIP_KEEP: Duration = Duration::from_secs(60);
 const HTTRANSPARENT: LRESULT = LRESULT(-1);
 const HTCLIENT: LRESULT = LRESULT(1);
 
@@ -82,15 +90,16 @@ const HTCLIENT: LRESULT = LRESULT(1);
 /// notch opens as the cursor arrives rather than after it has landed.
 const HOVER_SLOP: f32 = 4.0;
 
-/// How often a frame whose only motion is ambient — a breathing indicator
-/// dot, or the desktop showing through a glass theme — is repainted.
-///
-/// A pulse takes the best part of four seconds to breathe in and out, so
-/// about ten frames a second is some forty steps per cycle: indistinguishable
-/// from sixty, at a sixth of the cost. The overlay thread polls faster than
-/// this while idle, so the real cadence is the next poll after the interval
-/// rather than the interval exactly.
+/// How often a frame whose only motion is ambient — the desktop showing through
+/// a glass theme — is repainted. The overlay thread polls faster than this
+/// while idle, so the real cadence is the next poll after the interval rather
+/// than the interval exactly.
 const AMBIENT_FRAME: Duration = Duration::from_millis(90);
+
+/// The same for a breathing indicator dot. A breath takes close to four
+/// seconds and changes the dot by a quarter at most, so four frames a second
+/// keep every step within about five percent.
+const PULSE_FRAME: Duration = Duration::from_millis(250);
 
 /// How often the monitor layout is re-read.
 ///
@@ -352,6 +361,7 @@ struct FrameKey {
     caret_on: bool,
     edit_buffer: String,
     marquee_offset: f32,
+    marquee_held: bool,
     badge_time: f32,
     selected_notification: Option<u64>,
     blur: Blur,
@@ -429,6 +439,13 @@ pub struct NotchWindow {
     capture_excluded: bool,
     /// Windows' own blur, under this window. `None` where it cannot do it.
     under: Option<Underlay>,
+    /// The resting notch's moving text, scrolled by Windows.
+    strip: Option<TextStrip>,
+    /// Moving text that could be handed to `strip`, and since when it has
+    /// looked like this.
+    strip_next: Option<(StripLook, Instant)>,
+    /// What Windows would not scroll. Tried again once the text changes.
+    strip_refused: Option<StripLook>,
     last_wallpaper: String,
     /// Monitor rectangles, re-read every [`MONITOR_REFRESH`] rather than on
     /// every frame.
@@ -537,6 +554,9 @@ impl NotchWindow {
             ex_style,
             capture_excluded: false,
             under: Underlay::new(),
+            strip: None,
+            strip_next: None,
+            strip_refused: None,
             last_wallpaper: cfg.wallpaper.path.clone(),
             monitors,
             monitors_read_at: Instant::now(),
@@ -1614,6 +1634,7 @@ impl NotchWindow {
         let since_paint = self.last_paint.elapsed();
         let due = match self.last_motion {
             Motion::Continuous => true,
+            Motion::Pulse => since_paint >= PULSE_FRAME,
             Motion::Ambient => since_paint >= AMBIENT_FRAME,
             Motion::Still => since_paint >= KEEPALIVE_FRAME,
         };
@@ -1762,6 +1783,7 @@ impl NotchWindow {
             // allocate, so the idle path stays free of heap traffic.
             edit_buffer: self.state.edit_buffer.clone(),
             marquee_offset: self.state.marquee_offset,
+            marquee_held: self.state.marquee_held,
             badge_time: self.state.badge_time,
             selected_notification: self.state.selected_notification_id,
             blur: self.blur(),
@@ -1888,7 +1910,11 @@ impl NotchWindow {
             }
             SlideKind::Controls => {
                 for (i, tile) in geom::toggle_tiles(raw).into_iter().enumerate() {
-                    out.push(Target::rect(Hit::Toggle(i as u8), layout_rect(tile), 12.0));
+                    out.push(Target::rect(
+                        Hit::Toggle(i as u8),
+                        layout_rect(tile),
+                        design::CARD,
+                    ));
                 }
             }
             SlideKind::Shelf => {
@@ -1898,7 +1924,7 @@ impl NotchWindow {
                     out.push(Target::rect(
                         Hit::Shelf(tile.row, tile.index),
                         tile.rect,
-                        10.0,
+                        design::CONTROL,
                     ));
                 }
             }
@@ -1908,11 +1934,11 @@ impl NotchWindow {
                     out.push(Target::rect(
                         Hit::ClipClear,
                         layout::clipboard_clear_button(body),
-                        8.0,
+                        design::CHIP,
                     ));
                 }
                 for (i, row) in layout::clipboard_rows(body, count).into_iter().enumerate() {
-                    out.push(Target::rect(Hit::Clip(i), row, 7.0));
+                    out.push(Target::rect(Hit::Clip(i), row, design::CONTROL));
                 }
             }
             SlideKind::Status => {
@@ -1923,16 +1949,24 @@ impl NotchWindow {
                 let list =
                     layout::status_list(geom::status_list_column(raw), cfg.status.items.len());
                 for (i, row) in list.items.into_iter().enumerate() {
-                    out.push(Target::rect(Hit::StatusRow(i), row.inset(-4.0, 0.0), 8.0));
+                    out.push(Target::rect(
+                        Hit::StatusRow(i),
+                        row.inset(-4.0, 0.0),
+                        design::CONTROL,
+                    ));
                 }
                 if let Some(add) = list.add {
-                    out.push(Target::rect(Hit::StatusAdd, add.inset(-4.0, 0.0), 8.0));
+                    out.push(Target::rect(
+                        Hit::StatusAdd,
+                        add.inset(-4.0, 0.0),
+                        design::CONTROL,
+                    ));
                 }
                 let split = raw.left + (raw.right - raw.left) * theme::SPLIT_RATIO;
                 out.push(Target::rect(
                     Hit::Focus,
                     layout::Rect::new(raw.left - 6.0, raw.top + 20.0, split - 12.0, raw.bottom),
-                    10.0,
+                    design::CONTROL,
                 ));
             }
             SlideKind::Notifications => {
@@ -1942,19 +1976,19 @@ impl NotchWindow {
                     out.push(Target::rect(
                         Hit::NotifBack,
                         layout_rect(geom::notification_back_button(raw)),
-                        8.0,
+                        design::CHIP,
                     ));
                     out.push(Target::rect(
                         Hit::NotifDismiss,
                         layout_rect(geom::notification_dismiss_button(raw)),
-                        8.0,
+                        design::CHIP,
                     ));
                 } else {
                     if !store.items.is_empty() {
                         out.push(Target::rect(
                             Hit::NotifClear,
                             layout_rect(geom::notification_clear_button(raw)),
-                            8.0,
+                            design::CHIP,
                         ));
                     }
                     let rows = geom::notification_row_count(raw).min(store.items.len());
@@ -1962,7 +1996,7 @@ impl NotchWindow {
                         out.push(Target::rect(
                             Hit::NotifRow(i),
                             layout_rect(geom::notification_item_rect(raw, i)),
-                            8.0,
+                            design::CONTROL,
                         ));
                     }
                 }
@@ -2180,6 +2214,109 @@ impl NotchWindow {
         }
     }
 
+    /// The moving text of the frame just painted, if Windows can scroll it:
+    /// fully shown, nothing drawn over it, and at the screen's own rate, the
+    /// only one Windows offers. Not where the notch blurs a sample of the
+    /// screen itself, which would pick the text up from its own window.
+    fn strip_look(&self, cfg: &AppConfig) -> Option<StripLook> {
+        let text = self.painter.moving.as_ref()?;
+        let velocity = cfg.animation.velocity();
+        let hz = crate::frame_rate::screen_hz(cfg.notch.monitor_index);
+        let fits = text.alpha > 0.996
+            && !self.capture_excluded
+            && self.menu.is_none()
+            && self.state.badge_time <= 0.0
+            && velocity.is_finite()
+            && velocity.abs() > 0.5
+            && !cfg.text.trim().is_empty()
+            && cfg.frame_rate.target_fps(hz) >= crate::config::FrameRateConfig::screen_fps(hz);
+        fits.then(|| StripLook {
+            text: text.clone(),
+            window: (self.placement.x, self.placement.y),
+            velocity,
+        })
+    }
+
+    /// Carry on drawing the text here if what Windows scrolls no longer fits
+    /// the frame just painted. Returns whether that frame has to be painted
+    /// again, with its text.
+    fn take_text_back(&mut self, cfg: &AppConfig) -> bool {
+        if !self.state.marquee_held {
+            return false;
+        }
+        let look = self.strip_look(cfg);
+        if let Some(strip) = &self.strip {
+            if strip.alive() && look.is_some() && strip.look() == look.as_ref() {
+                return false;
+            }
+            self.state.marquee_offset = strip.offset();
+        }
+        self.state.marquee_held = false;
+        true
+    }
+
+    /// Hand moving text that has settled over to Windows, or put the strip
+    /// away once the notch draws the text itself again.
+    fn hand_text_over(&mut self, cfg: &AppConfig) {
+        if self.state.marquee_held {
+            return;
+        }
+        let look = self
+            .strip_look(cfg)
+            .filter(|look| self.strip_refused.as_ref() != Some(look));
+        let Some(look) = look else {
+            self.strip_next = None;
+            // Kept for a while, so opening and closing the notch does not
+            // set it up again.
+            if let Some(strip) = &mut self.strip {
+                strip.hide();
+                if !strip.alive() || strip.unused_for() > STRIP_KEEP {
+                    self.strip = None;
+                }
+            }
+            return;
+        };
+        if let Some(strip) = &mut self.strip {
+            if strip.look() == Some(&look) {
+                // Both are on screen, in step, until Windows is sure to be
+                // showing the strip. Then the notch stops drawing its own.
+                if strip.shown_for() >= STRIP_OVERLAP {
+                    self.state.marquee_held = true;
+                }
+                return;
+            }
+            strip.hide();
+            if !strip.alive() {
+                self.strip = None;
+            }
+        }
+        match &self.strip_next {
+            Some((next, since)) if *next == look => {
+                if since.elapsed() < STRIP_SETTLE {
+                    return;
+                }
+            }
+            _ => {
+                self.strip_next = Some((look, Instant::now()));
+                return;
+            }
+        }
+        self.strip_next = None;
+        if self.strip.is_none() {
+            self.strip = TextStrip::new(self.hwnd);
+        }
+        let shown = self.strip.as_mut().is_some_and(|strip| {
+            strip
+                .show(&mut self.painter, &look, self.state.marquee_offset)
+                .map_err(|e| eprintln!("[notch] Windows cannot scroll the text: {e:?}"))
+                .is_ok()
+        });
+        if !shown {
+            self.strip = None;
+            self.strip_refused = Some(look);
+        }
+    }
+
     fn render(
         &mut self,
         cfg: &AppConfig,
@@ -2196,16 +2333,21 @@ impl NotchWindow {
 
         self.surface.ensure(w, h)?;
         let blur = self.blur();
-        self.painter.paint(
-            &mut self.surface,
-            cfg,
-            &self.state,
-            shape,
-            scene,
-            (self.placement.x, self.placement.y),
-            blur,
-            self.menu.as_ref(),
-        )?;
+        loop {
+            self.painter.paint(
+                &mut self.surface,
+                cfg,
+                &self.state,
+                shape,
+                scene,
+                (self.placement.x, self.placement.y),
+                blur,
+                self.menu.as_ref(),
+            )?;
+            if !self.take_text_back(cfg) {
+                break;
+            }
+        }
 
         let mem_dc = self.surface.dc();
         if mem_dc.is_invalid() {
@@ -2254,6 +2396,7 @@ impl NotchWindow {
                 under.update(self.hwnd, dst, size, src, &self.painter.glass, 1.0);
             }
         }
+        self.hand_text_over(cfg);
 
         Ok(())
     }
@@ -2371,6 +2514,8 @@ impl NotchWindow {
 impl Drop for NotchWindow {
     fn drop(&mut self) {
         unsafe {
+            // Before the window that owns it.
+            self.strip = None;
             // The wheel hook outlives individual windows on purpose: it is
             // installed once and parked on its own thread.
             if !self.hwnd.is_invalid() {
@@ -2434,6 +2579,164 @@ mod tests {
         cfg.notch.pill_padding_y = 500;
         cfg.notch.collapsed_height = 18;
         assert_eq!(slide_collapsed_size(&cfg, SlideKind::Clock).1, 50.0);
+    }
+
+    /// Rests a test notch on its moving text and reads the screen back, with
+    /// the text drawn here, scrolled by Windows and held still.
+    #[test]
+    #[ignore = "shows a test notch on the primary screen for about half a minute"]
+    fn text_strip_probe() {
+        use crate::underlay::probe::*;
+        start();
+        let mut cfg = AppConfig::default();
+        cfg.notch.click_through = true;
+        cfg.notch.offset_y = 400;
+        cfg.notch.slides = vec![SlideKind::Marquee];
+        cfg.notch.pods.enabled = false;
+        cfg.text = "Venu probe: a line of moving text".into();
+        cfg.marquee.collapsed_width = 460;
+        cfg.animation.speed = 100.0;
+        let fps = crate::frame_rate::target_fps(&cfg);
+
+        let mut last = Instant::now();
+        let mut run = |notch: &mut NotchWindow, cfg: &mut AppConfig, seconds: f32| {
+            let until = Instant::now() + Duration::from_secs_f32(seconds);
+            while Instant::now() < until {
+                let now = Instant::now();
+                let animating = notch.tick(cfg, (now - last).as_secs_f32()).animating;
+                last = now;
+                drain();
+                std::thread::sleep(if animating {
+                    crate::frame_rate::frame_interval(fps)
+                } else {
+                    Duration::from_millis(32)
+                });
+            }
+        };
+
+        for (name, scroll, windows, reverse, theme) in [
+            ("drawn", true, false, false, NotchTheme::Dark),
+            ("windows", true, true, false, NotchTheme::Dark),
+            ("windows reversed", true, true, true, NotchTheme::Dark),
+            ("windows glass", true, true, false, NotchTheme::Frosted),
+            ("still", false, false, false, NotchTheme::Dark),
+        ] {
+            cfg.marquee.scroll = scroll;
+            cfg.animation.reverse = reverse;
+            cfg.notch.theme = theme;
+            let mut notch = NotchWindow::create(&cfg).unwrap();
+            notch.tick(&mut cfg, 1. / 60.);
+            if !windows {
+                notch.strip_refused = notch.strip_look(&cfg);
+            }
+            let band = notch.last_key.as_ref().unwrap().shape;
+            let (x, y) = (notch.placement.x, notch.placement.y);
+            let (left, w) = (x + band.left as i32 + 40, (band.width() - 80.0) as i32);
+            let middle = y + ((band.top + band.bottom) * 0.5) as i32;
+            let ink = |values: &[i32]| values.iter().filter(|v| **v > 120).count();
+
+            // Through the handover, the text must never be missing.
+            let mut emptiest = usize::MAX;
+            run(&mut notch, &mut cfg, 0.15);
+            for _ in 0..40 {
+                run(&mut notch, &mut cfg, 0.015);
+                emptiest = emptiest.min(ink(&row(left, middle, w)));
+            }
+            run(&mut notch, &mut cfg, 0.5);
+            assert_eq!(notch.state.marquee_held, windows, "{name}");
+            save(
+                &format!("strip-{name}"),
+                x + band.left as i32 - 20,
+                y + band.top as i32 - 10,
+                band.width() as i32 + 40,
+                band.height() as i32 + 30,
+            );
+
+            // Brightness of the text, column by column and slightly blurred so
+            // a shift by part of a pixel still lines up.
+            let profile = || {
+                let area = area(left, middle - 6, w, 13);
+                let sum = |i: i32| {
+                    let column = area.iter().skip(i.clamp(0, w - 1) as usize);
+                    column.step_by(w as usize).sum::<i32>()
+                };
+                (0..w)
+                    .map(|i| (i - 2..=i + 2).map(sum).sum())
+                    .collect::<Vec<i32>>()
+            };
+            // The shift that best lines two moments up.
+            let shift = |a: &[i32], b: &[i32]| {
+                let limit = 60.min(w / 3);
+                (-limit..=limit)
+                    .min_by_key(|s| {
+                        (limit..w - limit)
+                            .map(|i| (a[i as usize] - b[(i + s) as usize]).abs())
+                            .sum::<i32>()
+                    })
+                    .unwrap()
+            };
+            let (at, a) = (Instant::now(), profile());
+            run(&mut notch, &mut cfg, 0.25);
+            let (gap, b) = (at.elapsed().as_secs_f32(), profile());
+            let moved = shift(&a, &b);
+            let expected = match (scroll, reverse) {
+                (false, _) => 0.0,
+                (_, true) => 100.0 * gap,
+                (_, false) => -100.0 * gap,
+            };
+
+            let (cpu, start) = (process_cpu(), Instant::now());
+            run(&mut notch, &mut cfg, 3.0);
+            let share = (process_cpu() - cpu).as_secs_f64() / start.elapsed().as_secs_f64();
+
+            // Taken back, the text goes on from where it was.
+            let mut back = 0.0;
+            if windows {
+                let (at, a) = (Instant::now(), profile());
+                // Windows cannot scroll at a rate below the screen's.
+                cfg.frame_rate.mode = crate::config::FrameRateMode::Custom;
+                cfg.frame_rate.custom_fps = 30;
+                run(&mut notch, &mut cfg, 0.12);
+                let (gap, b) = (at.elapsed().as_secs_f32(), profile());
+                assert!(notch.strip.as_ref().unwrap().look().is_none());
+                assert!(!notch.state.marquee_held);
+                cfg.frame_rate = Default::default();
+                back = shift(&a, &b) as f32 - 100.0 * gap * if reverse { 1.0 } else { -1.0 };
+            }
+            println!(
+                "{name}: moved {moved} px, expected {expected:.0}; {emptiest} lit pixels at least; \
+                 off by {back:.1} px when taken back; {:.2}% of one core",
+                share * 100.0
+            );
+            assert!(emptiest > 0, "{name}: a frame had no text");
+            assert!(
+                (moved as f32 - expected).abs() < 8.0,
+                "{name}: moved {moved}"
+            );
+            assert!(back.abs() < 8.0, "{name}: jumped {back} px");
+        }
+    }
+
+    fn drain() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        };
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    fn process_cpu() -> Duration {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let mut t = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut t;
+        unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) }.unwrap();
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        Duration::from_nanos((ticks(t[2]) + ticks(t[3])) * 100)
     }
 
     #[test]

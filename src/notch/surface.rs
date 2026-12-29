@@ -130,6 +130,21 @@ impl D2DSurface {
         }
     }
 
+    /// The last frame as rows of premultiplied BGRA, `width * 4` bytes each.
+    pub fn pixels(&self) -> &[u8] {
+        if self.bits.is_null() {
+            return &[];
+        }
+        // GDI may still be holding drawing back in a batch.
+        unsafe {
+            let _ = GdiFlush();
+        }
+        // SAFETY: as in `read_rgba`.
+        unsafe {
+            std::slice::from_raw_parts(self.bits, self.width as usize * self.height as usize * 4)
+        }
+    }
+
     /// Copy the top-left `width` x `height` pixels of the last frame out as
     /// rows of premultiplied RGBA, the order egui's textures take. Clipped to
     /// the target.

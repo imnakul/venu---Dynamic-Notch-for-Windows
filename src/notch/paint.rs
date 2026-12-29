@@ -14,15 +14,16 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1BitmapBrush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1Layer,
     ID2D1PathGeometry, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_COMBINE_MODE_EXCLUDE,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_EXTRA_BOLD,
@@ -36,6 +37,7 @@ use windows::Win32::System::Com::{CoCreateInstance, IStream, CLSCTX_INPROC_SERVE
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::config::{AppConfig, SlideKind};
+use crate::design;
 use crate::notch::anim::{lerp, smoothstep};
 use crate::notch::geom::NotchShape;
 use crate::notch::layout::PodKind;
@@ -46,6 +48,9 @@ use crate::notch::surface::D2DSurface;
 use crate::notch::text::TextEngine;
 use crate::notch::theme::{self, Rgba};
 use crate::underlay::Shape;
+
+/// Space between an app chip's edge and its name.
+const CHIP_PAD: f32 = 7.0;
 
 /// Where the blur behind the glass themes comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +108,11 @@ struct CachedArt {
     bitmap: ID2D1Bitmap,
 }
 
+/// How far moving text fades out at each end of a band this wide.
+fn text_fade(width: f32) -> f32 {
+    (width * 0.10).clamp(10.0, 48.0)
+}
+
 /// How much of the last painted frame was moving on its own.
 ///
 /// The notch is an always-on overlay, so the only frames worth paying for are
@@ -118,8 +128,10 @@ pub enum Motion {
     /// Nothing is moving by itself. Repaint only when the state changes.
     #[default]
     Still,
-    /// Slow, low-amplitude motion — a pulse fading in and out, a blurred
-    /// backdrop. A handful of frames a second is indistinguishable from sixty
+    /// The accent dot breathing in and out, slowly and by a quarter of its
+    /// strength. A few frames a second are enough.
+    Pulse,
+    /// Slow, low-amplitude motion — a blurred backdrop. A handful of frames a second is indistinguishable from sixty
     /// and costs a fraction as much.
     Ambient,
     /// Motion that has to be smooth: keep the full frame rate.
@@ -172,6 +184,31 @@ pub enum ToastFeed {
     Fixed(Option<ToastAlert>),
 }
 
+/// Moving text exactly as the last frame laid it out, in window pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovingText {
+    /// left, top, right, bottom of the band the text runs through.
+    pub band: [f32; 4],
+    /// The text with the gap that follows it.
+    phrase: String,
+    family: String,
+    size: f32,
+    /// Resolved for the theme, before any fading.
+    color: Rgba,
+    halo: f32,
+    /// How visible the face it belongs to is.
+    pub alpha: f32,
+    /// Width of one phrase, after which the picture repeats.
+    pub period: f32,
+}
+
+/// Rows of premultiplied BGRA.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
 pub struct Painter {
     pub text: TextEngine,
     /// GDI capture surface for the frosted theme's blur. Allocated lazily and
@@ -179,9 +216,13 @@ pub struct Painter {
     backdrop: crate::notch::backdrop::BackdropCache,
     /// The glass of the last frame, for the window that blurs under it.
     pub glass: Vec<Shape>,
+    /// The scrolling text of the last frame, if it had any.
+    pub moving: Option<MovingText>,
     /// Resolved once per frame from the configured theme, so no drawing code
     /// ever has to branch on which theme is active.
     pal: theme::Palette,
+    /// The solid colour text is read against; see [`theme::ground`].
+    ground: Rgba,
     wic: Option<IWICImagingFactory>,
     image: Option<CachedImage>,
     /// Remembered so a decode failure is not retried sixty times a second.
@@ -213,9 +254,6 @@ pub struct Painter {
     effects: crate::notch::effects::EffectPainter,
     /// Shelf icons uploaded to the render target, by path.
     icons: RefCell<IconCache>,
-    /// Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets before it; the
-    /// two share their code points.
-    icon_family: &'static str,
 }
 
 /// Shelf icons as Direct2D bitmaps. They belong to one render target, so a
@@ -307,11 +345,6 @@ pub fn clock_key() -> u64 {
 impl Painter {
     pub fn new() -> windows::core::Result<Self> {
         let text = TextEngine::new()?;
-        let icon_family = if text.system_has("Segoe Fluent Icons") {
-            "Segoe Fluent Icons"
-        } else {
-            "Segoe MDL2 Assets"
-        };
         let wic: Option<IWICImagingFactory> =
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
 
@@ -323,7 +356,9 @@ impl Painter {
             text,
             backdrop: Default::default(),
             glass: Vec::new(),
+            moving: None,
             pal: theme::Palette::for_theme(crate::config::NotchTheme::Dark),
+            ground: [0.0, 0.0, 0.0, 1.0],
             wic,
             image: None,
             failed_path: None,
@@ -337,7 +372,6 @@ impl Painter {
             solid_generation: 0,
             effects: Default::default(),
             icons: RefCell::new(IconCache::default()),
-            icon_family,
         })
     }
 
@@ -394,7 +428,7 @@ impl Painter {
     /// asking for the pulse is what keeps the frames coming: any slide that
     /// draws one stays animated without having to be listed anywhere else.
     fn pulse(&self, state: &NotchState) -> f32 {
-        self.report(Motion::Ambient);
+        self.report(Motion::Pulse);
         state.pulse()
     }
 
@@ -414,7 +448,7 @@ impl Painter {
         // Direct2D takes the colour at each draw call, so recolouring between
         // calls is safe as long as no caller holds two at once. None does:
         // each draws with its brush before it asks for the next one.
-        let color = theme::premul(color);
+        let color = theme::d2d(color);
         if let Some(brush) = self.solid.borrow().as_ref() {
             unsafe { brush.SetColor(&color) };
             return Ok(brush.clone());
@@ -432,27 +466,6 @@ impl Painter {
                 radiusY: radius,
             };
             unsafe { t.FillRoundedRectangle(&rr, &b) };
-        }
-    }
-
-    fn stroke_rrect(
-        &self,
-        t: &ID2D1DCRenderTarget,
-        rect: D2D_RECT_F,
-        radius: f32,
-        width: f32,
-        color: Rgba,
-    ) {
-        if color[3] <= 0.002 {
-            return;
-        }
-        if let Ok(b) = self.brush(t, color) {
-            let rr = D2D1_ROUNDED_RECT {
-                rect,
-                radiusX: radius,
-                radiusY: radius,
-            };
-            unsafe { t.DrawRoundedRectangle(&rr, &b, width, None) };
         }
     }
 
@@ -510,8 +523,7 @@ impl Painter {
     ///
     /// Direct2D gradient brushes would be one call, but banding at these sizes
     /// (a 40px scrim, a 60px sheen) is invisible at 2px steps and this keeps
-    /// the render path to solid brushes only, which is easier to reason about
-    /// against a premultiplied layered surface.
+    /// the render path to solid brushes.
     fn vgradient(&self, t: &ID2D1DCRenderTarget, rect: D2D_RECT_F, top: Rgba, bottom: Rgba) {
         let height = rect.bottom - rect.top;
         if height <= 0.0 {
@@ -538,38 +550,6 @@ impl Painter {
                     right: rect.right,
                     // Overlap by a hair so seams never show as hairlines.
                     bottom: rect.top + (i as f32 + 1.0) * step_h + 0.5,
-                };
-                unsafe { t.FillRectangle(&strip, &b) };
-            }
-        }
-    }
-
-    /// Horizontal companion to [`Painter::vgradient`], used for marquee edge fades.
-    fn hgradient(&self, t: &ID2D1DCRenderTarget, rect: D2D_RECT_F, left: Rgba, right: Rgba) {
-        let width = rect.right - rect.left;
-        if width <= 0.0 {
-            return;
-        }
-        let steps = ((width / 2.0).ceil() as u32).clamp(2, 64);
-        let step_w = width / steps as f32;
-
-        for i in 0..steps {
-            let f = (i as f32 + 0.5) / steps as f32;
-            let color = [
-                lerp(left[0], right[0], f),
-                lerp(left[1], right[1], f),
-                lerp(left[2], right[2], f),
-                lerp(left[3], right[3], f),
-            ];
-            if color[3] <= 0.002 {
-                continue;
-            }
-            if let Ok(b) = self.brush(t, color) {
-                let strip = D2D_RECT_F {
-                    left: rect.left + i as f32 * step_w,
-                    top: rect.top,
-                    right: rect.left + (i as f32 + 1.0) * step_w + 0.5,
-                    bottom: rect.bottom,
                 };
                 unsafe { t.FillRectangle(&strip, &b) };
             }
@@ -608,6 +588,20 @@ impl Painter {
     ) {
         if color[3] <= 0.004 {
             return;
+        }
+        // Light text only: dark ink sits on a filled accent, not on the glass.
+        if self.pal.halo > 0.0 && color[0].max(color[1]).max(color[2]) > 0.5 {
+            if let Ok(b) = self.brush(t, [0.0, 0.0, 0.0, self.pal.halo * color[3]]) {
+                for (dx, dy) in [(-0.9, 0.0), (0.9, 0.0), (0.0, -0.7), (0.0, 1.2)] {
+                    let point = D2D_POINT_2F {
+                        x: x + dx,
+                        y: y + dy,
+                    };
+                    unsafe {
+                        t.DrawTextLayout(point, layout, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    }
+                }
+            }
         }
         if let Ok(b) = self.brush(t, color) {
             unsafe {
@@ -650,6 +644,146 @@ impl Painter {
         TextEngine::measure(&layout).1
     }
 
+    /// An app's name in a small tinted chip, centred both ways.
+    fn chip(
+        &self,
+        t: &ID2D1DCRenderTarget,
+        family: &str,
+        app: &str,
+        rect: D2D_RECT_F,
+        color: Rgba,
+        alpha: f32,
+    ) {
+        self.fill_rrect(t, rect, design::CHIP, theme::fade(color, alpha * 0.22));
+        let width = rect.right - rect.left - CHIP_PAD * 2.0;
+        let Some((layout, w, h)) = self.chip_text(family, app, width) else {
+            return;
+        };
+        self.draw_layout(
+            t,
+            &layout,
+            (rect.left + rect.right - w) * 0.5,
+            (rect.top + rect.bottom - h) * 0.5,
+            theme::fade(self.pal.text_hi, alpha),
+        );
+    }
+
+    /// A colour that means something, moved just far enough to read on this
+    /// panel.
+    fn tint(&self, color: Rgba) -> Rgba {
+        design::readable(color, self.ground)
+    }
+
+    /// The small capitals every page starts with.
+    #[allow(clippy::too_many_arguments)]
+    fn heading(
+        &self,
+        t: &ID2D1DCRenderTarget,
+        family: &str,
+        text: &str,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        color: Rgba,
+    ) {
+        self.label(
+            t,
+            family,
+            text,
+            theme::SIZE_LABEL,
+            DWRITE_FONT_WEIGHT_BOLD,
+            theme::TRACK_LABEL,
+            max_w,
+            x,
+            y,
+            color,
+        );
+    }
+
+    /// A short word centred in `rect`, for buttons.
+    fn button_text(
+        &self,
+        t: &ID2D1DCRenderTarget,
+        family: &str,
+        text: &str,
+        rect: D2D_RECT_F,
+        color: Rgba,
+    ) {
+        if let Some((layout, w, h)) = self.measure_text(
+            family,
+            text,
+            theme::SIZE_LABEL,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        ) {
+            self.draw_layout(
+                t,
+                &layout,
+                (rect.left + rect.right - w) * 0.5,
+                (rect.top + rect.bottom - h) * 0.5,
+                color,
+            );
+        }
+    }
+
+    /// How far along something is: the one bar every page uses.
+    #[allow(clippy::too_many_arguments)]
+    fn bar(
+        &self,
+        t: &ID2D1DCRenderTarget,
+        left: f32,
+        right: f32,
+        cy: f32,
+        fraction: f32,
+        tone: Rgba,
+        alpha: f32,
+    ) {
+        let half = design::slider::RAIL * 0.5;
+        let track = D2D_RECT_F {
+            left,
+            top: cy - half,
+            right,
+            bottom: cy + half,
+        };
+        self.fill_rrect(
+            t,
+            track,
+            half,
+            theme::fade(self.pal.text_hi, alpha * design::TRACK_FILL),
+        );
+        let fraction = fraction.clamp(0.0, 1.0);
+        if fraction > 0.0 {
+            // Never shorter than its own round ends.
+            let filled = ((right - left) * fraction).max(half * 2.0);
+            self.fill_rrect(
+                t,
+                D2D_RECT_F {
+                    right: left + filled,
+                    ..track
+                },
+                half,
+                theme::fade(tone, alpha),
+            );
+        }
+    }
+
+    /// The chip's text laid out within `max_w`, with its width and height.
+    fn chip_text(
+        &self,
+        family: &str,
+        app: &str,
+        max_w: f32,
+    ) -> Option<(IDWriteTextLayout, f32, f32)> {
+        let size = theme::SIZE_LABEL;
+        let format = self
+            .text
+            .format(family, size, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+            .ok()?;
+        self.text.set_ellipsis(&format);
+        let layout = self.text.layout(app, &format, max_w, size * 2.4).ok()?;
+        let (w, h) = TextEngine::measure(&layout);
+        Some((layout, w, h))
+    }
+
     fn clip(&self, t: &ID2D1DCRenderTarget, rect: D2D_RECT_F) {
         unsafe { t.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED) };
     }
@@ -684,6 +818,7 @@ impl Painter {
         }
 
         self.pal = theme::Palette::for_theme(cfg.notch.theme);
+        self.ground = theme::ground(&cfg.notch);
         // The user's finish strengths scale the theme's own values, so every
         // theme keeps its character and "1.0" is exactly the theme as shipped.
         let finish = &cfg.notch.shape;
@@ -693,6 +828,7 @@ impl Painter {
         // Each frame reports its own motion from scratch.
         self.motion.set(Motion::Still);
         self.glass.clear();
+        self.moving = None;
 
         let surface_dips = surface.dip_size();
         let generation = surface.generation();
@@ -1302,6 +1438,48 @@ impl Painter {
         drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
     }
 
+    /// Fade whatever is drawn next to nothing at both ends of `rect`, until the
+    /// matching `PopLayer`. The content itself fades, so no panel colour is
+    /// painted over glass, a tinted slab or a rounded corner.
+    fn push_edge_fade(&self, t: &ID2D1DCRenderTarget, rect: D2D_RECT_F, fade_w: f32) {
+        let edge = (fade_w / (rect.right - rect.left).max(1.0)).clamp(0.0, 0.5);
+        let stops =
+            [(0.0, 0.0), (edge, 1.0), (1.0 - edge, 1.0), (1.0, 0.0)].map(|(position, a)| {
+                D2D1_GRADIENT_STOP {
+                    position,
+                    color: theme::d2d([0.0, 0.0, 0.0, a]),
+                }
+            });
+        let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: rect.left,
+                y: rect.top,
+            },
+            endPoint: D2D_POINT_2F {
+                x: rect.right,
+                y: rect.top,
+            },
+        };
+        // Without the brush the layer still clips, so the text is only cut.
+        let brush = unsafe {
+            t.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|stops| t.CreateLinearGradientBrush(&ends, None, &stops))
+                .and_then(|brush| brush.cast())
+                .ok()
+        };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect,
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(brush),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { t.PushLayer(&params, None::<&ID2D1Layer>) };
+        drop(std::mem::ManuallyDrop::into_inner(params.opacityBrush));
+    }
+
     /// Stacked rings of decreasing alpha standing in for a real blur. Cheap,
     /// and at this radius indistinguishable from a Gaussian shadow.
     ///
@@ -1456,8 +1634,11 @@ impl Painter {
                 .notifications
                 .get_app_color(&toast.notification.app);
 
-            // App badge pill on left
-            let pill_w = 78.0;
+            // App chip on the left, as wide as its name.
+            let pill_w = self
+                .chip_text(family, app_name, 90.0)
+                // One spare pixel, or rounding makes an exact fit end in dots.
+                .map_or(78.0, |(_, w, _)| w.ceil() + 1.0 + CHIP_PAD * 2.0);
             let pill_h = 20.0;
             let pill_rect = D2D_RECT_F {
                 left: shape.left + 12.0,
@@ -1465,21 +1646,7 @@ impl Painter {
                 right: shape.left + 12.0 + pill_w,
                 bottom: cy + pill_h * 0.5,
             };
-            self.fill_rrect(t, pill_rect, 4.0, theme::fade(app_color, alpha * 0.22));
-            self.stroke_rrect(t, pill_rect, 4.0, 1.0, theme::fade(app_color, alpha * 0.6));
-
-            self.label(
-                t,
-                family,
-                &app_name.to_uppercase(),
-                theme::SIZE_LABEL - 2.0,
-                DWRITE_FONT_WEIGHT_BOLD,
-                0.5,
-                pill_w - 4.0,
-                pill_rect.left + 6.0,
-                pill_rect.top + 2.0,
-                theme::fade(app_color, alpha),
-            );
+            self.chip(t, family, app_name, pill_rect, app_color, alpha);
 
             // Title + Body text preview
             let text_x = pill_rect.right + 10.0;
@@ -1540,7 +1707,7 @@ impl Painter {
 
                 let Ok(fmt) = self.text.format(
                     crate::fonts::GEIST_MONO,
-                    theme::SIZE_PILL + 1.0,
+                    theme::SIZE_HEADING,
                     DWRITE_FONT_WEIGHT_BOLD,
                 ) else {
                     return;
@@ -1558,11 +1725,10 @@ impl Painter {
                 let mut suffix_w = 0.0;
                 let mut suffix_layout = None;
                 if !suffix.is_empty() {
-                    if let Ok(sfmt) = self.text.format(
-                        family,
-                        theme::SIZE_LABEL - 0.5,
-                        DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                    ) {
+                    if let Ok(sfmt) =
+                        self.text
+                            .format(family, theme::SIZE_LABEL, DWRITE_FONT_WEIGHT_BOLD)
+                    {
                         if let Ok(sl) = self.text.layout(&suffix, &sfmt, 60.0, shape.height()) {
                             TextEngine::set_tracking(&sl, 0.8, suffix.len() as u32);
                             suffix_w = TextEngine::measure(&sl).0 + 5.0;
@@ -1640,7 +1806,6 @@ impl Painter {
                     },
                     cfg.marquee.pill_font(theme::SIZE_PILL),
                     alpha,
-                    cfg.notch.surface,
                 );
             }
 
@@ -1752,7 +1917,14 @@ impl Painter {
                         "\u{E893}",
                     ];
                     for ((x, y, _), glyph) in buttons.into_iter().zip(glyphs) {
-                        self.glyph(t, glyph, 10.5, x, y, theme::fade(self.pal.text_hi, alpha));
+                        self.glyph(
+                            t,
+                            glyph,
+                            design::ICON_SMALL,
+                            x,
+                            y,
+                            theme::fade(self.pal.text_hi, alpha),
+                        );
                     }
                     buttons[0].0 - 14.0
                 } else {
@@ -1801,7 +1973,7 @@ impl Painter {
                     dot_r,
                     theme::fade(
                         if has_unread {
-                            [0.22, 0.74, 0.97, 1.0]
+                            cfg.notch.accent
                         } else {
                             self.pal.text_lo
                         },
@@ -1848,7 +2020,7 @@ impl Painter {
                         text = view.pill(false);
                         if let Some((_, width, _)) = self.measure_text(family, &text, size, weight)
                         {
-                            size = (size * avail / width.max(1.0)).clamp(10.5, size);
+                            size = (size * avail / width.max(1.0)).clamp(theme::SIZE_LABEL, size);
                         }
                     }
                 }
@@ -1901,7 +2073,7 @@ impl Painter {
                     .measure_text(
                         crate::fonts::GEIST_MONO,
                         "100%",
-                        14.5,
+                        theme::SIZE_HEADING,
                         DWRITE_FONT_WEIGHT_MEDIUM,
                     )
                     .map_or(0.0, |v| v.1);
@@ -1927,12 +2099,17 @@ impl Painter {
                             .unwrap_or_else(|| "\u{2014}".to_string());
                         Column {
                             label: self
-                                .measure_text(family, name, 8.0, DWRITE_FONT_WEIGHT_BOLD)
+                                .measure_text(
+                                    family,
+                                    name,
+                                    theme::SIZE_LABEL,
+                                    DWRITE_FONT_WEIGHT_BOLD,
+                                )
                                 .map(|(l, w, _)| (l, w)),
                             value: self.measure_text(
                                 crate::fonts::GEIST_MONO,
                                 &value,
-                                14.5,
+                                theme::SIZE_HEADING,
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                             ),
                             reserve,
@@ -1956,7 +2133,7 @@ impl Painter {
                             t,
                             label,
                             centre - w * 0.5,
-                            cy - 14.0,
+                            cy - 16.0,
                             theme::fade(self.pal.text_lo, alpha),
                         );
                     }
@@ -1965,7 +2142,7 @@ impl Painter {
                             t,
                             value,
                             centre - w * 0.5,
-                            cy + 4.5 - h * 0.5,
+                            cy + 6.5 - h * 0.5,
                             theme::fade(self.pal.text_hi, alpha),
                         );
                     }
@@ -2006,8 +2183,8 @@ impl Painter {
                     t,
                     family,
                     word,
-                    theme::SIZE_LABEL - 1.0,
-                    DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+                    theme::SIZE_LABEL,
+                    DWRITE_FONT_WEIGHT_BOLD,
                     theme::TRACK_LABEL,
                     inner_w * 0.5,
                     left + 14.0,
@@ -2017,7 +2194,7 @@ impl Painter {
                 if let Some((layout, w, h)) = self.measure_text(
                     crate::fonts::GEIST_MONO,
                     &view.clock(),
-                    14.5,
+                    theme::SIZE_HEADING,
                     DWRITE_FONT_WEIGHT_MEDIUM,
                 ) {
                     self.draw_layout(
@@ -2050,12 +2227,7 @@ impl Painter {
                 };
                 let left = shape.left + pad;
                 let lead_w = self
-                    .measure_text(
-                        family,
-                        &lead,
-                        theme::SIZE_LABEL,
-                        DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                    )
+                    .measure_text(family, &lead, theme::SIZE_LABEL, DWRITE_FONT_WEIGHT_BOLD)
                     .map(|(_, w, _)| w)
                     .unwrap_or(30.0);
                 self.label(
@@ -2063,18 +2235,18 @@ impl Painter {
                     family,
                     &lead,
                     theme::SIZE_LABEL,
-                    DWRITE_FONT_WEIGHT_EXTRA_BOLD,
+                    DWRITE_FONT_WEIGHT_BOLD,
                     0.0,
                     inner_w,
                     left,
                     cy - 7.0,
-                    theme::fade(tone, alpha),
+                    theme::fade(self.tint(tone), alpha),
                 );
                 self.label(
                     t,
                     family,
                     &title,
-                    theme::SIZE_PILL - 1.0,
+                    theme::SIZE_PILL,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     0.0,
                     (inner_w - lead_w - 10.0).max(10.0),
@@ -2091,11 +2263,11 @@ impl Painter {
                     let on = states.get(toggle).unwrap_or(false);
                     let x = shape.left + pad + step * (i as f32 + 0.5);
                     let color = if on {
-                        theme::fade(cfg.notch.accent, alpha)
+                        theme::fade(self.tint(cfg.notch.accent), alpha)
                     } else {
                         theme::fade(self.pal.text_lo, alpha)
                     };
-                    self.glyph(t, toggle.glyph(on), 13.0, x, cy, color);
+                    self.glyph(t, toggle.glyph(on), design::ICON, x, cy, color);
                 }
             }
             SlideKind::Shelf => {
@@ -2103,10 +2275,10 @@ impl Painter {
                 self.glyph(
                     t,
                     "\u{E718}",
-                    11.0,
+                    design::ICON_SMALL,
                     shape.left + pad + 6.0,
                     cy,
-                    theme::fade(cfg.notch.accent, alpha),
+                    theme::fade(self.tint(cfg.notch.accent), alpha),
                 );
                 let text = match count {
                     0 => "Shelf".to_owned(),
@@ -2130,10 +2302,10 @@ impl Painter {
                 self.glyph(
                     t,
                     "\u{E77F}",
-                    11.0,
+                    design::ICON_SMALL,
                     shape.left + pad + 6.0,
                     cy,
-                    theme::fade(cfg.notch.accent, alpha),
+                    theme::fade(self.tint(cfg.notch.accent), alpha),
                 );
                 let text = if !cfg.notch.clipboard.enabled {
                     "Clipboard off".to_owned()
@@ -2368,7 +2540,7 @@ impl Painter {
             if let Some((layout, w, h)) = self.measure_text(
                 crate::fonts::GEIST_MONO,
                 &text,
-                12.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_MEDIUM,
             ) {
                 self.draw_layout(
@@ -2524,7 +2696,7 @@ impl Painter {
     ) {
         let Ok(fmt) = self
             .text
-            .format(self.icon_family, size, DWRITE_FONT_WEIGHT_MEDIUM)
+            .format(self.text.icons, size, DWRITE_FONT_WEIGHT_MEDIUM)
         else {
             return;
         };
@@ -2571,17 +2743,14 @@ impl Painter {
         } else {
             view.phase.label().to_owned()
         };
-        self.label(
+        self.heading(
             t,
             family,
             &heading,
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body.right - body.left,
             body.left,
-            body.top + 2.0,
-            theme::fade(tone, alpha),
+            body.top,
+            body.right - body.left,
+            theme::fade(self.tint(tone), alpha),
         );
 
         // The countdown, centred and big, between the heading and buttons.
@@ -2607,19 +2776,15 @@ impl Painter {
 
         // Progress through the phase.
         let bar_w = ((body.right - body.left) * 0.62).min(320.0);
-        let bar_y = clock_mid + theme::SIZE_CLOCK * 0.5 + 6.0;
-        let bar = D2D_RECT_F {
-            left: cx - bar_w * 0.5,
-            top: bar_y,
-            right: cx + bar_w * 0.5,
-            bottom: bar_y + 4.0,
-        };
-        self.fill_rrect(t, bar, 2.0, theme::fade(self.pal.text_hi, alpha * 0.32));
-        let done = D2D_RECT_F {
-            right: bar.left + bar_w * view.progress().clamp(0.0, 1.0),
-            ..bar
-        };
-        self.fill_rrect(t, done, 2.0, theme::fade(tone, alpha));
+        self.bar(
+            t,
+            cx - bar_w * 0.5,
+            cx + bar_w * 0.5,
+            clock_mid + theme::SIZE_CLOCK * 0.5 + 8.0,
+            view.progress(),
+            tone,
+            alpha,
+        );
 
         // Reset / start-pause / skip.
         let glyphs = [
@@ -2636,11 +2801,16 @@ impl Painter {
             };
             self.dot(t, bx, by, r, fill);
             let ink = if main {
-                [0.04, 0.04, 0.06, alpha]
+                theme::fade(design::ink_on(tone), alpha)
             } else {
                 theme::fade(self.pal.text_hi, alpha * 0.82)
             };
-            self.glyph(t, g, if main { 13.0 } else { 11.0 }, bx, by, ink);
+            let size = if main {
+                design::ICON
+            } else {
+                design::ICON_SMALL
+            };
+            self.glyph(t, g, size, bx, by, ink);
         }
     }
 
@@ -2676,23 +2846,20 @@ impl Painter {
                 ),
                 Status::Ready => ("ALL CLEAR", "Nothing on your calendar this week."),
             };
-            self.label(
+            self.heading(
                 t,
                 family,
                 head,
-                theme::SIZE_LABEL,
-                DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                theme::TRACK_LABEL,
-                width,
                 body.left,
-                body.top + 2.0,
+                body.top,
+                width,
                 theme::fade(self.pal.text_lo, alpha),
             );
             self.paragraph(
                 t,
                 family,
                 line,
-                theme::SIZE_BODY + 1.0,
+                theme::SIZE_HEADING,
                 width,
                 body.left,
                 body.top + 22.0,
@@ -2713,24 +2880,21 @@ impl Painter {
             format!("IN {}", span_text(next.start - now).to_uppercase())
         };
         let tone = if live { BREAK_GREEN } else { cfg.notch.accent };
-        self.label(
+        self.heading(
             t,
             family,
             &when,
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            width,
             body.left,
-            body.top + 2.0,
-            theme::fade(tone, alpha),
+            body.top,
+            width,
+            theme::fade(self.tint(tone), alpha),
         );
 
         let title_h = self.label(
             t,
             family,
             &next.title,
-            theme::SIZE_LEAD + 2.0,
+            theme::SIZE_LEAD,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             0.0,
             width,
@@ -2747,7 +2911,7 @@ impl Painter {
             t,
             family,
             &detail,
-            theme::SIZE_BODY - 1.0,
+            theme::SIZE_BODY,
             DWRITE_FONT_WEIGHT_MEDIUM,
             0.0,
             width,
@@ -2788,21 +2952,21 @@ impl Painter {
             let time_w = 118.0;
             self.label(
                 t,
-                crate::fonts::GEIST_MONO,
+                family,
                 &time,
-                theme::SIZE_BODY - 2.0,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 0.0,
                 time_w,
                 body.left,
-                y + 1.0,
+                y + 1.5,
                 theme::fade(self.pal.text_lo, alpha),
             );
             self.label(
                 t,
                 family,
                 &ev.title,
-                theme::SIZE_BODY - 1.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 0.0,
                 width - time_w,
@@ -2824,16 +2988,13 @@ impl Painter {
         use crate::notch::toggles::{self, Toggle};
         let family = &cfg.notch.font_family;
         let states = toggles::states();
-        self.label(
+        self.heading(
             t,
             family,
             "QUICK TOGGLES",
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body.right - body.left,
             body.left,
-            body.top + 2.0,
+            body.top,
+            body.right - body.left,
             theme::fade(self.pal.text_lo, alpha),
         );
 
@@ -2841,49 +3002,34 @@ impl Painter {
         for (toggle, tile) in Toggle::ALL.into_iter().zip(tiles) {
             let state = states.get(toggle);
             let on = state.unwrap_or(false);
-            if on {
-                self.fill_rrect(t, tile, 14.0, theme::fade(cfg.notch.accent, alpha * 0.92));
+            // On is a tint of the accent, the same as a Control Center card.
+            let fill = if on {
+                theme::fade(cfg.notch.accent, alpha * 0.28)
             } else {
-                self.fill_rrect(t, tile, 14.0, theme::fade(self.pal.text_hi, alpha * 0.26));
-                self.stroke_rrect(
-                    t,
-                    tile,
-                    14.0,
-                    1.0,
-                    theme::fade(self.pal.text_hi, alpha * 0.34),
-                );
-            }
-            let ink = if on {
-                [0.04, 0.04, 0.06, alpha]
-            } else {
-                theme::fade(self.pal.text_hi, alpha)
+                theme::fade(self.pal.text_hi, alpha * design::CARD_FILL)
             };
-            let sub = if on {
-                [0.04, 0.04, 0.06, alpha * 0.68]
-            } else {
-                theme::fade(self.pal.text_lo, alpha)
-            };
+            self.fill_rrect(t, tile, design::CARD, fill);
             self.glyph(
                 t,
                 toggle.glyph(on),
-                17.0,
-                tile.left + 23.0,
-                tile.top + 23.0,
-                ink,
+                design::ICON,
+                tile.left + 22.0,
+                tile.top + 24.0,
+                theme::fade(self.pal.text_hi, alpha),
             );
             let text_y = tile.bottom - 38.0;
-            let text_w = tile.right - tile.left - 20.0;
+            let text_w = tile.right - tile.left - 24.0;
             self.label(
                 t,
                 family,
                 toggle.label(),
-                theme::SIZE_BODY - 1.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 0.0,
                 text_w,
-                tile.left + 12.0,
-                text_y,
-                ink,
+                tile.left + 14.0,
+                text_y - 1.0,
+                theme::fade(self.pal.text_hi, alpha),
             );
             let word = match (toggle, state) {
                 (_, None) => "Unavailable",
@@ -2899,9 +3045,9 @@ impl Painter {
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 0.0,
                 text_w,
-                tile.left + 12.0,
+                tile.left + 14.0,
                 text_y + 17.0,
-                sub,
+                theme::fade(self.pal.text_mid, alpha),
             );
         }
     }
@@ -2944,7 +3090,6 @@ impl Painter {
         }
         let hi = theme::fade(self.pal.text_hi, alpha);
         let mid = theme::fade(self.pal.text_mid, alpha);
-        let accent = theme::fade(cfg.notch.accent, alpha);
         self.clip(t, body);
         if view.disabled {
             let y = body.top + (h - 52.0) * 0.5;
@@ -3000,11 +3145,15 @@ impl Painter {
             let y = body.top + if *i >= 2 { height } else { 0.0 };
             let tight = height < 106.0;
             let small = height < 63.0;
-            let title_size = if tight { 13.0 } else { theme::SIZE_LEAD };
-            let value_size = if tight || width < 165.0 {
-                12.0
+            let title_size = if tight {
+                theme::SIZE_BODY
             } else {
-                theme::SIZE_LEAD
+                theme::SIZE_HEADING
+            };
+            let value_size = if tight || width < 165.0 {
+                theme::SIZE_BODY
+            } else {
+                theme::SIZE_HEADING
             };
             let top = y + ((height - 158.0) * 0.5).max(0.0);
             let header = self
@@ -3022,7 +3171,7 @@ impl Painter {
                 top,
                 hi,
             );
-            let hint_size = theme::SIZE_LABEL + 0.5;
+            let hint_size = theme::SIZE_LABEL;
             let hint = |s: &str| {
                 self.measure_text(family, s, hint_size, DWRITE_FONT_WEIGHT_MEDIUM)
                     .map_or(0.0, |r| r.1 + 2.0)
@@ -3053,7 +3202,7 @@ impl Painter {
                     t,
                     family,
                     &summary,
-                    11.0,
+                    theme::SIZE_LABEL,
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     0.0,
                     width,
@@ -3078,7 +3227,7 @@ impl Painter {
                     )
                     .map_or(0.0, |r| r.1 + 2.0);
                 let label_size = if tight || width < 165.0 {
-                    11.5
+                    theme::SIZE_LABEL
                 } else {
                     theme::SIZE_BODY
                 };
@@ -3129,32 +3278,22 @@ impl Painter {
                             mid,
                         );
                     }
-                    let bar_y = row_y + value_size + if tight { 4.0 } else { 9.0 };
-                    let track = D2D_RECT_F {
-                        left: x,
-                        right: x + width,
-                        top: bar_y,
-                        bottom: bar_y + if tight { 2.0 } else { 4.0 },
-                    };
-                    self.fill_rrect(t, track, 2.0, theme::fade(self.pal.well, alpha * 2.4));
                     let color = if percent >= 90.0 {
-                        theme::fade([0.94, 0.27, 0.27, 1.0], alpha)
+                        self.tint(design::DANGER)
                     } else if percent >= 70.0 {
-                        theme::fade([1.0, 0.65, 0.0, 1.0], alpha)
+                        self.tint(design::WARNING)
                     } else {
-                        accent
+                        cfg.notch.accent
                     };
-                    if percent > 0.0 {
-                        self.fill_rrect(
-                            t,
-                            D2D_RECT_F {
-                                right: x + width * (percent / 100.0).min(1.0),
-                                ..track
-                            },
-                            2.0,
-                            color,
-                        );
-                    }
+                    self.bar(
+                        t,
+                        x,
+                        x + width,
+                        row_y + value_size + if tight { 6.0 } else { 12.0 },
+                        percent / 100.0,
+                        color,
+                        alpha,
+                    );
                 }
             }
             if show_footer {
@@ -3187,167 +3326,109 @@ impl Painter {
         let body_width = (body.right - body.left).max(1.0);
         let body_height = (body.bottom - body.top).max(1.0);
         let compact = body_width < 430.0 || body_height < 138.0;
+        let quiet = theme::fade(self.pal.text_lo, alpha);
 
-        self.label(
+        self.heading(
             t,
             family,
             "YOUR PC",
-            theme::SIZE_LABEL - 0.5,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body_width * 0.55,
             body.left,
             body.top,
-            theme::fade(self.pal.text_lo, alpha),
-        );
-        self.label(
-            t,
-            family,
-            "Whole-system overview",
-            if compact { 11.0 } else { 13.0 },
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            0.0,
-            body_width * 0.62,
-            body.left,
-            body.top + 14.0,
-            theme::fade(self.pal.text_hi, alpha),
-        );
-
-        let live_x = (body.right - 62.0).max(body.left + body_width * 0.72);
-        self.dot(
-            t,
-            live_x + 2.0,
-            body.top + 7.0,
-            2.0,
-            theme::fade(cfg.notch.accent, alpha * 0.82),
-        );
-        self.label(
-            t,
-            family,
-            "LIVE · 1 SEC",
-            8.5,
-            DWRITE_FONT_WEIGHT_BOLD,
-            0.55,
-            52.0,
-            live_x + 8.0,
-            body.top + 2.0,
-            theme::fade(self.pal.text_lo, alpha),
+            body_width * 0.55,
+            quiet,
         );
 
         let metrics = [
             ("CPU", stats.cpu_pct, "All processors"),
             ("RAM", stats.ram_pct, "Physical memory"),
-            ("GPU", stats.gpu_pct, "Busiest physical engine"),
+            ("GPU", stats.gpu_pct, "Busiest engine"),
         ];
-        let column_width = body_width / 3.0;
-        let metrics_top = body.top + if compact { 39.0 } else { 42.0 };
-        let footer_height = 23.0;
-        let metrics_bottom = (body.bottom - footer_height).max(metrics_top + 34.0);
-        let number_size = if compact { 23.0 } else { 31.0 };
+        // Three equal columns with a rule between them. The outer edges line
+        // up with the heading and the footer.
+        let gutter = if compact { 10.0 } else { 18.0 };
+        let column_width = (body_width - gutter * 4.0) / 3.0;
+        let top = body.top + 26.0;
+        let bottom = body.bottom - 24.0;
+        let number_size = if compact {
+            theme::SIZE_LEAD
+        } else {
+            design::NUMBER
+        };
+        let line = theme::SIZE_LABEL * 1.4;
 
         for (index, (name, value, description)) in metrics.into_iter().enumerate() {
-            let left = body.left + index as f32 * column_width;
-            let inset = if compact { 5.0 } else { 11.0 };
-            let content_width = (column_width - inset * 2.0).max(1.0);
+            let left = body.left + index as f32 * (column_width + gutter * 2.0);
             self.label(
                 t,
                 family,
                 name,
-                theme::SIZE_LABEL - 1.0,
-                DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                theme::TRACK_LABEL * 0.75,
-                content_width,
-                left + inset,
-                metrics_top,
-                theme::fade(self.pal.text_lo, alpha),
+                theme::SIZE_LABEL,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                0.0,
+                column_width,
+                left,
+                top,
+                quiet,
             );
-
             let value_text = value
                 .map(|pct| format!("{:.0}%", pct.clamp(0.0, 100.0)))
-                .unwrap_or_else(|| "—".to_string());
-            if let Ok(format) = self.text.format(
+                .unwrap_or_else(|| "\u{2014}".to_string());
+            let mut y = top + line;
+            y += self.label(
+                t,
                 crate::fonts::GEIST_MONO,
+                &value_text,
                 number_size,
                 DWRITE_FONT_WEIGHT_MEDIUM,
-            ) {
-                self.text.set_ellipsis(&format);
-                if let Ok(layout) =
-                    self.text
-                        .layout(&value_text, &format, content_width, number_size * 1.5)
-                {
-                    let (_, height) = TextEngine::measure(&layout);
-                    self.draw_layout(
-                        t,
-                        &layout,
-                        left + inset,
-                        metrics_top + 13.0 + (number_size * 1.1 - height).max(0.0) * 0.5,
-                        theme::fade(self.pal.text_hi, alpha),
-                    );
-                }
-            }
-
-            self.label(
-                t,
-                family,
-                description,
-                if compact { 8.5 } else { 10.0 },
-                DWRITE_FONT_WEIGHT_MEDIUM,
                 0.0,
-                content_width,
-                left + inset,
-                metrics_top + if compact { 43.0 } else { 51.0 },
-                theme::fade(self.pal.text_mid, alpha),
+                column_width,
+                left,
+                y,
+                theme::fade(self.pal.text_hi, alpha),
             );
-
-            if let Some(pct) = value {
-                let bar_y = metrics_bottom - 7.0;
-                let track = D2D_RECT_F {
-                    left: left + inset,
-                    top: bar_y,
-                    right: left + column_width - inset,
-                    bottom: bar_y + 2.0,
-                };
-                self.fill_rrect(t, track, 1.0, theme::fade(self.pal.rule, alpha));
-                self.fill_rrect(
+            let bar_y = bottom - 10.0;
+            // A short panel keeps the reading and its bar, and drops the words.
+            if y + line + 4.0 < bar_y {
+                self.label(
                     t,
-                    D2D_RECT_F {
-                        right: track.left
-                            + (track.right - track.left) * (pct / 100.0).clamp(0.0, 1.0),
-                        ..track
-                    },
-                    1.0,
-                    theme::fade(cfg.notch.accent, alpha),
+                    family,
+                    description,
+                    theme::SIZE_LABEL,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
+                    column_width,
+                    left,
+                    y,
+                    theme::fade(self.pal.text_mid, alpha),
                 );
             }
-
+            if let Some(pct) = value {
+                self.bar(
+                    t,
+                    left,
+                    left + column_width,
+                    bar_y,
+                    pct / 100.0,
+                    cfg.notch.accent,
+                    alpha,
+                );
+            }
             if index < 2 {
-                let x = body.left + (index + 1) as f32 * column_width;
+                let x = left + column_width + gutter;
                 self.fill_rrect(
                     t,
                     D2D_RECT_F {
-                        left: x,
-                        top: metrics_top + 2.0,
-                        right: x + 1.0,
-                        bottom: metrics_bottom - 3.0,
+                        left: x - 0.5,
+                        top: top + 2.0,
+                        right: x + 0.5,
+                        bottom: bar_y + 2.0,
                     },
                     0.5,
-                    theme::fade(self.pal.rule, alpha * 0.95),
+                    theme::fade(self.pal.rule, alpha),
                 );
             }
         }
 
-        let footer_y = body.bottom - 21.0;
-        self.fill_rrect(
-            t,
-            D2D_RECT_F {
-                left: body.left,
-                top: footer_y - 3.0,
-                right: body.right,
-                bottom: footer_y - 2.0,
-            },
-            0.5,
-            theme::fade(self.pal.rule, alpha),
-        );
         let memory = if stats.ram_total > 0 {
             format!(
                 "RAM {} / {}",
@@ -3355,19 +3436,18 @@ impl Painter {
                 crate::stats::format_bytes(stats.ram_total)
             )
         } else {
-            "RAM —".to_string()
+            "RAM \u{2014}".to_string()
         };
-        let footer = format!("{memory}   ·   {}", stats.power_value());
         self.label(
             t,
-            crate::fonts::GEIST_MONO,
-            &footer,
-            if body_width < 390.0 { 8.2 } else { 9.2 },
+            family,
+            &format!("{memory}  \u{00B7}  {}", stats.power_value()),
+            theme::SIZE_LABEL,
             DWRITE_FONT_WEIGHT_MEDIUM,
             0.0,
             body_width,
             body.left,
-            footer_y,
+            body.bottom - line,
             theme::fade(self.pal.text_mid, alpha),
         );
     }
@@ -3389,60 +3469,42 @@ impl Painter {
             if let Some(item) = store.items.iter().find(|i| i.id == sel_id) {
                 // Header: Back Button + App Badge
                 let back_rect = crate::notch::geom::notification_back_button(body);
-                self.fill_rrect(t, back_rect, 4.0, theme::fade(self.pal.well, alpha * 0.9));
-                self.stroke_rrect(
+                self.fill_rrect(
                     t,
                     back_rect,
-                    4.0,
-                    1.0,
-                    theme::fade(self.pal.rule, alpha * 0.8),
+                    design::CHIP,
+                    theme::fade(self.pal.text_hi, alpha * design::CARD_FILL),
                 );
-                self.label(
+                self.button_text(
                     t,
                     family,
-                    "← Back",
-                    theme::SIZE_LABEL - 0.5,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    0.0,
-                    50.0,
-                    back_rect.left + 8.0,
-                    back_rect.top + 2.0,
+                    "\u{2190} Back",
+                    back_rect,
                     theme::fade(self.pal.text_hi, alpha),
                 );
 
                 let app_color = cfg.notch.notifications.get_app_color(&item.app);
+                let chip_w = self
+                    .chip_text(family, &item.app, 120.0)
+                    .map_or(84.0, |(_, w, _)| w.ceil() + 1.0 + CHIP_PAD * 2.0);
                 let app_pill = D2D_RECT_F {
-                    left: back_rect.right + 10.0,
-                    top: body.top - 2.0,
-                    right: back_rect.right + 94.0,
-                    bottom: body.top + 18.0,
+                    left: back_rect.right + 8.0,
+                    right: back_rect.right + 8.0 + chip_w,
+                    ..back_rect
                 };
-                self.fill_rrect(t, app_pill, 4.0, theme::fade(app_color, alpha * 0.22));
-                self.stroke_rrect(t, app_pill, 4.0, 1.0, theme::fade(app_color, alpha * 0.6));
-                self.label(
-                    t,
-                    family,
-                    &item.app.to_uppercase(),
-                    theme::SIZE_LABEL - 2.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    0.5,
-                    78.0,
-                    app_pill.left + 6.0,
-                    app_pill.top + 1.0,
-                    theme::fade(app_color, alpha),
-                );
+                self.chip(t, family, &item.app, app_pill, app_color, alpha);
 
                 self.label(
                     t,
                     family,
                     &item.time_str,
-                    theme::SIZE_LABEL - 1.0,
+                    theme::SIZE_LABEL,
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     0.0,
                     80.0,
-                    app_pill.right + 12.0,
-                    body.top + 1.0,
-                    theme::fade(self.pal.text_lo, alpha * 0.8),
+                    app_pill.right + 10.0,
+                    body.top,
+                    theme::fade(self.pal.text_lo, alpha),
                 );
 
                 // Notification Title
@@ -3450,8 +3512,8 @@ impl Painter {
                     t,
                     family,
                     &item.title,
-                    theme::SIZE_LEAD - 1.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
+                    theme::SIZE_HEADING,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     0.0,
                     body.right - body.left,
                     body.left,
@@ -3469,15 +3531,8 @@ impl Painter {
                 self.fill_rrect(
                     t,
                     content_rect,
-                    8.0,
-                    theme::fade(self.pal.well, alpha * 0.75),
-                );
-                self.stroke_rrect(
-                    t,
-                    content_rect,
-                    8.0,
-                    1.0,
-                    theme::fade(self.pal.rule, alpha * 0.5),
+                    design::CONTROL,
+                    theme::fade(self.pal.well, alpha),
                 );
 
                 let Ok(fmt) = self
@@ -3500,73 +3555,48 @@ impl Painter {
 
                 // Dismiss Button at bottom
                 let dismiss_rect = crate::notch::geom::notification_dismiss_button(body);
-                self.fill_rrect(t, dismiss_rect, 5.0, theme::fade(app_color, alpha * 0.18));
-                self.stroke_rrect(
+                self.fill_rrect(
                     t,
                     dismiss_rect,
-                    5.0,
-                    1.0,
-                    theme::fade(app_color, alpha * 0.5),
+                    design::CHIP,
+                    theme::fade(self.pal.text_hi, alpha * design::CARD_FILL),
                 );
-                self.label(
+                self.button_text(
                     t,
                     family,
                     "Dismiss",
-                    theme::SIZE_LABEL,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    0.0,
-                    60.0,
-                    dismiss_rect.left + 12.0,
-                    dismiss_rect.top + 3.0,
-                    theme::fade(app_color, alpha),
+                    dismiss_rect,
+                    theme::fade(self.pal.text_hi, alpha),
                 );
                 return;
             }
         }
 
-        // Header: "NOTIFICATIONS" and "Clear All"
-        self.dot(
-            t,
-            body.left + 3.0,
-            body.top + 6.0,
-            3.0,
-            theme::fade([0.22, 0.74, 0.97, 1.0], alpha * self.pulse(state)),
-        );
-
         let unread = store.unread_count();
-        let heading = if unread > 0 {
-            format!("NOTIFICATIONS  ·  {} NEW", unread)
+        let (heading, tone) = if unread > 0 {
+            (
+                format!("NOTIFICATIONS  \u{00B7}  {unread} NEW"),
+                self.tint(cfg.notch.accent),
+            )
         } else {
-            "NOTIFICATIONS".to_string()
+            ("NOTIFICATIONS".to_string(), self.pal.text_lo)
         };
-
-        self.label(
+        self.heading(
             t,
             family,
             &heading,
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
+            body.left,
+            body.top,
             body.right - body.left - 100.0,
-            body.left + 14.0,
-            body.top + 1.0,
-            theme::fade([0.22, 0.74, 0.97, 1.0], alpha),
+            theme::fade(tone, alpha),
         );
-
-        // "Clear all" button in header
         if !store.items.is_empty() {
-            let clr_rect = crate::notch::geom::notification_clear_button(body);
-            self.label(
+            self.button_text(
                 t,
                 family,
                 "Clear all",
-                theme::SIZE_LABEL - 0.5,
-                DWRITE_FONT_WEIGHT_BOLD,
-                0.2,
-                64.0,
-                clr_rect.left,
-                clr_rect.top + 2.0,
-                theme::fade(self.pal.text_lo, alpha * 0.9),
+                crate::notch::geom::notification_clear_button(body),
+                theme::fade(self.pal.text_mid, alpha),
             );
         }
 
@@ -3575,55 +3605,25 @@ impl Painter {
         if store.items.is_empty() {
             // Empty state
             let center_y = (list_top + body.bottom) * 0.5;
-            let cx = (body.left + body.right) * 0.5;
-
-            // Soft empty badge
-            self.dot(
-                t,
-                cx,
-                center_y - 14.0,
-                14.0,
-                theme::fade(self.pal.well, alpha),
-            );
-            self.ring(
-                t,
-                cx,
-                center_y - 14.0,
-                14.0,
-                1.2,
-                theme::fade(self.pal.rule, alpha),
-            );
-            self.dot(
-                t,
-                cx,
-                center_y - 14.0,
-                3.5,
-                theme::fade([0.22, 0.74, 0.97, 1.0], alpha),
-            );
-
-            self.label(
+            self.centred_label(
                 t,
                 family,
                 "All caught up",
-                theme::SIZE_LEAD - 2.0,
-                DWRITE_FONT_WEIGHT_BOLD,
-                0.0,
-                body.right - body.left,
-                cx - 45.0,
-                center_y + 4.0,
+                theme::SIZE_HEADING,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                body,
+                center_y - 22.0,
                 theme::fade(self.pal.text_hi, alpha),
             );
-            self.label(
+            self.centred_label(
                 t,
                 family,
-                "Notifications from Antigravity, Codex, Claude & allowed apps will appear here",
+                "New notifications from the apps you allow show up here.",
                 theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                0.0,
-                body.right - body.left - 40.0,
-                body.left + 20.0,
-                center_y + 24.0,
-                theme::fade(self.pal.text_lo, alpha * 0.8),
+                body,
+                center_y + 2.0,
+                theme::fade(self.pal.text_lo, alpha),
             );
         } else {
             // Shared responsive row geometry keeps all four recent entries
@@ -3634,93 +3634,98 @@ impl Painter {
                 let item_rect = crate::notch::geom::notification_item_rect(body, i);
                 let item_h = item_rect.bottom - item_rect.top;
 
-                // Card background well
-                self.fill_rrect(t, item_rect, 8.0, theme::fade(self.pal.well, alpha * 0.75));
-                self.stroke_rrect(
+                self.fill_rrect(
                     t,
                     item_rect,
-                    8.0,
-                    1.0,
-                    theme::fade(self.pal.rule, alpha * 0.6),
+                    design::CONTROL,
+                    theme::fade(self.pal.well, alpha),
                 );
+                let cy = (item_rect.top + item_rect.bottom) * 0.5;
 
-                // App pill badge
                 let app_color = cfg.notch.notifications.get_app_color(&item.app);
-
                 let pill_rect = D2D_RECT_F {
-                    left: item_rect.left + 8.0,
-                    top: item_rect.top + ((item_h - 14.0) * 0.5).max(1.0),
-                    right: item_rect.left + 82.0,
-                    bottom: item_rect.top + ((item_h - 14.0) * 0.5).max(1.0) + 14.0,
+                    left: item_rect.left + 16.0,
+                    top: cy - 9.0,
+                    right: item_rect.left + 96.0,
+                    bottom: cy + 9.0,
                 };
-                self.fill_rrect(t, pill_rect, 4.0, theme::fade(app_color, alpha * 0.18));
-                self.stroke_rrect(t, pill_rect, 4.0, 1.0, theme::fade(app_color, alpha * 0.5));
+                self.chip(t, family, &item.app, pill_rect, app_color, alpha);
+                if !item.read {
+                    self.dot(
+                        t,
+                        item_rect.left + 8.0,
+                        cy,
+                        2.0,
+                        theme::fade(cfg.notch.accent, alpha),
+                    );
+                }
 
-                self.label(
-                    t,
+                let mut text_right = item_rect.right - 12.0;
+                if let Some((layout, w, h)) = self.measure_text(
                     family,
-                    &item.app.to_uppercase(),
-                    theme::SIZE_LABEL - 2.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    0.5,
-                    70.0,
-                    pill_rect.left + 6.0,
-                    pill_rect.top + 1.0,
-                    theme::fade(app_color, alpha),
-                );
-
-                // Time string
-                self.label(
-                    t,
-                    crate::fonts::GEIST_MONO,
                     &item.time_str,
-                    9.0,
+                    theme::SIZE_LABEL,
                     DWRITE_FONT_WEIGHT_MEDIUM,
-                    0.0,
-                    64.0,
-                    item_rect.right - 64.0,
-                    item_rect.top + (item_h - 11.0) * 0.5,
-                    theme::fade(self.pal.text_lo, alpha * 0.7),
-                );
+                ) {
+                    self.draw_layout(
+                        t,
+                        &layout,
+                        text_right - w,
+                        cy - h * 0.5,
+                        theme::fade(self.pal.text_lo, alpha),
+                    );
+                    text_right -= w + 12.0;
+                }
 
-                // Notification Title
-                let text_left = item_rect.left + 90.0;
-                let text_width = (item_rect.right - text_left - 70.0).max(20.0);
+                let left = pill_rect.right + 10.0;
+                let width = (text_right - left).max(20.0);
+                let two_lines = item_h >= 38.0 && !item.body.trim().is_empty();
+                let line = theme::SIZE_BODY * 1.3;
+                let title_y = if two_lines {
+                    cy - line
+                } else {
+                    cy - line * 0.5
+                };
+                let title_w = self
+                    .measure_text(
+                        family,
+                        &item.title,
+                        theme::SIZE_BODY,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    )
+                    .map_or(width, |(_, w, _)| w.ceil() + 1.0)
+                    .min(width);
                 self.label(
                     t,
                     family,
                     &item.title,
-                    theme::SIZE_LABEL,
-                    DWRITE_FONT_WEIGHT_BOLD,
+                    theme::SIZE_BODY,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     0.0,
-                    text_width,
-                    text_left,
-                    item_rect.top + 3.5,
+                    title_w,
+                    left,
+                    title_y,
                     theme::fade(self.pal.text_hi, alpha),
                 );
-
-                // Notification Body text
-                self.label(
-                    t,
-                    family,
-                    &item.body,
-                    9.5,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    0.0,
-                    text_width,
-                    text_left,
-                    item_rect.top + item_h - 12.0,
-                    theme::fade(self.pal.text_mid, alpha * 0.9),
-                );
-
-                if !item.read {
-                    // Glowing unread cyan dot
-                    self.dot(
+                // A tall row puts the message under the title; a short one
+                // runs it on after the title, when there is room to say much.
+                let (body_x, body_y, body_w) = if two_lines {
+                    (left, cy + 1.0, width)
+                } else {
+                    (left + title_w + 8.0, title_y, width - title_w - 8.0)
+                };
+                if body_w >= 40.0 {
+                    self.label(
                         t,
-                        item_rect.left + 4.0,
-                        item_rect.top + 4.0,
-                        2.5,
-                        theme::fade([0.22, 0.74, 0.97, 1.0], alpha),
+                        family,
+                        &item.body,
+                        theme::SIZE_BODY,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        0.0,
+                        body_w,
+                        body_x,
+                        body_y,
+                        theme::fade(self.pal.text_mid, alpha),
                     );
                 }
             }
@@ -3747,23 +3752,13 @@ impl Painter {
             cfg.status.heading.trim()
         };
 
-        self.dot(
-            t,
-            body.left + 3.0,
-            body.top + 6.0,
-            3.0,
-            theme::fade(cfg.notch.accent, alpha * self.pulse(state)),
-        );
-        self.label(
+        self.heading(
             t,
             family,
             heading,
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            left_w - 16.0,
-            body.left + 14.0,
+            body.left,
             body.top,
+            left_w,
             theme::fade(self.pal.text_lo, alpha),
         );
 
@@ -3826,13 +3821,13 @@ impl Painter {
                 t,
                 family,
                 hint,
-                theme::SIZE_LABEL - 1.0,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_BOLD,
                 theme::TRACK_LABEL,
                 left_w,
                 body.left,
-                body.bottom - 11.0,
-                theme::fade(self.pal.text_lo, hint_alpha * 0.85),
+                body.bottom - 14.0,
+                theme::fade(self.pal.text_lo, hint_alpha),
             );
         }
 
@@ -3849,16 +3844,13 @@ impl Painter {
         let rx = split + 20.0;
         let rw = (body.right - rx).max(40.0);
 
-        self.label(
+        self.heading(
             t,
             family,
             "ON DECK",
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            rw - 30.0,
             rx,
             body.top,
+            rw - 30.0,
             theme::fade(self.pal.text_lo, alpha),
         );
         // Add a task: a round + in the accent, at the end of the heading.
@@ -3890,14 +3882,14 @@ impl Painter {
                     theme::fade(cfg.notch.accent, alpha * 0.9),
                 );
             } else {
-                self.dot(
+                self.ring(
                     t,
                     rx + 4.0,
                     cy,
-                    4.0,
-                    theme::fade(self.pal.well, alpha * 3.0),
+                    3.6,
+                    1.2,
+                    theme::fade(self.pal.text_lo, alpha),
                 );
-                self.dot(t, rx + 4.0, cy, 2.4, theme::fade(cfg.notch.surface, alpha));
             }
 
             let color = if item.done {
@@ -3933,7 +3925,7 @@ impl Painter {
                 t,
                 family,
                 "+",
-                theme::SIZE_BODY + 2.0,
+                theme::SIZE_HEADING,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 0.0,
                 12.0,
@@ -3984,12 +3976,12 @@ impl Painter {
         }
 
         if list.overflow > 0 && !state.adding_item() {
-            let y = list.add.map(|r| r.top + 3.0).unwrap_or(body.bottom - 11.0);
+            let y = list.add.map(|r| r.top + 3.0).unwrap_or(body.bottom - 14.0);
             self.label(
                 t,
                 family,
                 &format!("+{} MORE", list.overflow),
-                theme::SIZE_LABEL - 1.0,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_BOLD,
                 theme::TRACK_LABEL,
                 rw,
@@ -3999,7 +3991,7 @@ impl Painter {
                     rx + 16.0
                 },
                 y,
-                theme::fade(self.pal.text_lo, alpha * 0.85),
+                theme::fade(self.pal.text_lo, alpha),
             );
         }
     }
@@ -4018,6 +4010,9 @@ impl Painter {
         // --- oversized time -------------------------------------------------
         let mut time_w = 0.0;
         let mut time_h = theme::SIZE_CLOCK;
+        // The time and the rail beside it are both centred on this line.
+        let mid = (body.top + body.bottom) * 0.5;
+        let mut time_top = mid - time_h * 0.5;
         if let Ok(fmt) = self.text.format(
             crate::fonts::GEIST_MONO,
             theme::SIZE_CLOCK,
@@ -4030,32 +4025,30 @@ impl Painter {
                 let (w, h) = TextEngine::measure(&layout);
                 time_w = w;
                 time_h = h;
-                // Optically centred: big numerals carry more weight below the
-                // x-height, so nudge up rather than centring the box.
+                time_top = mid - h * 0.5;
                 self.draw_layout(
                     t,
                     &layout,
                     body.left,
-                    body.top + (body.bottom - body.top - h) * 0.5 - 8.0,
+                    time_top,
                     theme::fade(self.pal.text_hi, alpha),
                 );
             }
         }
-
-        let time_top = body.top + (body.bottom - body.top - time_h) * 0.5 - 8.0;
 
         if !cfg.notch.clock_24h {
             self.label(
                 t,
                 family,
                 clock.meridiem(),
-                theme::SIZE_LABEL + 1.5,
-                DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                theme::TRACK_LABEL,
+                theme::SIZE_HEADING,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                0.0,
                 60.0,
-                body.left + time_w + 10.0,
-                time_top + time_h * 0.30,
-                theme::fade(cfg.notch.accent, alpha),
+                body.left + time_w + 8.0,
+                // On the baseline of the time, as on the closed notch.
+                time_top + (time_h - theme::SIZE_HEADING * 1.3) * 0.78,
+                theme::fade(self.pal.text_mid, alpha),
             );
         }
 
@@ -4066,61 +4059,44 @@ impl Painter {
         let weekday = WEEKDAYS[(clock.weekday as usize).min(6)];
         let month = MONTHS[((clock.month as usize).max(1) - 1).min(11)];
 
-        self.label(
-            t,
-            family,
-            weekday,
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            rail_w,
-            rail_x,
-            body.top + 2.0,
-            theme::fade(self.pal.text_lo, alpha),
-        );
-
+        let rail_top = mid - 43.0;
+        let quiet = theme::fade(self.pal.text_lo, alpha);
+        self.heading(t, family, weekday, rail_x, rail_top, rail_w, quiet);
         self.label(
             t,
             family,
             &format!("{} {}", month, clock.day),
-            theme::SIZE_LEAD + 4.0,
+            theme::SIZE_LEAD,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             0.0,
             rail_w,
             rail_x,
-            body.top + 20.0,
+            rail_top + 17.0,
             theme::fade(self.pal.text_hi, alpha),
         );
 
         let frac = clock.day_fraction();
-        let bar_y = body.bottom - 26.0;
-        let bar = D2D_RECT_F {
-            left: rail_x,
-            top: bar_y,
-            right: rail_x + rail_w,
-            bottom: bar_y + 4.0,
-        };
-        self.fill_rrect(t, bar, 2.0, theme::fade(self.pal.well, alpha * 2.4));
-
-        let filled = D2D_RECT_F {
-            left: rail_x,
-            top: bar_y,
-            right: rail_x + rail_w * frac.clamp(0.0, 1.0),
-            bottom: bar_y + 4.0,
-        };
-        self.fill_rrect(t, filled, 2.0, theme::fade(cfg.notch.accent, alpha));
-
+        let bar_y = rail_top + 60.0;
+        self.bar(
+            t,
+            rail_x,
+            rail_x + rail_w,
+            bar_y,
+            frac,
+            cfg.notch.accent,
+            alpha,
+        );
         self.label(
             t,
             family,
-            &format!("{}% OF TODAY GONE", (frac * 100.0).round() as i32),
-            theme::SIZE_LABEL - 1.0,
-            DWRITE_FONT_WEIGHT_BOLD,
-            theme::TRACK_LABEL,
+            &format!("{}% of today gone", (frac * 100.0).round() as i32),
+            theme::SIZE_LABEL,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            0.0,
             rail_w,
             rail_x,
-            bar_y + 10.0,
-            theme::fade(self.pal.text_lo, alpha * 0.9),
+            bar_y + 11.0,
+            quiet,
         );
     }
 
@@ -4134,16 +4110,13 @@ impl Painter {
     ) {
         let family = &cfg.notch.font_family;
 
-        self.label(
+        self.heading(
             t,
             family,
             "MOVING TEXT",
-            theme::SIZE_LABEL,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body.right - body.left,
             body.left,
             body.top,
+            body.right - body.left,
             theme::fade(self.pal.text_lo, alpha),
         );
 
@@ -4158,16 +4131,15 @@ impl Painter {
             cfg,
             state,
             strip,
-            cfg.marquee.panel_font(theme::SIZE_LEAD + 4.0),
+            cfg.marquee.panel_font(theme::SIZE_LEAD),
             alpha,
-            cfg.notch.surface,
         );
     }
 
     /// The text band, shared by the collapsed pill and the expanded slide.
     ///
     /// Scrolling, it repeats the phrase enough times to cover the strip and
-    /// fades out into the panel colour at both ends, so text never appears to
+    /// fades out at both ends, so text never appears to
     /// be sliced off by the clip rectangle. Held still, it is one centred copy
     /// with an ellipsis if it overruns — and no edge fades, because nothing is
     /// sliding past the edge for them to explain.
@@ -4180,7 +4152,6 @@ impl Painter {
         strip: D2D_RECT_F,
         size: f32,
         alpha: f32,
-        fade_to: Rgba,
     ) {
         let family = &cfg.notch.font_family;
         let width = strip.right - strip.left;
@@ -4189,6 +4160,13 @@ impl Painter {
             return;
         }
 
+        // A colour you picked is used as it is. The one Venu ships with is
+        // yellow, which a light panel would swallow.
+        let color = if cfg.colors.text_color == crate::config::ColorConfig::default().text_color {
+            self.tint(cfg.colors.text_color)
+        } else {
+            cfg.colors.text_color
+        };
         let spacing = " ".repeat(cfg.phrase_spacing.max(1) as usize);
         let phrase = format!("{}{}", cfg.text, spacing);
 
@@ -4211,7 +4189,7 @@ impl Painter {
                 &layout,
                 strip.left + (width - tw) * 0.5,
                 strip.top + (height - th) * 0.5,
-                theme::fade(cfg.colors.text_color, alpha),
+                theme::fade(color, alpha),
             );
             self.unclip(t);
             return;
@@ -4222,6 +4200,19 @@ impl Painter {
             return;
         };
         let phrase_w = TextEngine::measure(&probe).0.max(1.0);
+        self.moving = Some(MovingText {
+            band: [strip.left, strip.top, strip.right, strip.bottom],
+            phrase: phrase.clone(),
+            family: family.clone(),
+            size,
+            color,
+            halo: self.pal.halo,
+            alpha,
+            period: phrase_w,
+        });
+        if state.marquee_held {
+            return;
+        }
 
         let repeats = ((width / phrase_w).ceil() as usize + 2).clamp(2, 400);
         let full: String = phrase.repeat(repeats);
@@ -4234,42 +4225,97 @@ impl Painter {
         let scroll = state.marquee_offset.rem_euclid(phrase_w);
         let y = strip.top + (height - th) * 0.5;
 
-        self.clip(t, strip);
+        self.push_edge_fade(t, strip, text_fade(width));
         self.draw_layout(
             t,
             &layout,
             strip.left - scroll,
             y,
-            theme::fade(cfg.colors.text_color, alpha),
+            theme::fade(color, alpha),
         );
 
-        // Edge fades, painted in the panel's own colour.
-        let fade_w = (width * 0.10).clamp(10.0, 48.0);
-        let opaque = [fade_to[0], fade_to[1], fade_to[2], fade_to[3] * alpha];
-        let clear = [fade_to[0], fade_to[1], fade_to[2], 0.0];
-        self.hgradient(
-            t,
-            D2D_RECT_F {
-                left: strip.left,
-                top: strip.top,
-                right: strip.left + fade_w,
-                bottom: strip.bottom,
-            },
-            opaque,
-            clear,
-        );
-        self.hgradient(
-            t,
-            D2D_RECT_F {
-                left: strip.right - fade_w,
-                top: strip.top,
-                right: strip.right,
-                bottom: strip.bottom,
-            },
-            clear,
-            opaque,
-        );
-        self.unclip(t);
+        unsafe { t.PopLayer() };
+    }
+
+    /// The two pictures Windows needs to scroll `moving` by itself: the text,
+    /// with one phrase to spare on the left, and the mask that fades it out at
+    /// both ends. Drawn by the same code as the text in the notch, so the two
+    /// cannot be told apart. The mask covers `width` x `height` pixels, whose
+    /// top-left corner is `origin` in the notch's window.
+    pub fn moving_pictures(
+        &mut self,
+        moving: &MovingText,
+        origin: (f32, f32),
+        (width, height): (u32, u32),
+    ) -> windows::core::Result<(Picture, Picture)> {
+        let [left, top, right, bottom] = moving.band;
+        let band = D2D_RECT_F {
+            left: left - origin.0,
+            top: top - origin.1,
+            right: right - origin.0,
+            bottom: bottom - origin.1,
+        };
+        let band_h = bottom - top;
+        let text_w = width + moving.period.ceil() as u32 + 1;
+        let fmt = self
+            .text
+            .format(&moving.family, moving.size, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let repeats = (text_w as f32 / moving.period).ceil() as usize + 2;
+        let layout = self.text.layout(
+            &moving.phrase.repeat(repeats),
+            &fmt,
+            100_000.0,
+            band_h * 4.0,
+        )?;
+        let y = band.top + (band_h - TextEngine::measure(&layout).1) * 0.5;
+
+        let text = self.picture(text_w, height, |p, t| {
+            p.draw_layout(
+                t,
+                &layout,
+                band.left - moving.period,
+                y,
+                theme::fade(moving.color, moving.alpha),
+            )
+        })?;
+        let mask = self.picture(width, height, |p, t| {
+            p.push_edge_fade(t, band, text_fade(right - left));
+            if let Ok(white) = p.brush(t, [1.0; 4]) {
+                unsafe { t.FillRectangle(&band, &white) };
+            }
+            unsafe { t.PopLayer() };
+        })?;
+        Ok((text, mask))
+    }
+
+    /// Something drawn on its own, apart from the notch's frame.
+    fn picture(
+        &mut self,
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&Self, &ID2D1DCRenderTarget),
+    ) -> windows::core::Result<Picture> {
+        let mut surface = D2DSurface::new()?;
+        surface.ensure(width, height)?;
+        let target = surface
+            .target()
+            .cloned()
+            .ok_or(windows::Win32::Foundation::E_FAIL)?;
+        // The shared brush belongs to the notch's own target.
+        let kept = self.solid.take();
+        let drawn = unsafe {
+            target.BeginDraw();
+            target.Clear(None);
+            draw(self, &target);
+            target.EndDraw(None, None)
+        };
+        self.solid.replace(kept);
+        drawn?;
+        Ok(Picture {
+            width,
+            height,
+            pixels: surface.pixels().to_vec(),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4299,28 +4345,25 @@ impl Painter {
             // Placeholder: an ember wash so the slide still reads as a picture
             // frame rather than an error state.
             self.fill_rrect(t, art, radius, theme::fade(self.pal.well, alpha * 2.0));
-            self.label(
+            self.heading(
                 t,
                 family,
                 "NO IMAGE SET",
-                theme::SIZE_LABEL,
-                DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                theme::TRACK_LABEL,
-                art.right - art.left - 32.0,
-                art.left + 18.0,
-                art.top + 16.0,
-                theme::fade(cfg.notch.accent, alpha),
+                body.left,
+                body.top,
+                body.right - body.left,
+                theme::fade(self.pal.text_lo, alpha),
             );
             self.label(
                 t,
                 family,
-                "Choose one under Settings \u{203A} Notch",
+                "Choose one in Settings \u{203A} Widgets \u{203A} Wallpaper.",
                 theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 0.0,
-                art.right - art.left - 32.0,
-                art.left + 18.0,
-                art.top + 34.0,
+                body.right - body.left,
+                body.left,
+                body.top + 22.0,
                 theme::fade(self.pal.text_mid, alpha),
             );
         }
@@ -4356,8 +4399,6 @@ impl Painter {
                 theme::fade(self.pal.text_hi, alpha),
             );
         }
-
-        let _ = body;
     }
 
     /// Decode-on-demand, cache, and paint the wallpaper as a rounded fill.
@@ -4511,11 +4552,11 @@ impl Painter {
         self.skip_icon(t, factory, prev, dim, true);
         self.skip_icon(t, factory, next, dim, false);
 
-        let accent = theme::fade(cfg.notch.accent, alpha);
+        let bright = theme::fade(self.pal.text_hi, alpha);
         if playing {
-            self.pause_icon(t, toggle, accent);
+            self.pause_icon(t, toggle, bright);
         } else {
-            self.play_icon(t, factory, toggle, accent);
+            self.play_icon(t, factory, toggle, bright);
         }
     }
 

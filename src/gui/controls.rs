@@ -26,7 +26,7 @@ use super::theme;
 /// Height of every button, field and dropdown.
 pub const CONTROL_HEIGHT: f32 = 30.0;
 /// Corner radius of every control.
-pub const CONTROL_RADIUS: f32 = 9.0;
+pub const CONTROL_RADIUS: f32 = crate::design::CONTROL;
 /// Inner padding of a text input. With the label size this lands the field
 /// on [`CONTROL_HEIGHT`].
 pub const FIELD_MARGIN: Margin = Margin {
@@ -278,7 +278,7 @@ pub fn check(ui: &mut egui::Ui, on: &mut bool, label: impl Into<WidgetText>) -> 
         let off_edge = lerp(theme::outline_strong(), theme::text_tertiary(), hover);
         ui.painter().rect(
             square,
-            Rounding::same(5.0),
+            Rounding::same(4.0),
             lerp(off_fill, theme::accent(), t),
             Stroke::new(1.0, lerp(off_edge, theme::accent(), t)),
         );
@@ -349,7 +349,7 @@ pub const MENU_INSET: f32 = 12.0;
 /// Typed letters within this long of each other build one prefix.
 pub const TYPE_PREFIX_SECS: f64 = 0.65;
 /// Rounding of the menu, matching fields and cards.
-const MENU_RADIUS: f32 = 9.0;
+const MENU_RADIUS: f32 = crate::design::CONTROL;
 
 /// Where a menu with `content_height` of rows goes for a trigger at
 /// `trigger`, inside `bounds`. Prefers below and flips above only when
@@ -1080,7 +1080,7 @@ impl<Num: Numeric> egui::Widget for Slider<'_, Num> {
             let width = ui.spacing().slider_width.max(60.0);
             let (rect, track) =
                 ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
-            let knob = 7.0;
+            let knob = crate::design::slider::KNOB;
             let span = rect.x_range().shrink(knob);
 
             if let Some(p) = track.interact_pointer_pos() {
@@ -1169,8 +1169,14 @@ impl<Num: Numeric> egui::Widget for Slider<'_, Num> {
             if let Some(p) = &self.parser {
                 drag = drag.custom_parser(|s| p(s));
             }
-            let size = Vec2::new(ui.spacing().interact_size.x, 26.0);
-            let boxed = ui.add_sized(size, drag);
+            // Kept to the control height, so it stays centred on the track.
+            let size = Vec2::new(ui.spacing().interact_size.x, CONTROL_HEIGHT);
+            let boxed = ui
+                .scope(|ui| {
+                    ui.spacing_mut().button_padding.y = 4.0;
+                    ui.add_sized(size, drag)
+                })
+                .inner;
             track | boxed
         });
 

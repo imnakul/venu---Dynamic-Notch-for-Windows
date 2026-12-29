@@ -29,7 +29,7 @@ impl SettingsApp {
                 .size(12.0)
                 .color(theme::text_secondary()),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if controls::button(ui, "Hydration Reminder").clicked() {
                 cfg.text =
@@ -47,11 +47,11 @@ impl SettingsApp {
             }
         });
 
-        ui.add_space(18.0);
+        ui.add_space(16.0);
         Self::divider(ui);
 
         Self::section_title(ui, "Spacing");
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Repetition spacing",
             Some("Space between repeated copies of the phrase."),
@@ -70,7 +70,7 @@ impl SettingsApp {
             },
         );
 
-        ui.add_space(18.0);
+        ui.add_space(16.0);
     }
 
     pub(super) fn sec_notch_marquee(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -112,7 +112,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Collapsed pill",
             Some("The resting notch, when this is the slide it came to rest on."),
@@ -128,7 +128,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Open panel",
             Some("A long line usually wants more width and less height than a clock does."),
@@ -144,7 +144,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Type size",
             Some("Zero follows the built-in size for each state."),
@@ -163,13 +163,10 @@ impl SettingsApp {
                         .step_by(0.5)
                         .custom_formatter(|v, _| Self::size_text(v)),
                 );
-                ui.horizontal(|ui| {
-                    ui.add_space(SLIDER_LABEL_WIDTH);
-                    if controls::small_button(ui, "Reset all").clicked() {
-                        cfg.marquee = Default::default();
-                        *changed = true;
-                    }
-                });
+                if Self::row_action(ui, "Reset all") {
+                    cfg.marquee = Default::default();
+                    *changed = true;
+                }
             },
         );
     }
@@ -202,7 +199,7 @@ impl SettingsApp {
         });
 
         ui.add_space(16.0);
-        Self::row_stacked(ui, "Strip thickness", None, |ui| {
+        Self::row_slider(ui, "Strip thickness", None, |ui| {
             if ui
                 .add(controls::Slider::new(&mut cfg.thickness, 16..=100).suffix(" px"))
                 .changed()
@@ -213,13 +210,11 @@ impl SettingsApp {
     }
 
     pub(super) fn sec_edge_margins(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
-        Self::section_title(ui, "Clearance margins");
-        ui.label(
-            RichText::new("Padding to avoid overlapping window controls or the taskbar.")
-                .font(theme::help_font())
-                .color(theme::text_secondary()),
+        Self::section_help(
+            ui,
+            "Clearance margins",
+            "Padding to avoid overlapping window controls or the taskbar.",
         );
-        ui.add_space(10.0);
 
         let pad = &mut cfg.padding;
         for (label, value) in [
@@ -262,7 +257,7 @@ impl SettingsApp {
                 });
         });
 
-        Self::row_stacked(ui, "Font size", None, |ui| {
+        Self::row_slider(ui, "Font size", None, |ui| {
             if ui
                 .add(controls::Slider::new(&mut cfg.font.size, 10.0..=70.0).suffix(" pt"))
                 .changed()
@@ -281,7 +276,7 @@ impl SettingsApp {
             }
         });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
     pub(super) fn sec_edge_color(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
@@ -307,7 +302,7 @@ impl SettingsApp {
     pub(super) fn sec_edge_motion(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Motion");
 
-        Self::row_stacked(ui, "Scroll speed", None, |ui| {
+        Self::row_slider(ui, "Scroll speed", None, |ui| {
             if ui
                 .add(controls::Slider::new(&mut cfg.animation.speed, 5.0..=500.0).suffix(" px/s"))
                 .changed()
@@ -336,7 +331,7 @@ impl SettingsApp {
             }
         });
 
-        Self::row_inline(ui, "Click-Through Mode", |ui| {
+        Self::row_inline(ui, "Clicks pass through", |ui| {
             if ui
                 .toggle(&mut cfg.click_through, "")
                 .on_hover_text("Allow mouse clicks to pass through the text border")
@@ -393,7 +388,7 @@ impl SettingsApp {
         let mut secs = cfg.flash.interval_secs.clamp(5.0, 14400.0);
         if Self::slider_line(
             ui,
-            "Exactly",
+            "Custom interval",
             controls::Slider::new(&mut secs, 5.0..=14400.0)
                 .logarithmic(true)
                 .custom_formatter(|v, _| flash_interval_text(v)),
@@ -401,9 +396,11 @@ impl SettingsApp {
             cfg.flash.interval_secs = secs;
             *changed = true;
         }
-        ui.add_space(18.0);
+        if !Self::in_flat_card() {
+            ui.add_space(16.0);
+        }
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Flash for",
             Some("How long each flash stays at full presence before it starts to leave."),
@@ -584,7 +581,7 @@ impl SettingsApp {
                 },
             );
 
-            Self::row_stacked(
+            Self::row_slider(
                 ui,
                 "Image size",
                 Some("How much of the screen height the image takes up."),
@@ -632,7 +629,7 @@ impl SettingsApp {
                 });
         });
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Font size",
             Some(
@@ -660,13 +657,13 @@ impl SettingsApp {
                 *changed = true;
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         Self::row_stacked(
             ui,
-            "Text colors",
+            "Text colours",
             Some(
-                "One color is used as-is. With several, each flash takes the next in turn — \
+                "One colour is used as-is. With several, each flash takes the next in turn — \
                   or turn Gradient on to sweep all of them across the text at once.",
             ),
             |ui| {
@@ -724,21 +721,21 @@ impl SettingsApp {
                         cfg.flash.text_colors.push([r, g, b, last[3]]);
                         *changed = true;
                     }
-                    ui.add_space(14.0);
+                    ui.add_space(12.0);
                     if ui
-                        .add_enabled(
-                            cfg.flash.text_colors.len() >= 2,
-                            egui::Checkbox::new(&mut cfg.flash.gradient_text, "Gradient sweep"),
-                        )
+                        .add_enabled_ui(cfg.flash.text_colors.len() >= 2, |ui| {
+                            ui.toggle(&mut cfg.flash.gradient_text, "Gradient sweep")
+                        })
+                        .inner
                         .on_hover_text(
-                            "Paints every color as one gradient across the text. Each flash \
-                             starts the sweep on the next color, so it still changes every turn.",
+                            "Paints every colour as one gradient across the text. Each flash \
+                             starts the sweep on the next colour, so it still changes every turn.",
                         )
                         .changed()
                     {
                         *changed = true;
                     }
-                    ui.add_space(14.0);
+                    ui.add_space(12.0);
                     if ui
                         .toggle(&mut cfg.flash.shine, "Shine sweep")
                         .on_hover_text(
@@ -757,7 +754,7 @@ impl SettingsApp {
         // Greyed out rather than left looking live but inert when the shine
         // itself is off.
         ui.add_enabled_ui(cfg.flash.shine, |ui| {
-            Self::row_stacked(
+            Self::row_slider(
                 ui,
                 "Shine speed",
                 Some(
@@ -800,7 +797,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Effectiveness",
             Some(
@@ -822,7 +819,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Padding",
             Some(
@@ -857,7 +854,7 @@ impl SettingsApp {
     pub(super) fn sec_flash_anim(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Animation");
 
-        Self::row_stacked(
+        Self::row_select(
             ui,
             "Style",
             Some("How the flash arrives — and how it leaves. Each style covers both halves."),
@@ -875,7 +872,7 @@ impl SettingsApp {
             },
         );
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "Animation length",
             Some("Short is snappy, long is smooth. Applies to the entry and the exit alike."),
@@ -942,7 +939,7 @@ impl SettingsApp {
             }
         });
 
-        Self::row_inline(ui, "Click-Through Mode", |ui| {
+        Self::row_inline(ui, "Clicks pass through", |ui| {
             if ui
                 .toggle(&mut cfg.flash.click_through, "")
                 .on_hover_text("Let clicks pass through the flash to whatever is underneath")

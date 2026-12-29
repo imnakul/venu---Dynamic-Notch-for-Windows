@@ -2,11 +2,13 @@
 
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{BOOL, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetProcessTimes;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     PostMessageW, WM_CLOSE, WM_COMMAND, WM_LBUTTONUP, WM_USER,
@@ -14,11 +16,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TRAY_TITLE: &str = "VenuTray";
 const SETTINGS_TITLE: &str = "Venu - Settings";
+const BANNER_TITLE: &str = "VenuOverlay";
 // Must stay in sync with WM_TRAY_ICON in src/tray.rs.
 const WM_TRAY_ICON: u32 = WM_USER + 101;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(8);
 const QUIET_START_OBSERVATION: Duration = Duration::from_millis(1500);
+/// Start-up and closing transitions are over by then.
+const CPU_SETTLE: Duration = Duration::from_secs(2);
+const CPU_OBSERVATION: Duration = Duration::from_secs(3);
+/// Shares of one core. Wide enough for a debug build on a busy runner, and
+/// far below the whole core a polling loop takes.
+const IDLE_CORE_LIMIT: f64 = 0.25;
+const BANNER_CORE_LIMIT: f64 = 0.5;
 
 struct ChildProcess {
     child: Child,
@@ -171,6 +181,41 @@ impl ChildProcess {
             secondary_stderr,
             self.diagnostic_dir.display()
         )
+    }
+
+    /// Processor time used so far, across all threads.
+    fn cpu_time(&self) -> Duration {
+        let mut times = [FILETIME::default(); 4];
+        let [created, exited, kernel, user] = &mut times;
+        unsafe {
+            GetProcessTimes(
+                HANDLE(self.child.as_raw_handle()),
+                created,
+                exited,
+                kernel,
+                user,
+            )
+        }
+        .expect("read process times");
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        Duration::from_nanos((ticks(times[2]) + ticks(times[3])) * 100)
+    }
+
+    fn assert_cpu_below(&mut self, limit: f64, phase: &str) {
+        thread::sleep(CPU_SETTLE);
+        self.assert_running(phase);
+        let (before, started) = (self.cpu_time(), Instant::now());
+        thread::sleep(CPU_OBSERVATION);
+        self.assert_running(phase);
+        let share = (self.cpu_time() - before).as_secs_f64() / started.elapsed().as_secs_f64();
+        println!("CPU, {phase}: {:.1}% of one core", share * 100.0);
+        assert!(
+            share < limit,
+            "{phase} used {:.1}% of one core, limit {:.0}%.\n{}",
+            share * 100.0,
+            limit * 100.0,
+            self.diagnostics(phase)
+        );
     }
 
     fn stop(&mut self) {
@@ -425,6 +470,7 @@ fn tray_default_startup_and_settings_restore_work_at_runtime() {
         QUIET_START_OBSERVATION,
         "ordinary launch stays tray-only",
     );
+    app.assert_cpu_below(IDLE_CORE_LIMIT, "tray only, Settings never opened");
 
     // Send the Windows tray command without opening Explorer's own menu.
     // The drawer is the only Dock surface allowed in standalone mode.
@@ -472,6 +518,7 @@ fn tray_default_startup_and_settings_restore_work_at_runtime() {
     app.assert_running("primary Settings window opened");
 
     close_settings(&mut app, "Settings window is visible before close");
+    app.assert_cpu_below(IDLE_CORE_LIMIT, "Settings closed to the tray");
     unsafe {
         PostMessageW(tray, WM_TRAY_ICON, WPARAM(0), LPARAM(WM_LBUTTONUP as isize))
             .expect("post tray click");
@@ -489,6 +536,20 @@ fn tray_default_startup_and_settings_restore_work_at_runtime() {
     );
     direct_settings.assert_running("first-instance Settings window opened");
     direct_settings.stop();
+
+    let mut scrolling = standalone;
+    scrolling["overlay_enabled"] = serde_json::json!(true);
+    scrolling["edges"]["top"] = serde_json::json!(true);
+    scrolling["animation"]["speed"] = serde_json::json!(120.0);
+    let mut banner = ChildProcess::launch_with_config(
+        &[],
+        "banner",
+        Some(&serde_json::to_vec(&scrolling).unwrap()),
+    );
+    wait_for_window(&mut banner, BANNER_TITLE, "banner appears");
+    banner.assert_cpu_below(BANNER_CORE_LIMIT, "banner scrolling");
+    banner.stop();
+    banner.clean_after_success();
 
     let mut older = saved;
     older["settings_window"]["last_news_version"] = serde_json::json!("previous-release");

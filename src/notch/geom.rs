@@ -665,9 +665,9 @@ pub fn toggle_tiles(body: D2D_RECT_F) -> [D2D_RECT_F; 4] {
 /// "Clear All" button bounds in the Notifications slide header.
 pub fn notification_clear_button(body: D2D_RECT_F) -> D2D_RECT_F {
     D2D_RECT_F {
-        left: body.right - 68.0,
-        top: body.top - 2.0,
-        right: body.right,
+        left: body.right - 54.0,
+        top: body.top - 4.0,
+        right: body.right + 10.0,
         bottom: body.top + 18.0,
     }
 }
@@ -675,7 +675,7 @@ pub fn notification_clear_button(body: D2D_RECT_F) -> D2D_RECT_F {
 const NOTIFICATION_LIST_TOP: f32 = 26.0;
 const NOTIFICATION_ROW_GAP: f32 = 4.0;
 const NOTIFICATION_ROW_MIN_HEIGHT: f32 = 22.0;
-const NOTIFICATION_ROW_MAX_HEIGHT: f32 = 34.0;
+const NOTIFICATION_ROW_MAX_HEIGHT: f32 = 44.0;
 pub const NOTIFICATION_MAX_VISIBLE_ROWS: usize = 4;
 
 /// How many rows fit without crossing the slide body's lower edge.
@@ -717,7 +717,7 @@ pub fn notification_item_rect(body: D2D_RECT_F, index: usize) -> D2D_RECT_F {
 pub fn notification_back_button(body: D2D_RECT_F) -> D2D_RECT_F {
     D2D_RECT_F {
         left: body.left,
-        top: body.top - 2.0,
+        top: body.top - 4.0,
         right: body.left + 58.0,
         bottom: body.top + 18.0,
     }

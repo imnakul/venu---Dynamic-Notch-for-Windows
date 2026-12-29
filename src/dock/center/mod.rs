@@ -7,7 +7,8 @@ mod tray;
 #[cfg(test)]
 pub(super) use tray::test_owner;
 
-use super::{menu, render, status::Control, task, Config, Layer};
+use super::{menu, status::Control, task, Layer, Styled};
+use crate::design::{self, slider};
 use crate::{
     gui::motion::{Bezier, Policy, Tween, GLIDE, TABS_SECS},
     notch::{media::MediaWatcher, notify, shelf},
@@ -93,7 +94,10 @@ impl Spot {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
     fn percent(self, x: f32) -> u32 {
-        ((x - self.x) * 100. / self.w).round().clamp(0., 100.) as u32
+        // The knob stays inside the track, so its centre covers a little less.
+        ((x - self.x - slider::KNOB) * 100. / (self.w - 2. * slider::KNOB))
+            .round()
+            .clamp(0., 100.) as u32
     }
 }
 struct Center {
@@ -177,7 +181,7 @@ impl Drawer {
             HWND::default(),
             battery,
             cfg.notch.clock_24h,
-            &cfg.dock,
+            &cfg.into(),
         )
         .then(|| crate::frame_rate::target_fps(cfg))
     }
@@ -216,7 +220,7 @@ impl Drawer {
         tray: HWND,
         battery: Option<u8>,
         h24: bool,
-        cfg: &Config,
+        cfg: &Styled,
     ) -> bool {
         let Some(d) = &mut self.0 else { return false };
         let tab = d.tab;
@@ -749,7 +753,7 @@ impl Center {
         wheel: isize,
         tray: HWND,
         battery: Option<u8>,
-        cfg: &Config,
+        cfg: &Styled,
     ) -> Result<()> {
         if let Some(menu) = &mut self.menu {
             if wheel != 0 && menu.contains(p) {
@@ -866,6 +870,8 @@ fn slider_bounds_and_hit_edges() {
         [spot.percent(-10.), spot.percent(150.), spot.percent(260.)],
         [0, 50, 100]
     );
+    // The knob's resting centres at both ends read back as 0 and 100.
+    assert_eq!([spot.percent(57.), spot.percent(243.)], [0, 100]);
 }
 #[test]
 #[ignore = "Read-only device and Explorer checks. Does not connect to a network or change settings."]
@@ -906,7 +912,7 @@ fn control_center_probe() {
             top: -32000,
             bottom: -30600,
         };
-        let cfg = Config::default();
+        let cfg = Styled::default();
         let mut panel = Center::new(Control::Quick, area, 1.5, false).unwrap();
         // Control actions must not turn into Windows links during discovery.
         panel.state.loading_sound = true;
@@ -1108,7 +1114,7 @@ fn control_center_probe() {
         assert!(popup.at.x + popup.size.cx <= panel.at.x + panel.size.cx);
         let first = POINT {
             x: popup.at.x + (75. * panel.scale) as i32,
-            y: popup.at.y + (59. * panel.scale) as i32,
+            y: popup.at.y + (62. * panel.scale) as i32,
         };
         popup.down(first);
         assert!(matches!(
@@ -1134,7 +1140,7 @@ fn control_center_probe() {
         let popup = panel.menu.as_mut().unwrap();
         let open = POINT {
             x: popup.at.x + (75. * panel.scale) as i32,
-            y: popup.at.y + (81. * panel.scale) as i32,
+            y: popup.at.y + (82. * panel.scale) as i32,
         };
         popup.update(open, &cfg).unwrap();
         std::thread::sleep(Duration::from_millis(240));
@@ -1150,7 +1156,7 @@ fn control_center_probe() {
         )
         .unwrap();
         let second = POINT {
-            y: open.y + (31. * panel.scale) as i32,
+            y: open.y + (design::menu::ROW * panel.scale) as i32,
             ..open
         };
         popup.down(second);
@@ -1160,7 +1166,7 @@ fn control_center_probe() {
         );
         let end = POINT {
             x: open.x,
-            y: popup.at.y + popup.size.cy - (29. * panel.scale) as i32,
+            y: popup.at.y + popup.size.cy - (32. * panel.scale) as i32,
         };
         popup.down(end);
         assert_eq!(
@@ -1168,7 +1174,7 @@ fn control_center_probe() {
             Some(menu::Action::Center(Action::Task(1, task::Command::End)))
         );
         let close = POINT {
-            y: end.y - (31. * panel.scale) as i32,
+            y: end.y - (design::menu::ROW * panel.scale) as i32,
             ..end
         };
         popup.down(close);

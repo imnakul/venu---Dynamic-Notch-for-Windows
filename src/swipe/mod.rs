@@ -367,7 +367,12 @@ impl Session {
             return None;
         }
         arrange(&mut windows);
-        let preview = preview::Panel::new(start, &cfg.settings_window, cfg.switch_background)?;
+        let preview = preview::Panel::new(
+            start,
+            &cfg.settings_window,
+            cfg.switch_background,
+            &cfg.notch.font_family,
+        )?;
         let fps = cfg
             .frame_rate
             .target_fps(frame_rate::screen_hz(preview.monitor));

@@ -194,3 +194,46 @@ possible while they are on.
   a still overlay keeps the 32 ms idle poll and paints nothing. Long-running
   motion (Moving text, banner strips, continuous border effects) does paint
   at the chosen rate, which is what Save battery is for.
+
+## Hidden Settings and the banner
+
+- **A hidden window must not poll.** eframe 0.29 switched its event loop to
+  `Poll` for every due repaint and went back to `Wait` only once the frame
+  was painted. Windows sends no `WM_PAINT` to a hidden window, so closing
+  Settings to the tray could keep a whole core busy. `vendor/eframe` waits
+  in that case (`VENU PATCH` in `src/native/run.rs`).
+- **The banner is drawn once.** `overlay/gpu_strip.rs` hands the finished
+  text to DirectComposition with a looping animation. Venu redraws only when
+  the text, look or size changes, and does nothing per frame.
+- **Lower frame rates and the fallback run on the banner's own clock** in
+  `run_overlay_thread`, so a moving banner no longer runs the notch, Dock and
+  Switch Windows at the animation rate too.
+- **Staying on top costs a check, not a move.** The strip is raised only when
+  another window covers it, not on every frame.
+- **Settings repaints on change.** The notch and Dock ask for a frame when
+  they change a setting. A 2 s repeat (1 s on Widgets) covers the rest.
+- **`tests/startup_smoke.rs` guards this.** It fails when Venu uses more than
+  a quarter of a core in the tray or after Settings closes, or half a core
+  with a banner on. The limits are wide because CI runs a debug build, often
+  without a graphics device. They catch a busy loop, not a small regression.
+  Quit Venu before running it: only one copy can run.
+- **Measured on a dev PC (debug build, 120 px/s).** Hidden window with a
+  repaint due: 98.4% of one core before, 0.0% after
+  (`tests/hidden_window.rs`). One top strip in Venu itself: 9.9% drawn every
+  frame, 2.6% stepped at 60 fps, too little to measure when the compositor
+  scrolls it (`banner_probe`). Both are ignored by default because they open
+  windows. The compositor's own work is in `dwm.exe` and was not measured.
+- **Moving notch text is drawn once too.** When it has settled,
+  `notch/text_strip.rs` shows it in a click-through window above the notch
+  and Windows scrolls it. The notch takes it back, at the same position, when
+  anything about it changes. It keeps drawing the text itself while the notch
+  is moving, a menu is open, the chosen frame rate is below the screen's, or
+  the notch blurs a sample of the screen itself (before Windows 11).
+- **Measured in `text_strip_probe` (debug build, 120 Hz):** 11 to 19% of one
+  core drawn, about 1% when Windows scrolls it, 0.5% for text that stands
+  still. The text is within 1 px of where it should be when taken back.
+  `dwm.exe` averaged 22% drawn and 24% scrolled over five alternating rounds,
+  against 20% with no notch on a busy desktop, so any difference there is
+  within the noise.
+- **The breathing dot repaints 4 times a second**, not 11 (`PULSE_FRAME`).
+  Only the Status widget, and Notifications with something unread, show it.

@@ -17,6 +17,7 @@
 //! * [`timer`]   — the focus timer
 //! * [`toggles`] — the Quick Toggles switches
 //! * [`text`]    — DirectWrite, including the bundled private fonts
+//! * [`text_strip`] — moving text that Windows scrolls by itself
 //! * [`surface`] — the Direct2D target behind the layered window
 //! * [`paint`]   — every slide, drawn
 //! * [`preview`] — the notch drawn off screen for the Settings stage
@@ -43,6 +44,7 @@ pub mod shelf;
 pub mod state;
 pub mod surface;
 pub mod text;
+pub mod text_strip;
 pub mod theme;
 pub mod timer;
 pub mod toggles;
@@ -101,6 +103,13 @@ pub struct NotchManager {
     create_failed: bool,
 }
 
+/// Settings shows the same config, so have it draw what just changed here.
+fn show_change_in_settings() {
+    if let Some(ctx) = crate::gui::get_egui_context() {
+        ctx.request_repaint();
+    }
+}
+
 impl NotchManager {
     pub fn new(config: Arc<RwLock<AppConfig>>) -> Self {
         let (port, allowed, windows_listener_enabled, toast_duration_secs) = {
@@ -138,6 +147,8 @@ impl NotchManager {
                 cfg.notch.click_through = !cfg.notch.click_through;
             }
             cfg.save();
+            drop(cfg);
+            show_change_in_settings();
         }
         let enabled = {
             let cfg = self.config.read();
@@ -214,6 +225,7 @@ impl NotchManager {
 
         if outcome.config_dirty {
             self.save_countdown = Some(SAVE_DEBOUNCE);
+            show_change_in_settings();
         }
 
         if let Some(remaining) = self.save_countdown.as_mut() {

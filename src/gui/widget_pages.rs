@@ -9,7 +9,7 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(view.clock())
-                    .font(egui::FontId::monospace(26.0))
+                    .font(egui::FontId::monospace(crate::design::NUMBER))
                     .color(theme::text_primary()),
             );
             ui.add_space(8.0);
@@ -27,7 +27,7 @@ impl SettingsApp {
                 .color(theme::text_tertiary()),
             );
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             let start = controls::Btn::new(if view.running { "Pause" } else { "Start" }).primary();
             if ui.add(start).clicked() {
@@ -49,7 +49,7 @@ impl SettingsApp {
         Self::divider(ui);
         Self::section_title(ui, "Lengths");
         let t = &mut cfg.notch.timer;
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Rounds",
             Some("Each round is focus then a break. After the last round comes a long break."),
@@ -143,9 +143,9 @@ impl SettingsApp {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
         }
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        Self::row_stacked(ui, "Check for changes every", None, |ui| {
+        Self::row_slider(ui, "Check for changes every", None, |ui| {
             *changed |= ui
                 .add(controls::Slider::new(&mut cal.refresh_mins, 5..=120).suffix(" min"))
                 .changed();
@@ -189,7 +189,7 @@ impl SettingsApp {
             .font(theme::help_font())
             .color(theme::text_secondary()),
         );
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         Self::row_stacked(ui, "Heading", Some("Small label above the line."), |ui| {
             if ui
@@ -228,7 +228,7 @@ impl SettingsApp {
                 .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let mut remove: Option<usize> = None;
         for (i, item) in cfg.status.items.iter_mut().enumerate() {
@@ -269,7 +269,7 @@ impl SettingsApp {
             *changed = true;
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         // Past about six the list stops fitting the panel and starts spilling
         // into a "+N more" line, which is a worse read than a shorter list.
         if ui
@@ -380,7 +380,7 @@ impl SettingsApp {
                 }
 
                 if has_image {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     *changed |= Self::slider_line(
                         ui,
                         "Zoom",
@@ -388,20 +388,17 @@ impl SettingsApp {
                             .fixed_decimals(2)
                             .suffix("x"),
                     );
-                    ui.horizontal(|ui| {
-                        ui.add_space(SLIDER_LABEL_WIDTH);
-                        if controls::small_button(ui, "Reset framing").clicked() {
-                            wp.focus_x = 0.5;
-                            wp.focus_y = 0.5;
-                            wp.zoom = 1.0;
-                            *changed = true;
-                        }
-                    });
+                    if Self::row_action(ui, "Reset framing") {
+                        wp.focus_x = 0.5;
+                        wp.focus_y = 0.5;
+                        wp.zoom = 1.0;
+                        *changed = true;
+                    }
                 }
             },
         );
 
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Panel size",
             Some("How big the notch opens on this slide. \"auto\" follows the panel default."),

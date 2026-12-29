@@ -365,7 +365,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
                 });
             });
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // 1. 2D Saturation / Value Canvas
             let sv_size = Vec2::new(260.0, 150.0);
@@ -527,7 +527,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
                 );
             }
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // 3. Alpha / Opacity Slider
             let (alpha_rect, alpha_resp) =
@@ -820,7 +820,7 @@ pub fn color_picker_button(ui: &mut Ui, id_source: &str, color: &mut [f32; 4]) -
                             Color32::from_gray(50),
                             Color32::from_gray(90),
                         );
-                        let s_rounding = Rounding::same(3.0);
+                        let s_rounding = Rounding::same(4.0);
                         ui.painter().rect_filled(s_rect, s_rounding, c);
                         ui.painter().rect_stroke(
                             s_rect,

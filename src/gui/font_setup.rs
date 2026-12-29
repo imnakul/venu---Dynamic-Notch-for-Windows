@@ -20,10 +20,7 @@ fn font_definitions() -> egui::FontDefinitions {
             super::theme::MEDIUM,
             &include_bytes!("../../fonts/Geist-Medium.ttf")[..],
         ),
-        (
-            super::theme::SEMIBOLD,
-            &include_bytes!("../../fonts/Geist-SemiBold.ttf")[..],
-        ),
+        (super::theme::SEMIBOLD, crate::fonts::GEIST_SEMIBOLD),
     ] {
         fonts
             .font_data

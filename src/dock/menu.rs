@@ -2,8 +2,12 @@
 use super::{
     apps::Item,
     pins, recent,
-    render::{color, radius, rect, round},
-    shelf, task, Config, Layer,
+    render::{color, ink, rect, round},
+    shelf, task, Layer, Styled,
+};
+use crate::design::{
+    self,
+    menu::{GLYPH, INSET, LABEL, ROW},
 };
 use crate::gui::motion::{Policy, Tween, FEEDBACK, PRESS_SECS};
 use crate::notch::text::TextEngine;
@@ -93,13 +97,18 @@ unsafe fn pid(h: HWND) -> u32 {
     GetWindowThreadProcessId(h, Some(&mut id));
     id
 }
-const ROW: f32 = 31.;
 /// The menu starts at this fraction of its size, at the clicked icon.
 const GROW_FROM: f32 = 0.3;
 /// The longer travel from the icon needs a little more time than a plain fade.
 const GROW_SECS: f64 = 0.22;
 const SHRINK_SECS: f64 = 0.18;
-const BOTTOM: f32 = 14.;
+/// From the window's edges to the glass, leaving room for its shadow.
+const EDGE: [f32; 2] = [7., 6.];
+/// From a row's highlight to the window's left edge.
+const LEFT: f32 = EDGE[0] + INSET;
+/// Headings line up with the icons' left edge.
+const HEADING: f32 = LEFT + GLYPH - design::BODY * 0.5;
+const BOTTOM: f32 = 8. + INSET;
 impl Popup {
     pub unsafe fn new(
         item: Option<&Item>,
@@ -216,7 +225,7 @@ impl Popup {
         if self.task.is_some() {
             66.
         } else {
-            44.
+            46.
         }
     }
     pub(super) unsafe fn for_center(
@@ -448,7 +457,7 @@ impl Popup {
         self.pressed = None;
         self.dirty = true;
     }
-    pub unsafe fn update(&mut self, p: POINT, cfg: &Config) -> Result<()> {
+    pub unsafe fn update(&mut self, p: POINT, cfg: &Styled) -> Result<()> {
         // A new reading arrives every second while the menu is open.
         if let Some(rx) = &self.usage {
             match rx.try_recv() {
@@ -528,7 +537,7 @@ impl Popup {
         Ok(())
     }
 
-    unsafe fn draw(&mut self, cfg: &Config, now: f64) -> Result<()> {
+    unsafe fn draw(&mut self, cfg: &Styled, now: f64) -> Result<()> {
         let s = self.scale;
         let width = self.size.cx as f32;
         let height = self.size.cy as f32;
@@ -557,31 +566,36 @@ impl Popup {
             ..Default::default()
         });
         let b = t.CreateSolidColorBrush(&color(0., 0.1), None)?;
-        let rad = radius(48. * s, cfg.roundness);
-        for d in [1., 3., 5.] {
+        let rad = design::panel_corner(cfg.roundness) * s;
+        let [x, y] = EDGE.map(|n| n * s);
+        let (w, h) = (width - 2. * x, height - 14. * s);
+        for d in [1., 3., 5.].map(|d| d * s) {
             t.FillRoundedRectangle(
                 &round(
-                    rect(7. - d, 9. - d, width - 14. + 2. * d, height - 15. + 2. * d),
+                    rect(x - d, y + 2. * s - d, w + 2. * d, h - s + 2. * d),
                     rad + d,
                 ),
                 &b,
             );
         }
-        let glass = round(rect(7., 6., width - 14., height - 14.), rad);
         self.layer.glass(
             &t,
             self.at,
             self.size,
-            &glass,
-            0.63 + cfg.opacity.min(90) as f32 * 0.002,
+            &round(rect(x, y, w, h), rad),
+            design::panel_tint(cfg.opacity),
         )?;
         let engine = &self.layer.text;
-        let heading = engine.format("Segoe UI", 14. * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let body = engine.format("Segoe UI", 13. * s, DWRITE_FONT_WEIGHT_NORMAL)?;
-        let section = engine.format("Segoe UI", 11.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let symbols = engine.format("Segoe MDL2 Assets", 13. * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let format = |family: &str, size: f32, weight| engine.format(family, size * s, weight);
+        let font = &cfg.look.font;
+        let heading = format(font, design::HEADING, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let body = format(font, design::BODY, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let section = format(font, design::SMALL, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let symbols = format(engine.icons, design::BODY, DWRITE_FONT_WEIGHT_NORMAL)?;
+        TextEngine::center(&symbols);
         engine.set_ellipsis(&heading);
         engine.set_ellipsis(&body);
+        engine.set_ellipsis(&section);
         let text =
             |value: &str, fmt: &IDWriteTextFormat, x: f32, cy: f32, max: f32| -> Result<()> {
                 let l = engine.layout(value, fmt, max, 26. * s)?;
@@ -594,34 +608,34 @@ impl Popup {
                 );
                 Ok(())
             };
-        b.SetColor(&color(1., 0.97));
+        b.SetColor(&color(1., design::HIGH));
         let top = self.rows_top();
-        let title_y = if self.task.is_some() { 23. } else { 25. };
-        text(&self.title, &heading, 23. * s, title_y * s, width - 46. * s)?;
+        let line = width - 2. * HEADING * s;
+        text(&self.title, &heading, HEADING * s, 24. * s, line)?;
         if let Some(task) = &self.task {
-            b.SetColor(&color(1., 0.72));
+            b.SetColor(&color(1., design::MID));
             text(
                 self.summary.as_deref().unwrap_or_else(|| task.name()),
                 &section,
-                23. * s,
-                43. * s,
-                width - 46. * s,
+                HEADING * s,
+                44. * s,
+                line,
             )?;
         }
-        b.SetColor(&color(1., 0.16));
-        t.FillRectangle(&rect(19. * s, (top - 5.) * s, width - 38. * s, 1.), &b);
+        b.SetColor(&color(1., design::SEPARATOR));
+        t.FillRectangle(&rect(x, (top - 4.) * s, w, s), &b);
         let intensity = self.strength.value(now);
         if intensity > 0. {
-            b.SetColor(&color(1., 0.17 * intensity));
+            b.SetColor(&color(1., design::HOVER_FILL * intensity));
             t.FillRoundedRectangle(
                 &round(
                     rect(
-                        13. * s,
+                        LEFT * s,
                         self.highlight.value(now) * s,
-                        width - 26. * s,
+                        width - 2. * LEFT * s,
                         ROW * s,
                     ),
-                    rad.min(10. * s),
+                    design::inner_corner(design::CONTROL, cfg.roundness) * s,
                 ),
                 &b,
             );
@@ -637,8 +651,8 @@ impl Popup {
             let cy = y + ROW * s * 0.5;
             let selected = self.hover == Some(self.scroll + j);
             if row.action == Action::Heading {
-                b.SetColor(&color(1., 0.64));
-                text(&row.label, &section, 23. * s, cy, width - 46. * s)?;
+                b.SetColor(&color(1., design::LOW));
+                text(&row.label, &section, HEADING * s, cy, line)?;
                 continue;
             }
             if matches!(
@@ -647,17 +661,14 @@ impl Popup {
                     | Action::ExitVenu
                     | Action::Center(super::center::Action::Task(_, task::Command::End))
             ) {
-                b.SetColor(&D2D1_COLOR_F {
-                    r: 1.,
-                    g: 0.67,
-                    b: 0.66,
-                    a: 1.,
-                });
+                b.SetColor(&ink(design::DANGER, 1.));
             } else {
-                b.SetColor(&color(1., if selected { 1. } else { 0.93 }));
+                b.SetColor(&color(1., if selected { 1. } else { design::HIGH }));
             }
-            text(row.glyph, &symbols, 23. * s, cy, 19. * s)?;
-            text(&row.label, &body, 48. * s, cy, width - 69. * s)?;
+            let column = 2. * GLYPH * s;
+            text(row.glyph, &symbols, LEFT * s, cy, column)?;
+            let x = (LEFT + LABEL) * s;
+            text(&row.label, &body, x, cy, width - x - (LEFT + INSET) * s)?;
         }
         if self.capacity < self.rows.len() {
             let k = self.capacity as f32 * ROW * s / self.rows.len() as f32;
@@ -665,7 +676,7 @@ impl Popup {
             t.FillRoundedRectangle(
                 &round(
                     rect(
-                        width - 11. * s,
+                        width - 12. * s,
                         top * s + self.scroll as f32 * k,
                         2. * s,
                         self.capacity as f32 * k,
@@ -739,7 +750,7 @@ fn popup_probe() {
         tx.send("CPU 12.4%  ·  RAM 1023 MB  ·  GPU 10.5%".into())
             .unwrap();
         menu.usage = Some(rx);
-        let cfg = Config::default();
+        let cfg = Styled::default();
         menu.update(POINT::default(), &cfg).unwrap();
         assert_eq!(menu.at.x, area.left);
         let p = POINT {

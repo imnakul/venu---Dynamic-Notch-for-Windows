@@ -138,12 +138,12 @@ pub(crate) fn power_value(
     battery_present: Option<bool>,
 ) -> String {
     match (battery_pct, charging, ac_online, battery_present) {
-        (Some(pct), true, _, _) => format!("{pct}% · CHARGING"),
-        (Some(pct), false, Some(true), _) => format!("{pct}% · AC POWER"),
-        (Some(pct), false, Some(false), _) => format!("{pct}% · BATTERY"),
+        (Some(pct), true, _, _) => format!("{pct}% · Charging"),
+        (Some(pct), false, Some(true), _) => format!("{pct}% · Plugged in"),
+        (Some(pct), false, Some(false), _) => format!("{pct}% · Battery"),
         (Some(pct), false, None, _) => format!("{pct}%"),
-        (None, _, Some(true), _) => "AC POWER".to_string(),
-        (None, _, Some(false), Some(true)) => "BATTERY".to_string(),
+        (None, _, Some(true), _) => "Plugged in".to_string(),
+        (None, _, Some(false), Some(true)) => "On battery".to_string(),
         _ => "—".to_string(),
     }
 }
@@ -316,13 +316,13 @@ mod tests {
     fn desktop_power_never_invents_a_battery_percentage() {
         assert_eq!(
             power_value(None, false, Some(true), Some(false)),
-            "AC POWER"
+            "Plugged in"
         );
         assert_eq!(
             power_hint(Some(false), None, Some(true), false),
             "Desktop AC power"
         );
-        assert_eq!(power_value(None, true, Some(true), None), "AC POWER");
+        assert_eq!(power_value(None, true, Some(true), None), "Plugged in");
     }
 
     #[test]

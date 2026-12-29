@@ -5,23 +5,14 @@ use super::*;
 impl SettingsApp {
     pub(super) fn sec_notif_general(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Notifications");
-        if ui
-            .toggle(
-                &mut cfg.notch.notifications.enabled,
-                "Show notifications in the notch",
-            )
-            .changed()
-        {
-            *changed = true;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "When an app you allow sends a notification, the notch opens into a short alert \
-                 with a glowing border, then settles back. Click the alert to read it in full.",
-            )
-            .font(theme::help_font())
-            .color(theme::text_secondary()),
+        let help = "When an app you allow sends a notification, the notch opens into a short \
+                    alert with a glowing border, then settles back. Click the alert to read it \
+                    in full.";
+        *changed |= Self::feature_switch(
+            ui,
+            "Show notifications in the notch",
+            Some(help),
+            &mut cfg.notch.notifications.enabled,
         );
     }
 
@@ -55,7 +46,7 @@ impl SettingsApp {
                     .color(theme::text_primary()),
             );
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if cx.cfg.notch.notifications.windows_listener_enabled
                 && ui.add(controls::Btn::new("Disconnect").danger()).clicked()
@@ -103,7 +94,7 @@ impl SettingsApp {
             .font(theme::help_font())
             .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let notes = &mut cfg.notch.notifications;
         let mut edited = false;
@@ -132,7 +123,7 @@ impl SettingsApp {
         }
 
         // Add by name.
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         let id = egui::Id::new("notif_add_app");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
         // Right to left, so the field fills only what the button leaves.
@@ -207,7 +198,7 @@ impl SettingsApp {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect(
             rect,
-            Rounding::same(13.0),
+            Rounding::same(16.0),
             theme::surface_hover(),
             Stroke::new(1.0, theme::divider()),
         );
@@ -250,7 +241,7 @@ impl SettingsApp {
                 .font(theme::help_font())
                 .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let notes = &mut cfg.notch.notifications;
         let apps: Vec<String> = if notes.allowed_apps.is_empty() {
@@ -271,7 +262,7 @@ impl SettingsApp {
     pub(super) fn sec_notif_alerts(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Alerts");
 
-        Self::row_stacked(
+        Self::row_slider(
             ui,
             "How long an alert stays",
             Some("Before the notch settles back. Hovering it keeps it open."),
@@ -311,24 +302,16 @@ impl SettingsApp {
         Self::divider(ui);
         Self::section_title(ui, "Battery");
         let battery = &mut cfg.notch.battery;
-        if ui
-            .toggle(&mut battery.enabled, "Charging and low-battery alerts")
-            .changed()
-        {
-            *changed = true;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "A short alert when the charger goes in or out, and when the battery runs low. \
-                 Nothing happens on a PC without a battery.",
-            )
-            .font(theme::help_font())
-            .color(theme::text_secondary()),
+        let help = "A short alert when the charger goes in or out, and when the battery runs \
+                    low. Nothing happens on a PC without a battery.";
+        *changed |= Self::feature_switch(
+            ui,
+            "Charging and low-battery alerts",
+            Some(help),
+            &mut battery.enabled,
         );
-        ui.add_space(12.0);
         ui.add_enabled_ui(battery.enabled, |ui| {
-            Self::row_stacked(
+            Self::row_slider(
                 ui,
                 "Warn when the battery falls to",
                 Some("And again at half of it."),
@@ -355,7 +338,7 @@ impl SettingsApp {
             .font(theme::help_font())
             .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let url = format!(
             "http://127.0.0.1:{}/notify",
@@ -378,7 +361,7 @@ impl SettingsApp {
         );
         Frame::none()
             .fill(theme::field())
-            .rounding(Rounding::same(8.0))
+            .rounding(Rounding::same(10.0))
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

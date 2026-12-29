@@ -76,7 +76,7 @@ impl SettingsApp {
             egui::pos2(mark.right() + 12., rect.center().y),
             Align2::LEFT_CENTER,
             "Venu",
-            theme::semibold(21.),
+            theme::semibold(20.0),
             theme::text_primary(),
         );
     }
@@ -93,7 +93,7 @@ impl SettingsApp {
 
         ui.painter().rect(
             rect,
-            Rounding::same(8.0),
+            Rounding::same(10.0),
             theme::field(),
             Stroke::new(
                 1.0,
@@ -170,7 +170,7 @@ impl SettingsApp {
                 if RAIL_COMPACT.with(|c| c.get()) {
                     34.
                 } else {
-                    40.
+                    36.
                 },
             ),
             Sense::click(),
@@ -205,7 +205,7 @@ impl SettingsApp {
                 }
             }
             let response = response.on_hover_text(label);
-            ui.add_space(1.0);
+            ui.add_space(2.0);
             return (rect, response.clicked());
         }
 
@@ -262,7 +262,7 @@ impl SettingsApp {
             );
         }
 
-        ui.add_space(1.0);
+        ui.add_space(2.0);
         (rect, response.clicked())
     }
 
@@ -285,7 +285,7 @@ impl SettingsApp {
         let moved = Rect::from_min_size(egui::pos2(target.left(), y), target.size());
         ui.painter().set(
             pill,
-            egui::Shape::rect_filled(moved, Rounding::same(9.), theme::accent_wash()),
+            egui::Shape::rect_filled(moved, Rounding::same(10.0), theme::accent_wash()),
         );
     }
 
@@ -324,7 +324,7 @@ impl SettingsApp {
                     shape,
                     egui::Shape::rect_filled(
                         rect,
-                        Rounding::same(8.0),
+                        Rounding::same(10.0),
                         theme::surface().gamma_multiply(alpha),
                     ),
                 );
@@ -454,7 +454,7 @@ impl SettingsApp {
 
         // Preferences shapes the whole Settings window rather than one
         // feature, so a quiet hairline sets it apart from the pages above.
-        ui.add_space(10.);
+        ui.add_space(12.0);
         let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
         let inset = if RAIL_COMPACT.with(|c| c.get()) {
             8.
@@ -466,7 +466,7 @@ impl SettingsApp {
             line.center().y,
             Stroke::new(1., theme::divider()),
         );
-        ui.add_space(10.);
+        ui.add_space(12.0);
         let prefs = prefs_page(view);
         let (rect, clicked) = Self::rail_row(
             ui,
@@ -545,7 +545,7 @@ impl SettingsApp {
         } else {
             Stroke::new(1., theme::outline())
         };
-        p.rect(rect, Rounding::same(9.), fill, stroke);
+        p.rect(rect, Rounding::same(10.0), fill, stroke);
         let center = if compact {
             rect.center()
         } else {
@@ -667,7 +667,7 @@ impl SettingsApp {
             let icon = match page.feature {
                 Feature::Notch => Icon::Notch,
                 Feature::Banner => Icon::Monitor,
-                Feature::Dock => Icon::Layout,
+                Feature::Dock => Icon::Dock,
                 Feature::ControlCenter => Icon::ControlCenter,
                 Feature::WindowSwipe => Icon::WindowSwipe,
                 Feature::Flash => Icon::Bolt,
@@ -898,7 +898,7 @@ impl SettingsApp {
             };
             if hover > 0.001 {
                 ui.painter()
-                    .rect_filled(rect, Rounding::same(7.0), wash.gamma_multiply(hover));
+                    .rect_filled(rect, Rounding::same(6.0), wash.gamma_multiply(hover));
             }
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
             let tone = if response.has_focus() || hover > 0.5 {
@@ -934,7 +934,7 @@ impl SettingsApp {
         if bell_hover > 0.001 {
             ui.painter().rect_filled(
                 bell,
-                Rounding::same(7.0),
+                Rounding::same(6.0),
                 theme::surface_active().gamma_multiply(bell_hover),
             );
         }
@@ -964,7 +964,7 @@ impl SettingsApp {
         slots::VIEW_SWITCH_RECT.set(ui.ctx(), switch);
         ui.painter().rect(
             switch,
-            Rounding::same(9.),
+            Rounding::same(10.0),
             theme::field(),
             Stroke::new(1., theme::divider()),
         );
@@ -985,7 +985,7 @@ impl SettingsApp {
             Vec2::new(CELL - 8., 28.),
         );
         ui.painter()
-            .rect_filled(thumb, Rounding::same(7.), theme::surface_active());
+            .rect_filled(thumb, Rounding::same(6.0), theme::surface_active());
         for (i, (option, label)) in VIEW_OPTIONS.into_iter().enumerate() {
             let cell = Rect::from_min_size(
                 switch.min + Vec2::new(i as f32 * CELL, 0.),
@@ -1053,7 +1053,7 @@ impl SettingsApp {
         } else {
             Color32::WHITE
         };
-        let galley = painter.layout_no_wrap("New".to_owned(), theme::semibold(10.), text);
+        let galley = painter.layout_no_wrap("New".to_owned(), theme::semibold(11.0), text);
         let size = galley.size() + Vec2::new(12., 4.);
         // Pulled in from the corner so it overlaps the switcher's edge and
         // stays clear of the window's top.

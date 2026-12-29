@@ -9,17 +9,18 @@
 //! window, so it costs no extra window or surface, and nothing at all while
 //! it is closed.
 
+use crate::design;
 use crate::notch::anim::{smoothstep, Spring};
 use crate::notch::layout::Rect;
 
 /// Card width, in pixels.
-pub const MENU_W: f32 = 236.0;
+pub const MENU_W: f32 = 252.0;
 /// One item.
-pub const ROW_H: f32 = 30.0;
+pub const ROW_H: f32 = design::menu::ROW;
 /// A separator.
 pub const SEP_H: f32 = 9.0;
 /// Padding inside the card, around the rows.
-pub const PAD: f32 = 6.0;
+pub const PAD: f32 = design::menu::INSET;
 /// Tallest a menu can be; the window frame reserves this much below the top.
 pub const MAX_H: f32 = 440.0;
 
