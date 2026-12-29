@@ -1,6 +1,6 @@
+use super::super::render::{color, ink, rect, round};
 use super::*;
 use crate::notch::text::TextEngine;
-use render::{color, radius, rect, round};
 use windows::Win32::{
     Graphics::{
         Direct2D::{Common::*, *},
@@ -35,6 +35,28 @@ fn clock_preference_handles_midnight_and_noon() {
     assert_eq!(local_time("07:22 PM", false), "07:22 PM");
     assert_eq!(local_time("--:--", true), "--:--");
 }
+/// The panel's grid, in design pixels. Cards span `CARD_X`, and everything
+/// inside them, titles and footers included, lines up on `LEFT` and `RIGHT`.
+const CARD_X: f32 = 23.;
+const CARD_W: f32 = 334.;
+const LEFT: f32 = CARD_X + 16.;
+const RIGHT: f32 = CARD_X + CARD_W - 16.;
+const INNER: f32 = RIGHT - LEFT;
+/// Centre of an icon that starts at `LEFT`, and the text that follows it.
+const ICON_X: f32 = LEFT + design::ICON * 0.5;
+const TEXT_X: f32 = LEFT + design::ICON + 8.;
+/// Centre of a button whose icon ends at `RIGHT`, and of the one before it.
+const LAST: f32 = RIGHT - design::ICON * 0.5;
+const PREV: f32 = LAST - 36.;
+const TOP: f32 = 110.;
+const BOTTOM: f32 = 478.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
 struct Canvas<'a> {
     h24: bool,
     target: ID2D1DCRenderTarget,
@@ -43,53 +65,84 @@ struct Canvas<'a> {
     scale: f32,
     hover: Option<Action>,
     spots: Vec<Spot>,
+    accent: design::Rgba,
+    /// The user's roundness.
+    roundness: u32,
     title: IDWriteTextFormat,
+    heading: IDWriteTextFormat,
     body: IDWriteTextFormat,
+    plain: IDWriteTextFormat,
     small: IDWriteTextFormat,
     glyph: IDWriteTextFormat,
+    mark: IDWriteTextFormat,
 }
-const ACCENT: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 0.34,
-    g: 0.72,
-    b: 1.,
-    a: 1.,
-};
 impl Canvas<'_> {
-    unsafe fn fill(&self, area: [f32; 4], r: f32, c: D2D1_COLOR_F) {
+    unsafe fn fill(&self, area: [f32; 4], corner: f32, c: D2D1_COLOR_F) {
         let [x, y, w, h] = area.map(|n| n * self.scale);
         self.brush.SetColor(&c);
         self.target
-            .FillRoundedRectangle(&round(rect(x, y, w, h), r * self.scale), &self.brush);
+            .FillRoundedRectangle(&round(rect(x, y, w, h), corner * self.scale), &self.brush);
+    }
+    fn corner(&self, corner: f32) -> f32 {
+        design::inner_corner(corner, self.roundness)
     }
     unsafe fn card(&self, area: [f32; 4]) {
-        self.fill(area, 16., color(1., 0.078));
+        self.fill(
+            area,
+            self.corner(design::CARD),
+            color(1., design::CARD_FILL),
+        );
     }
     unsafe fn spot(&mut self, action: Action, area: [f32; 4]) {
-        let [x, y, w, h] = area;
-        self.spots.push(Spot { action, x, y, w, h });
+        self.push_spot(action, area);
         if self.hover == Some(action) {
-            self.fill(area, 11., color(1., 0.105));
+            self.fill(
+                area,
+                self.corner(design::CONTROL),
+                color(1., design::HOVER_FILL),
+            );
         }
     }
+    /// A spot covering all or part of `card`. Its highlight follows the card's
+    /// own corners.
+    unsafe fn card_spot(&mut self, action: Action, area: [f32; 4], card: [f32; 4]) {
+        self.push_spot(action, area);
+        if self.hover == Some(action) {
+            let [x, y, w, h] = area.map(|n| n * self.scale);
+            self.target
+                .PushAxisAlignedClip(&rect(x, y, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.fill(
+                card,
+                self.corner(design::CARD),
+                color(1., design::HOVER_FILL),
+            );
+            self.target.PopAxisAlignedClip();
+        }
+    }
+    fn push_spot(&mut self, action: Action, [x, y, w, h]: [f32; 4]) {
+        self.spots.push(Spot { action, x, y, w, h });
+    }
+    /// One line in `[x, centre y, width]`. Returns the width it used.
     unsafe fn text(
         &self,
         value: &str,
         font: &IDWriteTextFormat,
         region: [f32; 3],
-        center: bool,
-        alpha: f32,
-    ) -> Result<()> {
+        align: Align,
+        ink: D2D1_COLOR_F,
+    ) -> Result<f32> {
         let [x, cy, width] = region.map(|n| n * self.scale);
         let line = value.split(['\r', '\n']).next().unwrap_or("");
         let layout = self.engine.layout(line, font, width, 30. * self.scale)?;
         let (w, h) = TextEngine::measure(&layout);
-        self.brush.SetColor(&color(1., alpha));
+        let room = (width - w).max(0.);
+        self.brush.SetColor(&ink);
         self.target.DrawTextLayout(
             D2D_POINT_2F {
-                x: if center {
-                    x + (width - w).max(0.) * 0.5
-                } else {
-                    x
+                x: match align {
+                    Align::Left => x,
+                    Align::Center => x + room * 0.5,
+                    Align::Right => x + room,
                 },
                 y: cy - h * 0.5,
             },
@@ -97,20 +150,130 @@ impl Canvas<'_> {
             &self.brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
         );
-        Ok(())
+        Ok(w / self.scale)
     }
     unsafe fn label(&self, name: &str, x: f32, y: f32, w: f32) -> Result<()> {
-        self.text(name, &self.body, [x, y, w], false, 0.98)
+        let ink = color(1., design::HIGH);
+        self.text(name, &self.body, [x, y, w], Align::Left, ink)?;
+        Ok(())
+    }
+    unsafe fn heading(&self, name: &str, x: f32, y: f32, w: f32) -> Result<()> {
+        let ink = color(1., design::HIGH);
+        self.text(name, &self.heading, [x, y, w], Align::Left, ink)?;
+        Ok(())
     }
     unsafe fn sub(&self, name: &str, x: f32, y: f32, w: f32) -> Result<()> {
-        self.text(name, &self.small, [x, y, w], false, 0.73)
+        let ink = color(1., design::MID);
+        self.text(name, &self.small, [x, y, w], Align::Left, ink)?;
+        Ok(())
+    }
+    /// A percentage that ends at `right`. Returns the width it used.
+    unsafe fn percent(&self, value: u32, right: f32, y: f32) -> Result<f32> {
+        let ink = color(1., design::MID);
+        let area = [right - 48., y, 48.];
+        self.text(&format!("{value}%"), &self.small, area, Align::Right, ink)
     }
     unsafe fn symbol(&self, name: &str, x: f32, y: f32) -> Result<()> {
-        self.text(name, &self.glyph, [x - 16., y, 32.], true, 0.96)
+        let ink = color(1., design::HIGH);
+        self.icon(name, &self.glyph, x, y, ink)
+    }
+    unsafe fn icon(
+        &self,
+        name: &str,
+        font: &IDWriteTextFormat,
+        x: f32,
+        y: f32,
+        ink: D2D1_COLOR_F,
+    ) -> Result<()> {
+        self.text(name, font, [x - 16., y, 32.], Align::Center, ink)?;
+        Ok(())
+    }
+    /// The arrow that says a row opens something, ending at `right`.
+    unsafe fn chevron(&self, right: f32, y: f32) -> Result<()> {
+        let x = right - design::ICON_SMALL * 0.5;
+        self.icon("\u{e76c}", &self.mark, x, y, color(1., design::MID))
     }
     unsafe fn button(&mut self, a: Action, symbol: &str, x: f32, y: f32) -> Result<()> {
         self.spot(a, [x - 16., y - 16., 32., 32.]);
         self.symbol(symbol, x, y)
+    }
+    /// A quiet cross. It only has to be noticed when you look for it.
+    unsafe fn cross(&mut self, a: Action, x: f32, y: f32) -> Result<()> {
+        self.spot(a, [x - 16., y - 16., 32., 32.]);
+        let ink = if self.hover == Some(a) {
+            design::HIGH
+        } else {
+            design::MID
+        };
+        self.icon("\u{e711}", &self.mark, x, y, color(1., ink))
+    }
+    /// A switch whose right edge is at `right`.
+    unsafe fn switch(&self, right: f32, cy: f32, on: bool) {
+        use design::switch::{HEIGHT, KNOB, WIDTH};
+        let x = right - WIDTH;
+        self.fill(
+            [x, cy - HEIGHT * 0.5, WIDTH, HEIGHT],
+            HEIGHT * 0.5,
+            if on {
+                ink(self.accent, 1.)
+            } else {
+                color(1., design::TRACK_FILL)
+            },
+        );
+        let gap = (HEIGHT - KNOB) * 0.5;
+        let left = if on { right - gap - KNOB } else { x + gap };
+        let knob = if on {
+            design::knob_on(self.accent)
+        } else {
+            [1.; 4]
+        };
+        let top = cy - KNOB * 0.5;
+        self.fill([left, top + 1., KNOB, KNOB], KNOB * 0.5, color(0., 0.22));
+        self.fill([left, top, KNOB, KNOB], KNOB * 0.5, ink(knob, 1.));
+    }
+    /// A slider between `TEXT_X` and `RIGHT`.
+    unsafe fn rail(&mut self, a: Action, cy: f32, value: u32) {
+        use design::slider::{HALO, KNOB, RAIL};
+        let width = RIGHT - TEXT_X;
+        self.push_spot(a, [TEXT_X, cy - 13., width, 26.]);
+        let end = KNOB + (width - 2. * KNOB) * value.min(100) as f32 / 100.;
+        let track = [TEXT_X, cy - RAIL * 0.5, width, RAIL];
+        self.fill(track, RAIL * 0.5, color(1., design::TRACK_FILL));
+        self.fill(
+            [track[0], track[1], end, RAIL],
+            RAIL * 0.5,
+            ink(self.accent, 1.),
+        );
+        let dot = |r: f32| [TEXT_X + end - r, cy - r, 2. * r, 2. * r];
+        if self.hover == Some(a) {
+            let r = KNOB + HALO;
+            self.fill(dot(r), r, color(1., design::TRACK_FILL));
+        }
+        self.fill(dot(KNOB), KNOB, color(1., 1.));
+    }
+    /// A centred message for a card with nothing in it.
+    unsafe fn empty(&self, card: [f32; 4], symbol: &str, title: &str, note: &str) -> Result<()> {
+        self.card(card);
+        let [_, y, _, h] = card;
+        let cy = y + h * 0.5;
+        let quiet = color(1., design::MID);
+        let centre = CARD_X + CARD_W * 0.5;
+        self.icon(symbol, &self.glyph, centre, cy - 28., quiet)?;
+        self.text(
+            title,
+            &self.body,
+            [LEFT, cy, INNER],
+            Align::Center,
+            color(1., design::HIGH),
+        )?;
+        self.text(
+            note,
+            &self.small,
+            [LEFT, cy + 20., INNER],
+            Align::Center,
+            quiet,
+        )?;
+        Ok(())
     }
     unsafe fn slider(
         &mut self,
@@ -122,64 +285,78 @@ impl Canvas<'_> {
         fallback: &'static str,
     ) -> Result<()> {
         let (loading, v) = level;
-        if loading {
-            self.symbol(icon, 48., y + 10.)?;
-            self.label(title, 78., y, 190.)?;
-            return self.sub("Checking device…", 78., y + 21., 246.);
+        let middle = y + 11.;
+        let width = RIGHT - TEXT_X;
+        if let Some(value) = v.filter(|_| !loading) {
+            if a == Action::Volume {
+                self.button(Action::Mute, icon, ICON_X, middle)?;
+            } else {
+                self.symbol(icon, ICON_X, middle)?;
+            }
+            self.label(title, TEXT_X, y, width - 48.)?;
+            self.percent(value, RIGHT, y)?;
+            self.rail(a, y + 22., value);
+            return Ok(());
         }
-        if v.is_some() && a == Action::Volume {
-            self.button(Action::Mute, icon, 48., y + 10.)?;
-        } else {
-            self.symbol(icon, 48., y + 10.)?;
+        if !loading {
+            let row = [CARD_X + 8., middle - 26., CARD_W - 16., 52.];
+            self.spot(Action::Settings(fallback), row);
+            self.chevron(RIGHT, middle)?;
         }
-        self.label(title, 78., y, 190.)?;
-        if let Some(value) = v {
-            self.sub(&format!("{value}%"), 299., y, 48.)?;
-            self.spot(a, [78., y + 9., 251., 26.]);
-            let end = 251. * value as f32 / 100.;
-            self.fill([78., y + 19., 251., 6.], 3., color(1., 0.19));
-            self.fill([78., y + 19., end, 6.], 3., ACCENT);
-            self.fill([71. + end, y + 15., 14., 14.], 7., color(1., 1.));
-        } else {
-            self.spot(Action::Settings(fallback), [28., y - 13., 320., 48.]);
-            self.sub("Open Windows settings", 78., y + 21., 246.)?;
-            self.symbol("\u{e76c}", 325., y + 10.)?;
-        }
-        Ok(())
+        self.symbol(icon, ICON_X, middle)?;
+        self.label(title, TEXT_X, middle - 9., width - 24.)?;
+        self.sub(
+            if loading {
+                "Checking device…"
+            } else {
+                "Open Windows settings"
+            },
+            TEXT_X,
+            middle + 9.,
+            width - 24.,
+        )
     }
     unsafe fn footer(&mut self, action: Action, text: &str, prev: bool, next: bool) -> Result<()> {
-        self.spot(action, [22., 490., 244., 38.]);
-        self.label(text, 32., 509., 230.)?;
+        let y = 508.;
+        let paging = prev || next;
+        let width = if paging { 250. } else { CARD_W };
+        self.spot(action, [CARD_X, y - 18., width, 36.]);
+        self.label(text, LEFT, y, width - 52.)?;
         if prev {
-            self.button(Action::Page(-1), "\u{e70e}", 296., 509.)?;
+            self.button(Action::Page(-1), "\u{e70e}", PREV, y)?;
         }
         if next {
-            self.button(Action::Page(1), "\u{e70d}", 336., 509.)?;
+            self.button(Action::Page(1), "\u{e70d}", LAST, y)?;
         }
-        if !prev && !next {
-            self.button(action, "\u{e8a7}", 336., 509.)?;
+        if !paging {
+            let ink = color(1., design::MID);
+            self.icon("\u{e8a7}", &self.glyph, LAST, y, ink)?;
         }
         Ok(())
     }
     unsafe fn controls(&mut self, state: &State, media: Option<&MediaWatcher>) -> Result<()> {
-        self.card([22., 112., 163., 89.]);
-        self.spot(Action::Wifi, [22., 112., 163., 89.]);
-        self.symbol("\u{e701}", 47., 139.)?;
-        self.label("Wi-Fi", 68., 139., 82.)?;
-        self.symbol("\u{e76c}", 161., 139.)?;
-        self.sub("View networks", 38., 180., 139.)?;
-        self.card([195., 112., 163., 89.]);
+        const HALF: f32 = (CARD_W - 12.) * 0.5;
+        let (first, second) = (136., 172.);
+        let wifi = [CARD_X, TOP, HALF, 84.];
+        self.card(wifi);
+        self.card_spot(Action::Wifi, wifi, wifi);
+        self.symbol("\u{e701}", ICON_X, first)?;
+        self.label("Wi-Fi", TEXT_X, first, 96.)?;
+        self.sub("View networks", LEFT, second, 108.)?;
+        self.chevron(CARD_X + HALF - 16., second)?;
+
+        let left = CARD_X + HALF + 12.;
+        let inner = left + 16.;
+        let bluetooth = [left, TOP, HALF, 84.];
+        let on = state.bluetooth == Some(true);
+        self.card(bluetooth);
+        if on {
+            self.fill(bluetooth, self.corner(design::CARD), ink(self.accent, 0.20));
+        }
         if !state.switching && !state.loading_bluetooth {
-            self.spot(Action::Bluetooth, [195., 112., 163., 54.]);
+            self.card_spot(Action::Bluetooth, [left, TOP, HALF, 46.], bluetooth);
         }
-        if state.bluetooth == Some(true) {
-            self.fill(
-                [195., 112., 163., 89.],
-                16.,
-                D2D1_COLOR_F { a: 0.20, ..ACCENT },
-            );
-        }
-        self.symbol("\u{e702}", 217., 139.)?;
+        self.symbol("\u{e702}", inner + design::ICON * 0.5, first)?;
         self.label(
             if state.loading_bluetooth {
                 "Checking…"
@@ -188,36 +365,28 @@ impl Canvas<'_> {
             } else {
                 "Bluetooth"
             },
-            236.,
-            139.,
-            77.,
+            inner + design::ICON + 8.,
+            first,
+            68.,
         )?;
-        let on = state.bluetooth == Some(true);
         if state.bluetooth.is_some() {
-            self.fill(
-                [312., 130., 34., 18.],
-                9.,
-                if on { ACCENT } else { color(1., 0.23) },
-            );
-            self.fill(
-                [if on { 330. } else { 314. }, 132., 14., 14.],
-                7.,
-                color(1., 1.),
-            );
+            self.switch(RIGHT, first, on);
         }
-        self.spot(
+        self.card_spot(
             Action::Settings("ms-settings:bluetooth"),
-            [195., 166., 163., 35.],
+            [left, TOP + 46., HALF, 38.],
+            bluetooth,
         );
-        self.sub("Pair a device", 211., 180., 122.)?;
-        self.symbol("\u{e76c}", 336., 180.)?;
-        self.card([22., 211., 336., 141.]);
+        self.sub("Pair a device", inner, second, 108.)?;
+        self.chevron(RIGHT, second)?;
+
+        self.card([CARD_X, 206., CARD_W, 132.]);
         let muted = state.sound.is_some_and(|(_, m)| m);
         self.slider(
             Action::Volume,
             if muted { "Muted" } else { "Volume" },
             if muted { "\u{e74f}" } else { "\u{e767}" },
-            237.,
+            232.,
             (state.loading_sound, state.sound.map(|v| v.0)),
             "ms-settings:sound",
         )?;
@@ -225,36 +394,49 @@ impl Canvas<'_> {
             Action::Brightness,
             "Brightness",
             "\u{e706}",
-            302.,
+            292.,
             (state.loading_brightness, state.brightness),
             "ms-settings:display",
         )?;
-        self.card([22., 362., 336., 116.]);
+
+        let card = [CARD_X, 350., CARD_W, BOTTOM - 350.];
         let now = media.filter(|m| m.has_session()).map(|m| m.snapshot());
-        self.symbol("\u{e8d6}", 48., 394.)?;
         if let Some(song) = now {
-            self.label(&song.title, 74., 385., 261.)?;
+            self.card(card);
+            self.symbol("\u{e8d6}", ICON_X, 383.)?;
+            let width = RIGHT - TEXT_X;
+            self.label(&song.title, TEXT_X, 374., width)?;
             self.sub(
                 if song.artist.is_empty() {
                     &song.source
                 } else {
                     &song.artist
                 },
-                74.,
-                405.,
-                261.,
+                TEXT_X,
+                392.,
+                width,
             )?;
-            self.button(Action::Media(-1), "\u{e892}", 132., 445.)?;
-            self.button(
-                Action::Media(0),
-                if song.playing { "\u{e769}" } else { "\u{e768}" },
-                190.,
-                445.,
-            )?;
-            self.button(Action::Media(1), "\u{e893}", 248., 445.)?;
+            let (x, y) = (CARD_X + CARD_W * 0.5, 440.);
+            self.button(Action::Media(-1), "\u{e892}", x - 56., y)?;
+            self.fill(
+                [x - 18., y - 18., 36., 36.],
+                18.,
+                color(1., design::CARD_FILL),
+            );
+            self.push_spot(Action::Media(0), [x - 18., y - 18., 36., 36.]);
+            if self.hover == Some(Action::Media(0)) {
+                let ink = color(1., design::HOVER_FILL);
+                self.fill([x - 18., y - 18., 36., 36.], 18., ink);
+            }
+            self.symbol(if song.playing { "\u{e769}" } else { "\u{e768}" }, x, y)?;
+            self.button(Action::Media(1), "\u{e893}", x + 56., y)?;
         } else {
-            self.label("Nothing playing", 74., 394., 256.)?;
-            self.sub("Play music or video to see controls here.", 39., 441., 305.)?;
+            self.empty(
+                card,
+                "\u{e8d6}",
+                "Nothing playing",
+                "Play music or video to see controls here.",
+            )?;
         }
         self.footer(
             Action::Native(Control::Quick),
@@ -263,9 +445,15 @@ impl Canvas<'_> {
             false,
         )
     }
+    /// The heading of a page opened from a tab, with a way back.
+    unsafe fn page(&mut self, back: Control, title: &str) -> Result<()> {
+        self.button(Action::Tab(back), "\u{e72b}", ICON_X, 126.)?;
+        self.heading(title, TEXT_X + 8., 126., 230.)
+    }
     unsafe fn networks(&mut self, state: &State, start: usize, limit: usize) -> Result<()> {
         let networks = state.networks.as_deref();
-        self.label(
+        self.page(
+            Control::Quick,
             if state.joining.is_some() {
                 "Connecting…"
             } else if state.join_failed {
@@ -273,24 +461,25 @@ impl Canvas<'_> {
             } else {
                 "Wi-Fi networks"
             },
-            30.,
-            135.,
-            278.,
         )?;
         if state.joining.is_none() && networks.is_some() {
-            self.button(Action::Refresh, "\u{e72c}", 332., 135.)?;
+            self.button(Action::Refresh, "\u{e72c}", LAST, 126.)?;
         }
-        if networks.is_none_or(|v| v.is_empty()) {
-            self.sub(
-                if networks.is_none() {
-                    "Looking for networks…"
-                } else {
-                    "No networks available. Check Wi-Fi in Windows."
-                },
-                30.,
-                195.,
-                323.,
-            )?;
+        let card = [CARD_X, 146., CARD_W, BOTTOM - 146.];
+        match networks {
+            None => self.empty(
+                card,
+                "\u{e701}",
+                "Looking for networks…",
+                "This can take a few seconds.",
+            )?,
+            Some([]) => self.empty(
+                card,
+                "\u{e701}",
+                "No networks available",
+                "Check Wi-Fi in Windows.",
+            )?,
+            Some(_) => self.card(card),
         }
         for (i, n) in networks
             .unwrap_or_default()
@@ -299,12 +488,17 @@ impl Canvas<'_> {
             .skip(start)
             .take(6)
         {
-            let y = 164. + 52. * (i - start) as f32;
+            let y = 156. + 52. * (i - start) as f32;
             if state.joining.is_none() {
-                self.spot(Action::Network(i), [22., y, 336., 50.]);
+                self.spot(Action::Network(i), [CARD_X + 8., y, CARD_W - 16., 52.]);
             }
-            self.symbol("\u{e701}", 46., y + 24.)?;
-            self.label(&n.name, 71., y + 15., 222.)?;
+            let tint = if n.connected {
+                ink(self.accent, 1.)
+            } else {
+                color(1., design::HIGH)
+            };
+            self.icon("\u{e701}", &self.glyph, ICON_X, y + 26., tint)?;
+            self.label(&n.name, TEXT_X, y + 17., 222.)?;
             self.sub(
                 if state.joining.as_ref() == Some(&n.name) {
                     "Connecting…"
@@ -315,11 +509,11 @@ impl Canvas<'_> {
                 } else {
                     "Join in Windows"
                 },
-                71.,
-                y + 34.,
-                215.,
+                TEXT_X,
+                y + 35.,
+                222.,
             )?;
-            self.sub(&format!("{}%", n.signal), 300., y + 24., 48.)?;
+            self.percent(n.signal, RIGHT, y + 26.)?;
         }
         self.footer(
             Action::Settings("ms-settings:network-wifi"),
@@ -335,19 +529,24 @@ impl Canvas<'_> {
         limit: usize,
         hint: &str,
     ) -> Result<()> {
-        self.label("Tray apps", 30., 137., 288.)?;
-        self.sub(hint, 30., 160., 322.)?;
-        if icons.is_none_or(|v| v.is_empty()) {
-            self.sub(
-                if icons.is_none() {
-                    "Finding tray apps…"
-                } else {
-                    "Use Windows to view hidden icons."
-                },
-                30.,
-                218.,
-                322.,
-            )?;
+        const TILE: [f32; 2] = [(CARD_W - 24.) * 0.25, 74.];
+        self.heading("Tray apps", LEFT, 122., INNER)?;
+        self.sub(hint, LEFT, 141., INNER)?;
+        let card = [CARD_X, 158., CARD_W, BOTTOM - 158.];
+        match icons {
+            None => self.empty(
+                card,
+                "\u{e71d}",
+                "Finding tray apps…",
+                "This can take a few seconds.",
+            )?,
+            Some([]) => self.empty(
+                card,
+                "\u{e71d}",
+                "No tray apps found",
+                "Use Windows to view hidden icons.",
+            )?,
+            Some(_) => {}
         }
         for (i, entry) in icons
             .unwrap_or_default()
@@ -356,11 +555,12 @@ impl Canvas<'_> {
             .skip(start * 4)
             .take(16)
         {
-            let x = 25. + 83. * (i % 4) as f32;
-            let y = 179. + 74. * ((i - start * 4) / 4) as f32;
-            let area = [x, y, 78., 69.];
+            let x = CARD_X + (TILE[0] + 8.) * (i % 4) as f32;
+            let y = 158. + (TILE[1] + 8.) * ((i - start * 4) / 4) as f32;
+            let area = [x, y, TILE[0], TILE[1]];
+            let middle = x + TILE[0] * 0.5;
             self.card(area);
-            self.spot(Action::Icon(i), area);
+            self.card_spot(Action::Icon(i), area, area);
             if let Some(img) = &entry.icon {
                 let bitmap = self.target.CreateBitmap(
                     D2D_SIZE_U {
@@ -381,15 +581,21 @@ impl Canvas<'_> {
                 let s = self.scale;
                 self.target.DrawBitmap(
                     &bitmap,
-                    Some(&rect((x + 27.) * s, (y + 11.) * s, 24. * s, 24. * s)),
+                    Some(&rect((middle - 12.) * s, (y + 14.) * s, 24. * s, 24. * s)),
                     1.,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
             } else {
-                self.symbol("\u{e71d}", x + 39., y + 23.)?;
+                self.symbol("\u{e71d}", middle, y + 26.)?;
             }
-            self.text(&entry.name, &self.small, [x + 4., y + 51., 70.], true, 0.92)?;
+            self.text(
+                &entry.name,
+                &self.small,
+                [x + 6., y + 56., TILE[0] - 12.],
+                Align::Center,
+                color(1., design::HIGH),
+            )?;
         }
         self.footer(
             Action::Native(Control::Tray),
@@ -413,36 +619,50 @@ fn calendar(year: i32, month: i32) -> (i32, i32) {
     ((y + y / 4 - y / 100 + y / 400 + offset + 1) % 7, days)
 }
 impl Canvas<'_> {
-    unsafe fn detail(&mut self, item: &notify::Notification) -> Result<()> {
-        self.button(Action::Tab(Control::Clock), "\u{e72b}", 41., 135.)?;
-        self.label("Notifications", 68., 135., 226.)?;
-        self.card([22., 164., 336., 312.]);
-        self.sub(
-            &format!("{}   {}", item.app, local_time(&item.time_str, self.h24)),
-            38.,
-            191.,
-            258.,
-        )?;
-        self.button(Action::Dismiss(item.id), "\u{e711}", 332., 191.)?;
-        let format = self
-            .engine
-            .format("Segoe UI", 15. * self.scale, DWRITE_FONT_WEIGHT_NORMAL)?;
+    fn source(&self, item: &notify::Notification) -> String {
+        format!("{} · {}", item.app, local_time(&item.time_str, self.h24))
+    }
+    /// Wrapped text from `top` down to `bottom`. Returns where it ended.
+    unsafe fn paragraph(
+        &self,
+        value: &str,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        [top, bottom]: [f32; 2],
+        font: &str,
+    ) -> Result<f32> {
+        if value.is_empty() || top >= bottom {
+            return Ok(top);
+        }
+        let s = self.scale;
+        let format = self.engine.format(font, size * s, weight)?;
         TextEngine::set_wrapping(&format, DWRITE_WORD_WRAPPING_WRAP);
         self.engine.set_ellipsis(&format);
-        let value = format!("{}\n\n{}", item.title, item.body);
-        let layout =
-            self.engine
-                .layout(value.trim(), &format, 301. * self.scale, 244. * self.scale)?;
-        self.brush.SetColor(&color(1., 0.96));
+        let layout = self
+            .engine
+            .layout(value, &format, INNER * s, (bottom - top) * s)?;
+        self.brush.SetColor(&color(1., design::HIGH));
         self.target.DrawTextLayout(
             D2D_POINT_2F {
-                x: 38. * self.scale,
-                y: 214. * self.scale,
+                x: LEFT * s,
+                y: top * s,
             },
             &layout,
             &self.brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
         );
+        Ok((top + TextEngine::measure(&layout).1 / s).min(bottom))
+    }
+    unsafe fn detail(&mut self, item: &notify::Notification, font: &str) -> Result<()> {
+        self.page(Control::Clock, "Notifications")?;
+        self.card([CARD_X, 146., CARD_W, BOTTOM - 146.]);
+        self.sub(&self.source(item), LEFT, 172., INNER - 32.)?;
+        self.cross(Action::Dismiss(item.id), LAST, 172.)?;
+        let (bold, normal) = (DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_NORMAL);
+        let title = item.title.trim();
+        let end = self.paragraph(title, design::HEADING, bold, [192., 300.], font)?;
+        let top = if title.is_empty() { end } else { end + 8. };
+        self.paragraph(item.body.trim(), design::BODY, normal, [top, 462.], font)?;
         self.footer(
             Action::Native(Control::Clock),
             "Windows notifications",
@@ -478,11 +698,12 @@ impl Canvas<'_> {
                 "December"
             ][month as usize]
         );
-        self.card([22., 112., 336., 224.]);
-        self.spot(Action::Month(0), [32., 119., 216., 30.]);
-        self.label(&title, 40., 135., 204.)?;
-        self.button(Action::Month(-1), "\u{e76b}", 290., 135.)?;
-        self.button(Action::Month(1), "\u{e76c}", 330., 135.)?;
+        self.card([CARD_X, TOP, CARD_W, 218.]);
+        self.spot(Action::Month(0), [CARD_X + 8., 118., 232., 32.]);
+        self.heading(&title, LEFT, 134., 216.)?;
+        self.button(Action::Month(-1), "\u{e76b}", PREV, 134.)?;
+        self.button(Action::Month(1), "\u{e76c}", LAST, 134.)?;
+        const COLUMN: f32 = INNER / 7.;
         for (i, name) in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
             .iter()
             .enumerate()
@@ -490,29 +711,32 @@ impl Canvas<'_> {
             self.text(
                 name,
                 &self.small,
-                [32.5 + 45. * i as f32, 166., 45.],
-                true,
-                0.63,
+                [LEFT + COLUMN * i as f32, 163., COLUMN],
+                Align::Center,
+                color(1., design::LOW),
             )?;
         }
         let (first, count) = calendar(year, month + 1);
+        // Four, five or six weeks share the same height, so nothing below moves.
+        let weeks = (first + count + 6) / 7;
+        let step = 120. / (weeks - 1) as f32;
         for day in 1..=count {
             let index = day + first - 1;
-            let x = 55. + (index % 7) as f32 * 45.;
-            let y = 191. + (index / 7) as f32 * 25.;
+            let x = LEFT + COLUMN * (index % 7) as f32;
+            let y = 187. + step * (index / 7) as f32;
+            let mut tone = color(1., design::HIGH);
             if day == today.wDay as i32 && delta == 0 {
-                self.fill(
-                    [x - 12., y - 12., 24., 24.],
-                    12.,
-                    D2D1_COLOR_F {
-                        r: 0.12,
-                        g: 0.46,
-                        b: 0.9,
-                        a: 1.,
-                    },
-                );
+                let middle = x + COLUMN * 0.5;
+                self.fill([middle - 12., y - 12., 24., 24.], 12., ink(self.accent, 1.));
+                tone = ink(design::ink_on(self.accent), 1.);
             }
-            self.text(&day.to_string(), &self.small, [x - 20., y, 40.], true, 0.95)?;
+            self.text(
+                &day.to_string(),
+                &self.plain,
+                [x, y, COLUMN],
+                Align::Center,
+                tone,
+            )?;
         }
         let mut visible = |items: &[notify::Notification]| {
             *limit = items.len().saturating_sub(2);
@@ -529,40 +753,38 @@ impl Canvas<'_> {
         } else {
             visible(&notify::global_store().read().items)
         };
+        const LIST: f32 = 340.;
         if entries.is_empty() {
-            self.label("No notifications", 35., 393., 300.)?;
-            self.sub(
-                if crate::native_notifications::is_connected() {
+            let connected = crate::native_notifications::is_connected();
+            self.empty(
+                [CARD_X, LIST, CARD_W, BOTTOM - LIST],
+                "\u{ea8f}",
+                "No notifications",
+                if connected {
                     "You're all caught up."
                 } else {
                     "Enable Windows alerts in Venu settings."
                 },
-                35.,
-                421.,
-                305.,
             )?;
         }
         for (i, item) in entries.iter().enumerate() {
-            let y = 346. + 68. * i as f32;
-            self.card([22., y, 336., 62.]);
-            self.spot(Action::Read(item.id), [22., y, 292., 62.]);
-            self.sub(
-                &format!("{}   {}", item.app, local_time(&item.time_str, self.h24)),
-                36.,
-                y + 18.,
-                265.,
-            )?;
+            let y = LIST + 73. * i as f32;
+            let card = [CARD_X, y, CARD_W, 65.];
+            let width = LAST - 16. - CARD_X;
+            self.card(card);
+            self.card_spot(Action::Read(item.id), [CARD_X, y, width, 65.], card);
+            self.sub(&self.source(item), LEFT, y + 22., width - 24.)?;
             self.label(
                 if item.title.is_empty() {
                     &item.body
                 } else {
                     &item.title
                 },
-                36.,
-                y + 40.,
-                273.,
+                LEFT,
+                y + 43.,
+                width - 24.,
             )?;
-            self.button(Action::Dismiss(item.id), "\u{e711}", 332., y + 31.)?;
+            self.cross(Action::Dismiss(item.id), LAST, y + 32.5)?;
         }
         self.footer(
             Action::Native(Control::Clock),
@@ -573,19 +795,19 @@ impl Canvas<'_> {
     }
 }
 impl Center {
-    pub(super) unsafe fn draw(&mut self, cfg: &Config) -> Result<()> {
+    pub(super) unsafe fn draw(&mut self, cfg: &Styled) -> Result<()> {
         let t = self.layer.begin(self.size)?;
         let s = self.scale;
         let border = round(
             rect(7. * s, 6. * s, (WIDTH - 14.) * s, (HEIGHT - 14.) * s),
-            radius(48. * s, cfg.roundness),
+            design::panel_corner(cfg.roundness) * s,
         );
         self.layer.glass(
             &t,
             self.at,
             self.size,
             &border,
-            0.63 + cfg.opacity.min(90) as f32 * 0.002,
+            design::panel_tint(cfg.opacity),
         )?;
         let engine = &self.layer.text;
         let font = |family: &str, size: f32, weight| -> Result<IDWriteTextFormat> {
@@ -593,32 +815,50 @@ impl Center {
             engine.set_ellipsis(&f);
             Ok(f)
         };
+        let family = cfg.look.font.as_str();
+        let (bold, normal) = (DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_NORMAL);
         let mut c = Canvas {
             h24: self.state.h24,
             brush: t.CreateSolidColorBrush(&color(1., 1.), None)?,
-            title: font("Segoe UI", 19., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
-            body: font("Segoe UI", 14., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
-            small: font("Segoe UI", 12., DWRITE_FONT_WEIGHT_NORMAL)?,
-            glyph: font("Segoe MDL2 Assets", 16., DWRITE_FONT_WEIGHT_NORMAL)?,
+            accent: cfg.look.accent,
+            roundness: cfg.roundness,
+            title: font(family, design::TITLE, bold)?,
+            heading: font(family, design::HEADING, bold)?,
+            body: font(family, design::BODY, bold)?,
+            plain: font(family, design::BODY, normal)?,
+            small: font(family, design::SMALL, normal)?,
+            glyph: font(engine.icons, design::ICON, normal)?,
+            mark: font(engine.icons, design::ICON_SMALL, normal)?,
             target: t,
             engine,
             scale: s,
             hover: self.hover,
             spots: vec![],
         };
-        c.text("Control Center", &c.title, [27., 36., 205.], false, 1.)?;
+        let bright = color(1., design::HIGH);
+        let title = [LEFT, 36., 190.];
+        c.text("Control Center", &c.title, title, Align::Left, bright)?;
         if let Some(v) = self.state.battery {
-            c.symbol("\u{e83f}", 248., 37.)?;
-            c.sub(&format!("{v}%"), 266., 36., 50.)?;
+            let right = LAST - 24.;
+            let width = c.percent(v as u32, right, 36.)?;
+            let x = right - width - 6. - design::ICON * 0.5;
+            c.icon("\u{e83f}", &c.glyph, x, 36., color(1., design::MID))?;
         }
-        c.button(Action::Close, "\u{e711}", 337., 36.)?;
-        c.fill([22., 60., 336., 39.], 14., color(0., 0.19));
+        c.cross(Action::Close, LAST, 36.)?;
         c.fill(
-            [25. + 110. * self.indicator_pos, 63., 110., 33.],
-            11.,
-            color(1., 0.17),
+            [CARD_X, 62., CARD_W, 36.],
+            c.corner(design::CONTROL),
+            color(0., 0.19),
         );
-        for (i, (tab, name)) in [
+        const TAB: f32 = (CARD_W - 6.) / 3.;
+        let tab = |i: f32| [CARD_X + 3. + TAB * i, 65., TAB, 30.];
+        let corner = c.corner(design::CHIP);
+        c.fill(
+            tab(self.indicator_pos),
+            corner,
+            color(1., design::TRACK_FILL),
+        );
+        for (i, (target, name)) in [
             (Control::Quick, "Controls"),
             (Control::Tray, "Tray"),
             (Control::Clock, "Notifications"),
@@ -626,11 +866,21 @@ impl Center {
         .iter()
         .enumerate()
         {
-            let x = 25. + 110. * i as f32;
-            let area = [x, 63., 110., 33.];
-            let emphasis = (1. - (self.indicator_pos - i as f32).abs()).max(0.);
-            c.spot(Action::Tab(*tab), area);
-            c.text(name, &c.body, [x, 79., 110.], true, 0.75 + 0.25 * emphasis)?;
+            let area = tab(i as f32);
+            let chosen = (1. - (self.indicator_pos - i as f32).abs()).max(0.);
+            let action = Action::Tab(*target);
+            c.push_spot(action, area);
+            if c.hover == Some(action) {
+                c.fill(area, corner, color(1., design::HOVER_FILL * (1. - chosen)));
+            }
+            let tone = design::MID + (design::HIGH - design::MID) * chosen;
+            c.text(
+                name,
+                &c.body,
+                [area[0], 80., TAB],
+                Align::Center,
+                color(1., tone),
+            )?;
         }
         match self.tab {
             Control::Quick if self.wifi => {
@@ -673,7 +923,7 @@ impl Center {
                         .cloned()
                 });
                 if let Some(n) = item {
-                    c.detail(&n)?;
+                    c.detail(&n, family)?;
                 } else {
                     self.detail = None;
                     c.alerts(

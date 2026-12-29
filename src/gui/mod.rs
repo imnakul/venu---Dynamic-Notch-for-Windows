@@ -169,7 +169,7 @@ const NAV_TREE_SECS: f32 = 0.18;
 
 /// The label column of a [`SettingsApp::slider_line`]. Fixed, so every slider
 /// on a page starts at the same x whatever its label says.
-const SLIDER_LABEL_WIDTH: f32 = 84.0;
+const SLIDER_LABEL_WIDTH: f32 = 108.0;
 
 /// Room left beside a slider for its value readout.
 const SLIDER_VALUE_WIDTH: f32 = SLIDER_VALUE_BOX + 8.0;
@@ -177,8 +177,6 @@ const SLIDER_VALUE_WIDTH: f32 = SLIDER_VALUE_BOX + 8.0;
 /// Width of a slider's value box. Fixed, so a page's sliders end on the same
 /// edge as its dropdowns and colour buttons.
 const SLIDER_VALUE_BOX: f32 = 96.0;
-/// The longest a slider track runs in New View, as in the prototype.
-const COMPACT_TRACK: f32 = 340.0;
 /// A New View slider that shares its label's line: short enough to leave the
 /// label and its help room for one line beside it.
 const INLINE_TRACK: f32 = 240.0;
@@ -230,7 +228,7 @@ impl ToggleExt for egui::Ui {
             SettingsApp::row_end(self, 0.0);
             return response;
         }
-        let track = Vec2::new(35.0, 20.0);
+        let track = Vec2::new(crate::design::switch::WIDTH, crate::design::switch::HEIGHT);
         let galley = (!label.is_empty()).then(|| {
             label.into_galley(
                 self,
@@ -263,7 +261,7 @@ impl ToggleExt for egui::Ui {
             true,
         );
         let hover = response.hovered() && self.is_enabled();
-        let fade = if self.is_enabled() { 1.0 } else { 0.4 };
+        // egui fades a disabled control itself, so nothing here fades again.
         let track_rect = Rect::from_min_size(
             egui::pos2(rect.left(), rect.center().y - track.y * 0.5),
             track,
@@ -276,7 +274,7 @@ impl ToggleExt for egui::Ui {
         self.painter().rect_filled(
             track_rect,
             Rounding::same(track.y * 0.5),
-            lerp_color(off, theme::accent(), t).gamma_multiply(fade),
+            lerp_color(off, theme::accent(), t),
         );
         // The knob stretches a little while pressed, like a finger on it.
         let press = self.ctx().animate_bool_with_time(
@@ -297,21 +295,17 @@ impl ToggleExt for egui::Ui {
         self.painter().rect_filled(
             knob.translate(Vec2::new(0.0, 0.5)).expand(0.5),
             Rounding::same(radius + 0.5),
-            Color32::from_black_alpha(60).gamma_multiply(fade),
+            Color32::from_black_alpha(60),
         );
-        self.painter().rect_filled(
-            knob,
-            Rounding::same(radius),
-            Color32::WHITE.gamma_multiply(fade),
-        );
+        self.painter()
+            .rect_filled(knob, Rounding::same(radius), Color32::WHITE);
 
         if let Some(galley) = galley {
             let pos = egui::pos2(
                 track_rect.right() + 10.0,
                 rect.center().y - galley.size().y * 0.5,
             );
-            self.painter()
-                .galley(pos, galley, theme::text_primary().gamma_multiply(fade));
+            self.painter().galley(pos, galley, theme::text_primary());
         }
         response
     }
@@ -363,6 +357,7 @@ enum Icon {
     Image,
     Notch,
     Monitor,
+    Dock,
     ControlCenter,
     WindowSwipe,
     Bolt,
@@ -397,7 +392,7 @@ impl PageId {
             PageId::Widgets => Icon::Widgets,
             PageId::Notifications => Icon::Notifications,
             PageId::Banner => Icon::Monitor,
-            PageId::Dock => Icon::Layout,
+            PageId::Dock => Icon::Dock,
             PageId::ControlCenter => Icon::ControlCenter,
             PageId::WindowSwipe => Icon::WindowSwipe,
             PageId::Flash => Icon::Bolt,
@@ -868,7 +863,7 @@ thread_local! {
 /// Room inside a card: from its edges to the settings on it, and above and
 /// below each setting.
 const CARD_PAD_X: f32 = 16.0;
-const ROW_PAD_Y: f32 = 16.0;
+const ROW_PAD_Y: f32 = 12.0;
 
 /// Space above a group's first setting. A flat group sits right under its
 /// heading, so it needs less than a panel does inside its edge.
@@ -961,7 +956,7 @@ impl SettingsApp {
         );
         card.painter.set(card.slot, {
             let mut shape =
-                egui::epaint::RectShape::filled(rect, Rounding::same(9.0), theme::card());
+                egui::epaint::RectShape::filled(rect, Rounding::same(10.0), theme::card());
             shape.stroke = Stroke::new(1.0, theme::divider());
             shape
         });
@@ -984,7 +979,7 @@ impl SettingsApp {
         let empty = ui.cursor().top() - top <= card_pad_top(flat) + 1.0;
         Self::card_end(ui);
         if !empty {
-            ui.add_space(18.0);
+            ui.add_space(16.0);
         }
         between(ui);
         Self::card_open(ui, left, right, flat);
@@ -1447,7 +1442,7 @@ impl SettingsApp {
                     .font(theme::medium(theme::SIZE_HELP))
                     .color(theme::text_secondary()),
             );
-            ui.add_space(14.0);
+            ui.add_space(12.0);
 
             // A three-second sample here in Settings. It never schedules or
             // plays anything on the desktop; that is "Preview a flash now".
@@ -1516,7 +1511,7 @@ impl SettingsApp {
             ui.painter()
                 .with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
                 .galley(pos, galley, fg_color);
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             if controls::small_button(ui, label)
                 .on_hover_text("Shows the banner here for three seconds")
                 .clicked()
@@ -1849,9 +1844,9 @@ impl SettingsApp {
                     // The bottom holds only Star on GitHub and the sign-off;
                     // Preferences is the last row of the rail above.
                     Self::sidebar_footer(ui, compact);
-                    ui.add_space(6.);
+                    ui.add_space(8.0);
                     Self::github_card(ui, compact);
-                    ui.add_space(10.);
+                    ui.add_space(12.0);
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         // The rail scrolls like the page beside it does, so
                         // a long list of results is never out of reach.
@@ -2111,7 +2106,7 @@ impl SettingsApp {
                     tab = page.part_of(section);
                 }
                 let labels: Vec<&str> = page.tabs.iter().map(|(label, _)| *label).collect();
-                if !labels.is_empty() && scrolling_center.is_none() {
+                if labels.len() > 1 && scrolling_center.is_none() {
                     let badge = page
                         .tabs
                         .iter()
@@ -2159,8 +2154,7 @@ impl SettingsApp {
                                 ui.set_width(width);
                                 if let Some(height) = scrolling_center {
                                     Self::draw_stage(ui, &cfg_guard, page, blocked, false, height);
-                                    // The single Preview heading travels with the drawer.
-                                    controls::tabs(ui, tab_id, &labels, tab);
+                                    ui.add_space(theme::GAP_S);
                                 }
                                 page_before = Some(cfg_guard.clone());
                                 let mut cx = PageCtx {
@@ -2244,7 +2238,7 @@ impl SettingsApp {
                                                 ui.scroll_to_rect(heading.rect, Some(Align::TOP));
                                             }
                                             Self::fold(ui, open_id, reveal, |ui| {
-                                                ui.add_space(3.0);
+                                                ui.add_space(4.0);
                                                 Self::draw_section(ui, page, section, &mut cx);
                                             });
                                         }
@@ -2440,18 +2434,19 @@ impl SettingsApp {
 
         // Nothing on this window animates on a clock of its own: egui asks for
         // its own frames while a transition is running, and the tray wakes the
-        // context directly when it wants the window back. What is left is the
-        // config the notch shares with it — an inline focus edit or the
-        // click-through chord can change it from the other thread — so while
-        // the window is on screen it re-reads that a few times a second, and
-        // while it is in the tray it does not run at all.
+        // context directly when it wants the window back. The notch and the
+        // Dock ask for a frame when they change a setting shown here. The
+        // slow repeat below only covers state with no such signal, such as a
+        // monitor being plugged in, and keeps the live readings on the
+        // Widgets page coming. In the tray it does not run at all.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let page = &pages_for(self.config.read().settings_window.view)[self.active];
         if self.on_screen && !minimized && page.id == PageId::Widgets {
             crate::stats::request_sampling();
         }
         if self.on_screen && !minimized {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            let secs = if page.id == PageId::Widgets { 1 } else { 2 };
+            ctx.request_repaint_after(std::time::Duration::from_secs(secs));
         } else if SETTINGS_HWND.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             // eframe hands over the window handle with a frame. Keep asking,
             // slowly, until it has — the tray needs it to restore the window.
@@ -2556,6 +2551,16 @@ fn paint_icon(p: &egui::Painter, g: Icon, c: egui::Pos2, color: Color32) {
             Icon::Widgets => 3,
             Icon::Notifications => 4,
             Icon::Monitor => 5,
+            Icon::Dock => {
+                // A screen's lower edge with a row of icons on it.
+                let stroke = Stroke::new(1.35, color);
+                let bar = Rect::from_center_size(c + Vec2::new(0., 2.5), Vec2::new(16., 8.));
+                p.rect_stroke(bar, 2.5, stroke);
+                for x in [-4.5, 0., 4.5] {
+                    p.circle_filled(bar.center() + Vec2::new(x, 0.), 1.4, color);
+                }
+                return;
+            }
             Icon::ControlCenter => {
                 for sign in [-1., 1.] {
                     let y = c.y + sign * 4.;

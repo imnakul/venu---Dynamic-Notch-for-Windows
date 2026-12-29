@@ -1,5 +1,5 @@
 //! Read-only Settings previews. No desktop HWNDs, shell commands or capture.
-use super::{render, status, Config, Item, Layer, Layout};
+use super::{render, status, Item, Layer, Layout, Styled};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use windows::{
@@ -54,7 +54,7 @@ pub(crate) struct Dock {
     clock: Layer,
     snapshot: Arc<Snapshot>,
     lifts: Vec<f32>,
-    last: Option<(Config, RECT, f32, Option<usize>, status::View)>,
+    last: Option<(Styled, RECT, f32, Option<usize>, status::View)>,
     layout: Option<Layout>,
 }
 impl Dock {
@@ -122,14 +122,15 @@ impl Dock {
             .last
             .as_ref()
             .is_some_and(|(prev, bounds, dpi, _, clock)| {
-                prev == d && *bounds == area && *dpi == scale && *clock == view
+                prev.matches(cfg) && *bounds == area && *dpi == scale && *clock == view
             });
         if !changed && same_panel && self.last.as_ref().is_some_and(|last| last.3 == selected) {
             return Ok((None, moving));
         }
         self.layer.flush = view.flush;
+        let styled = Styled::from(cfg);
         unsafe {
-            self.layer.draw(&l, items, d, selected, None)?;
+            self.layer.draw(&l, items, &styled, selected, None)?;
         }
         let r = l.plate;
         let mut result = vec![Picture::read(
@@ -141,7 +142,7 @@ impl Dock {
         )];
         if d.tray && !same_panel {
             unsafe {
-                status::Panel::draw(&mut self.clock, &view, d)?;
+                status::Panel::draw(&mut self.clock, &view, &styled)?;
             }
             let h = view.size.cy as f32 - 2.;
             result.push(Picture::read(
@@ -156,7 +157,7 @@ impl Dock {
         if let Some(last) = self.last.as_mut().filter(|_| same_panel) {
             last.3 = selected;
         } else {
-            self.last = Some((d.clone(), area, scale, selected, view));
+            self.last = Some((styled, area, scale, selected, view));
         }
         Ok((Some(result), moving))
     }

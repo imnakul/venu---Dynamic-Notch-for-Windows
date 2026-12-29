@@ -13,13 +13,14 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1DCRenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::{Blur, Painter};
 use crate::config::AppConfig;
+use crate::design::{self, DANGER};
 use crate::notch::clipboard;
 use crate::notch::geom;
 use crate::notch::layout::{self, Rect, ShelfRow, WAVE_BARS};
@@ -36,33 +37,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_LAYER_PARAMETERS, D2D1_ROUNDED_RECT,
 };
 
-/// A warm red for destructive menu items.
-const DANGER: theme::Rgba = [0.96, 0.40, 0.38, 1.0];
 const WHITE: theme::Rgba = [1.0, 1.0, 1.0, 1.0];
-
-/// The text and control colours on the glass right-click menu, shared with
-/// the Dock menu and Settings so they read as one app. Kept in step by hand:
-/// the GUI works in egui bytes, the notch in Direct2D floats.
-struct MenuColors {
-    divider: theme::Rgba,
-    track_off: theme::Rgba,
-    text_primary: theme::Rgba,
-    text_secondary: theme::Rgba,
-    text_tertiary: theme::Rgba,
-}
-
-impl MenuColors {
-    fn new() -> Self {
-        let rgb = |r: u8, g: u8, b: u8| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
-        Self {
-            divider: [1.0, 1.0, 1.0, 0.09],
-            track_off: [1.0, 1.0, 1.0, 0.14],
-            text_primary: rgb(244, 244, 247),
-            text_secondary: rgb(178, 178, 190),
-            text_tertiary: rgb(128, 128, 142),
-        }
-    }
-}
 
 /// Segoe MDL2 Assets glyphs used here.
 const GLYPH_PASTE: &str = "\u{E77F}";
@@ -120,14 +95,21 @@ impl Painter {
     ) {
         let chip = r + 4.0;
         if active {
-            self.dot(t, cx, cy, chip, theme::fade(cfg.notch.accent, alpha * 0.22));
-            self.glyph(t, glyph, 12.0, cx, cy, theme::fade(cfg.notch.accent, alpha));
+            self.dot(t, cx, cy, chip, theme::fade(cfg.notch.accent, alpha * 0.28));
+            self.glyph(
+                t,
+                glyph,
+                design::ICON_SMALL,
+                cx,
+                cy,
+                theme::fade(self.pal.text_hi, alpha),
+            );
         } else {
             self.dot(t, cx, cy, chip, theme::fade(self.pal.well, alpha * 1.3));
             self.glyph(
                 t,
                 glyph,
-                12.0,
+                design::ICON_SMALL,
                 cx,
                 cy,
                 theme::fade(self.pal.text_mid, alpha),
@@ -245,8 +227,7 @@ impl Painter {
         }
         let lift = 0.0;
         let card = d2d(menu.rect);
-        let r = (24.0 * cfg.dock.roundness.min(100) as f32 / 100.0).max(6.0);
-        let colors = MenuColors::new();
+        let r = design::panel_corner(cfg.dock.roundness);
 
         // Soft shadow: a few widening, fading plates under the card.
         for i in 0..3 {
@@ -275,7 +256,7 @@ impl Painter {
                 let _ = underlay::punch(t, &geometry, a);
                 self.glass.push(Shape {
                     geometry,
-                    opacity: 0.72 * a,
+                    opacity: design::BACKDROP * a,
                 });
             }
         } else if blur == Blur::Sampled {
@@ -294,7 +275,7 @@ impl Painter {
                             M32: card.top,
                             ..Default::default()
                         });
-                        brush.SetOpacity(0.72 * a);
+                        brush.SetOpacity(design::BACKDROP * a);
                         t.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: card,
@@ -307,9 +288,19 @@ impl Painter {
                 }
             }
         }
-        let tint = 0.63 + cfg.dock.opacity.min(90) as f32 * 0.002;
-        self.fill_rrect(t, card, r, [0.08, 0.09, 0.12, tint * a]);
-        self.sheen(t, card, r, a);
+        let [red, green, blue] = design::GLASS;
+        // With no blur, whatever is behind would show through as sharp text.
+        let tint = match blur {
+            Blur::Off => 0.96,
+            _ => design::panel_tint(cfg.dock.opacity),
+        } * a;
+        self.fill_rrect(t, card, r, [red, green, blue, tint]);
+        let edge = D2D1_ROUNDED_RECT {
+            rect: card,
+            radiusX: r,
+            radiusY: r,
+        };
+        let _ = unsafe { crate::dock::sheen(t, &edge, a) };
 
         let menu_dy = lift;
         // The highlight, under the rows.
@@ -334,7 +325,7 @@ impl Painter {
                     hl.right,
                     hl.bottom + menu_dy,
                 )),
-                8.0,
+                design::inner_corner(design::CONTROL, cfg.dock.roundness),
                 theme::fade(tone, hl_alpha * strength),
             );
         }
@@ -351,13 +342,13 @@ impl Painter {
                     self.fill_rrect(
                         t,
                         D2D_RECT_F {
-                            left: left + 8.0,
+                            left: left + 10.0,
                             top: ry - 0.5,
-                            right: right - 8.0,
+                            right: right - 10.0,
                             bottom: ry + 0.5,
                         },
                         0.5,
-                        theme::fade(colors.divider, a),
+                        theme::fade(WHITE, design::SEPARATOR * a),
                     );
                     y += menu_model::SEP_H;
                     continue;
@@ -370,32 +361,33 @@ impl Painter {
                     ..
                 } => {
                     let cy = y + menu_model::ROW_H * 0.5;
-                    let tone = if *danger && lit_here {
-                        DANGER
-                    } else if lit_here {
-                        WHITE
+                    let tone = if *danger { DANGER } else { WHITE };
+                    let quiet = if *danger || lit_here {
+                        design::HIGH
                     } else {
-                        colors.text_secondary
+                        design::MID
                     };
-                    self.glyph(t, glyph, 12.0, left + 16.0, cy, theme::fade(tone, a));
-                    let text_tone = if *danger && lit_here {
-                        DANGER
-                    } else {
-                        colors.text_primary
-                    };
+                    self.glyph(
+                        t,
+                        glyph,
+                        design::BODY,
+                        left + design::menu::GLYPH,
+                        cy,
+                        theme::fade(tone, quiet * a),
+                    );
                     if let Some((layout, _, h)) =
-                        self.measure_text(family, label, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)
+                        self.measure_text(family, label, design::BODY, DWRITE_FONT_WEIGHT_MEDIUM)
                     {
                         self.draw_layout(
                             t,
                             &layout,
-                            left + 34.0,
+                            left + design::menu::LABEL,
                             cy - h * 0.5,
-                            theme::fade(text_tone, a),
+                            theme::fade(tone, design::HIGH * a),
                         );
                     }
                     if let Some(on) = toggle {
-                        self.switch(t, cfg, &colors, (right - 10.0, cy), *on, a);
+                        self.switch(t, cfg, (right - 10.0, cy), *on, a);
                     }
                 }
                 MenuRow::Pair(first, second) => {
@@ -410,16 +402,19 @@ impl Painter {
                             bottom: cy + 8.0,
                         },
                         0.5,
-                        theme::fade(colors.divider, a),
+                        theme::fade(WHITE, design::SEPARATOR * a),
                     );
                     for (half, item) in [(0u8, first), (1u8, second)] {
                         let hot = lit.is_some_and(|s| s.row == index && s.half == half);
-                        let tone = if hot { WHITE } else { colors.text_secondary };
+                        let quiet = if hot { design::HIGH } else { design::MID };
                         let (from, to) = if half == 0 { (left, mid) } else { (mid, right) };
                         let centre = (from + to) * 0.5;
-                        if let Some((layout, w, h)) =
-                            self.measure_text(family, item.label, 12.5, DWRITE_FONT_WEIGHT_MEDIUM)
-                        {
+                        if let Some((layout, w, h)) = self.measure_text(
+                            family,
+                            item.label,
+                            design::BODY,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                        ) {
                             let group = w + 20.0;
                             let start = centre - group * 0.5;
                             // Arrows point outward: ‹ Previous | Next ›.
@@ -428,13 +423,20 @@ impl Painter {
                             } else {
                                 (start + w + 14.0, start)
                             };
-                            self.glyph(t, item.glyph, 11.0, glyph_x, cy, theme::fade(tone, a));
+                            self.glyph(
+                                t,
+                                item.glyph,
+                                design::ICON_SMALL,
+                                glyph_x,
+                                cy,
+                                theme::fade(WHITE, quiet * a),
+                            );
                             self.draw_layout(
                                 t,
                                 &layout,
                                 text_x,
                                 cy - h * 0.5,
-                                theme::fade(colors.text_primary, a),
+                                theme::fade(WHITE, design::HIGH * a),
                             );
                         }
                     }
@@ -445,94 +447,37 @@ impl Painter {
         unsafe { t.SetTransform(&Matrix3x2::identity()) };
     }
 
-    /// The Dock's bright lip: a faint wash down the card and a hairline
-    /// edge that is brightest along the top.
-    fn sheen(&self, t: &ID2D1DCRenderTarget, card: D2D_RECT_F, r: f32, a: f32) {
-        use windows::Win32::Graphics::Direct2D::{
-            Common::{D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F},
-            ID2D1LinearGradientBrush, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-        };
-        let gradient = |values: [f32; 4]| -> Option<ID2D1LinearGradientBrush> {
-            let stops: Vec<_> = [0.0, 0.19, 0.72, 1.0]
-                .into_iter()
-                .zip(values)
-                .map(|(position, alpha)| D2D1_GRADIENT_STOP {
-                    position,
-                    color: D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: alpha * a,
-                    },
-                })
-                .collect();
-            unsafe {
-                let stops = t
-                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-                    .ok()?;
-                t.CreateLinearGradientBrush(
-                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F {
-                            x: card.left,
-                            y: card.top,
-                        },
-                        endPoint: D2D_POINT_2F {
-                            x: card.left,
-                            y: card.bottom,
-                        },
-                    },
-                    None,
-                    &stops,
-                )
-                .ok()
-            }
-        };
-        let shape = D2D1_ROUNDED_RECT {
-            rect: card,
-            radiusX: r,
-            radiusY: r,
-        };
-        unsafe {
-            if let Some(b) = gradient([0.14, 0.045, 0.005, 0.075]) {
-                t.FillRoundedRectangle(&shape, &b);
-            }
-            if let Some(b) = gradient([0.69, 0.29, 0.16, 0.38]) {
-                t.DrawRoundedRectangle(&shape, &b, 1.3, None);
-            }
-        }
-    }
-
     /// A small on/off switch whose right edge and vertical centre are `(right, cy)`.
     fn switch(
         &self,
         t: &ID2D1DCRenderTarget,
         cfg: &AppConfig,
-        colors: &MenuColors,
         (right, cy): (f32, f32),
         on: bool,
         a: f32,
     ) {
-        let (w, h) = (26.0, 15.0);
+        let (w, h) = (design::switch::WIDTH, design::switch::HEIGHT);
+        let knob = design::switch::KNOB * 0.5;
         let track = D2D_RECT_F {
             left: right - w,
             top: cy - h * 0.5,
             right,
             bottom: cy + h * 0.5,
         };
-        if on {
-            self.fill_rrect(t, track, h * 0.5, theme::fade(cfg.notch.accent, a));
-            self.dot(t, right - h * 0.5, cy, h * 0.5 - 2.0, [1.0, 1.0, 1.0, a]);
+        let (fill, x, tone) = if on {
+            let accent = design::on_glass(cfg.notch.accent);
+            (
+                theme::fade(accent, a),
+                right - h * 0.5,
+                design::knob_on(accent),
+            )
         } else {
-            self.fill_rrect(t, track, h * 0.5, theme::fade(colors.track_off, a));
-            self.dot(
-                t,
-                right - w + h * 0.5,
-                cy,
-                h * 0.5 - 2.0,
-                theme::fade(colors.text_tertiary, a),
-            );
-        }
+            let off = theme::fade(WHITE, design::TRACK_FILL * a);
+            (off, right - w + h * 0.5, WHITE)
+        };
+        self.fill_rrect(t, track, h * 0.5, fill);
+        self.dot(t, x, cy + 1.0, knob, [0.0, 0.0, 0.0, 0.22 * a]);
+        self.dot(t, x, cy, knob, theme::fade(tone, a));
     }
 
     // -- the music wave -------------------------------------------------------
@@ -626,11 +571,11 @@ impl Painter {
                 t,
                 family,
                 "Play something in any app and it shows up here.",
-                11.5,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
                 cy + 20.0,
-                theme::fade(self.pal.text_lo, alpha * 0.8),
+                theme::fade(self.pal.text_lo, alpha),
             );
             return;
         }
@@ -642,7 +587,11 @@ impl Painter {
             1.0
         };
         let art = geom::media_art(body, aspect, stacked);
-        let radius = if stacked { 12.0 } else { 9.0 };
+        let radius = if stacked {
+            design::CARD
+        } else {
+            design::CONTROL
+        };
 
         // A soft halo in the accent behind the art, so it sits in the panel
         // rather than being pasted on it.
@@ -700,7 +649,7 @@ impl Painter {
                 t,
                 family,
                 title,
-                15.0,
+                theme::SIZE_HEADING,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 column,
                 y,
@@ -718,7 +667,7 @@ impl Painter {
                     t,
                     family,
                     &sub,
-                    12.0,
+                    theme::SIZE_BODY,
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     column,
                     y,
@@ -743,7 +692,7 @@ impl Painter {
                 t,
                 family,
                 title,
-                15.0,
+                theme::SIZE_HEADING,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 0.0,
                 column.right - column.left,
@@ -757,7 +706,7 @@ impl Painter {
                         t,
                         family,
                         &byline,
-                        12.0,
+                        theme::SIZE_BODY,
                         DWRITE_FONT_WEIGHT_MEDIUM,
                         0.0,
                         column.right - column.left,
@@ -770,10 +719,10 @@ impl Painter {
                 self.label(
                     t,
                     family,
-                    &source.to_uppercase(),
-                    theme::SIZE_LABEL - 1.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    theme::TRACK_LABEL,
+                    source,
+                    theme::SIZE_LABEL,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
                     column.right - column.left,
                     column.left,
                     y + 6.0,
@@ -844,7 +793,7 @@ impl Painter {
         let elapsed = clock_text(position);
         let total = clock_text(now.duration_secs);
         let mono = crate::fonts::GEIST_MONO;
-        let size = 10.0;
+        let size = theme::SIZE_LABEL;
         let Some((elapsed_layout, ew, eh)) =
             self.measure_text(mono, &elapsed, size, DWRITE_FONT_WEIGHT_MEDIUM)
         else {
@@ -864,33 +813,28 @@ impl Painter {
         if track_right - track_left < 20.0 {
             return;
         }
-        let track = D2D_RECT_F {
-            left: track_left,
-            top: cy - 1.5,
-            right: track_right,
-            bottom: cy + 1.5,
-        };
-        self.fill_rrect(t, track, 1.5, theme::fade(self.pal.well, alpha * 2.2));
         let fraction = (position / now.duration_secs).clamp(0.0, 1.0) as f32;
-        let filled = D2D_RECT_F {
-            right: track_left + (track_right - track_left) * fraction,
-            ..track
-        };
-        if filled.right > filled.left + 1.0 {
-            self.fill_rrect(t, filled, 1.5, theme::fade(cfg.notch.accent, alpha));
-            self.dot(
-                t,
-                filled.right,
-                cy,
-                3.5,
-                theme::fade(self.pal.text_hi, alpha),
-            );
-        }
+        self.bar(
+            t,
+            track_left,
+            track_right,
+            cy,
+            fraction,
+            cfg.notch.accent,
+            alpha,
+        );
+        self.dot(
+            t,
+            track_left + (track_right - track_left) * fraction,
+            cy,
+            5.0,
+            theme::fade(self.pal.text_hi, alpha),
+        );
     }
 
     /// One line centred across `area`, top at `y`. Returns its height.
     #[allow(clippy::too_many_arguments)]
-    fn centred_label(
+    pub(super) fn centred_label(
         &self,
         t: &ID2D1DCRenderTarget,
         family: &str,
@@ -934,7 +878,7 @@ impl Painter {
             self.glyph(
                 t,
                 GLYPH_PIN,
-                20.0,
+                design::TITLE,
                 (body.left + body.right) * 0.5,
                 cy - 26.0,
                 theme::fade(self.pal.text_lo, alpha),
@@ -943,7 +887,7 @@ impl Painter {
                 t,
                 family,
                 "Drop files, folders or apps here",
-                13.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 body,
                 cy - 6.0,
@@ -953,7 +897,7 @@ impl Painter {
                 t,
                 family,
                 "Or add them in Settings \u{203A} Widgets \u{203A} Shelf. Venu keeps the path, never a copy.",
-                11.0,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
                 cy + 14.0,
@@ -968,30 +912,27 @@ impl Painter {
                 ShelfRow::Pinned => "PINNED".to_owned(),
                 ShelfRow::Recent => format!("NEWEST IN {}", snap.folder_name.to_uppercase()),
             };
-            self.label(
+            self.heading(
                 t,
                 family,
                 &heading,
-                theme::SIZE_LABEL - 1.0,
-                DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-                theme::TRACK_LABEL,
-                body.right - x - 60.0,
                 x,
                 y,
+                body.right - x - 60.0,
                 theme::fade(self.pal.text_lo, alpha),
             );
             if row == ShelfRow::Pinned && layout.pinned_overflow > 0 {
                 self.label(
                     t,
                     family,
-                    &format!("+{} MORE IN SETTINGS", layout.pinned_overflow),
-                    theme::SIZE_LABEL - 1.5,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    theme::TRACK_LABEL,
+                    &format!("+{} more in Settings", layout.pinned_overflow),
+                    theme::SIZE_LABEL,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    0.0,
                     160.0,
                     body.right - 150.0,
                     y,
-                    theme::fade(self.pal.text_lo, alpha * 0.8),
+                    theme::fade(self.pal.text_lo, alpha),
                 );
             }
         }
@@ -1006,7 +947,12 @@ impl Painter {
             };
             let shown = if entry.exists { alpha } else { alpha * 0.4 };
             let r = d2d(tile.rect);
-            self.fill_rrect(t, r, 10.0, theme::fade(self.pal.well, shown * 1.2));
+            self.fill_rrect(
+                t,
+                r,
+                design::CONTROL,
+                theme::fade(self.pal.text_hi, shown * design::CARD_FILL),
+            );
 
             let icon = D2D_RECT_F {
                 left: (r.left + r.right) * 0.5 - 16.0,
@@ -1018,20 +964,25 @@ impl Painter {
                 self.draw_icon(t, &entry.path, icon_px, icon, shown, generation)
             });
             if !drawn {
-                self.fill_rrect(t, icon, 7.0, theme::fade(self.pal.well, shown * 2.5));
+                self.fill_rrect(
+                    t,
+                    icon,
+                    design::CHIP,
+                    theme::fade(self.pal.well, shown * 2.5),
+                );
             }
             self.centred_label(
                 t,
                 family,
                 &entry.name,
-                9.5,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 D2D_RECT_F {
                     left: r.left + 3.0,
                     right: r.right - 3.0,
                     ..r
                 },
-                r.top + 41.0,
+                r.top + 40.0,
                 theme::fade(self.pal.text_mid, shown),
             );
         }
@@ -1107,7 +1058,7 @@ impl Painter {
             self.glyph(
                 t,
                 GLYPH_PASTE,
-                20.0,
+                design::TITLE,
                 (body.left + body.right) * 0.5,
                 cy - 26.0,
                 theme::fade(self.pal.text_lo, alpha),
@@ -1116,7 +1067,7 @@ impl Painter {
                 t,
                 family,
                 "Clipboard history is off",
-                13.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 body,
                 cy - 6.0,
@@ -1126,7 +1077,7 @@ impl Painter {
                 t,
                 family,
                 "Turn it on in Settings \u{203A} Widgets \u{203A} Clipboard. Kept in memory only.",
-                11.0,
+                theme::SIZE_LABEL,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
                 cy + 14.0,
@@ -1136,16 +1087,13 @@ impl Painter {
         }
 
         let items = clipboard::items();
-        self.label(
+        self.heading(
             t,
             family,
             &format!("CLIPBOARD  \u{00B7}  {}", items.len()),
-            theme::SIZE_LABEL - 1.0,
-            DWRITE_FONT_WEIGHT_EXTRA_BOLD,
-            theme::TRACK_LABEL,
-            body.right - body.left - 70.0,
             body.left,
             body.top,
+            body.right - body.left - 70.0,
             theme::fade(self.pal.text_lo, alpha),
         );
 
@@ -1154,7 +1102,7 @@ impl Painter {
                 t,
                 family,
                 "Copy some text and it shows up here. Click a row to copy it again.",
-                12.0,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 body,
                 cy - 4.0,
@@ -1164,33 +1112,33 @@ impl Painter {
         }
 
         let clear = d2d(layout::clipboard_clear_button(rect(body)));
-        self.label(
+        self.button_text(
             t,
             family,
-            "CLEAR",
-            theme::SIZE_LABEL - 1.0,
-            DWRITE_FONT_WEIGHT_BOLD,
-            theme::TRACK_LABEL,
-            clear.right - clear.left,
-            clear.left + 8.0,
-            body.top,
-            theme::fade(cfg.notch.accent, alpha),
+            "Clear all",
+            clear,
+            theme::fade(self.pal.text_mid, alpha),
         );
 
         let rows = layout::clipboard_rows(rect(body), items.len());
         for (row, text) in rows.iter().zip(items.iter()) {
             let r = d2d(*row);
-            self.fill_rrect(t, r, 7.0, theme::fade(self.pal.well, alpha * 1.1));
+            self.fill_rrect(
+                t,
+                r,
+                design::CONTROL,
+                theme::fade(self.pal.text_hi, alpha * design::CARD_FILL),
+            );
             self.label(
                 t,
                 family,
                 &clipboard::one_line(text),
-                11.5,
+                theme::SIZE_BODY,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 0.0,
                 r.right - r.left - 20.0,
                 r.left + 10.0,
-                r.top + 6.0,
+                r.top + 4.5,
                 theme::fade(self.pal.text_hi, alpha * 0.92),
             );
         }

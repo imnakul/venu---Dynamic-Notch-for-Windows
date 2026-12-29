@@ -5,63 +5,62 @@
 //! anything. System font fallback still applies on top of the private
 //! collection, so emoji, CJK and Devanagari in the marquee keep resolving.
 
+use std::sync::OnceLock;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
     IDWriteTextFormat, IDWriteTextLayout, IDWriteTextLayout1, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 
 /// Used whenever the configured family name is blank.
 const FALLBACK_FAMILY: &str = crate::fonts::GEIST;
 
+/// Cheap to clone: every surface shares one factory and one copy of the
+/// bundled fonts.
+#[derive(Clone)]
 pub struct TextEngine {
     pub factory: IDWriteFactory,
     /// `None` when the private collection could not be built (pre-1607
     /// Windows, or a malformed font file). Everything degrades to system
     /// fonts rather than failing.
     private_collection: Option<IDWriteFontCollection>,
-    private_families: Vec<String>,
+    /// Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets before it; the
+    /// two share their code points.
+    pub icons: &'static str,
 }
 
 unsafe impl Send for TextEngine {}
 unsafe impl Sync for TextEngine {}
 
+static SHARED: OnceLock<TextEngine> = OnceLock::new();
+
 impl TextEngine {
-    /// A system-only label renderer avoids registering another private font collection.
-    pub(crate) fn system_only() -> windows::core::Result<Self> {
-        Ok(Self {
-            factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
-            private_collection: None,
-            private_families: Vec::new(),
-        })
+    pub fn new() -> windows::core::Result<Self> {
+        if let Some(shared) = SHARED.get() {
+            return Ok(shared.clone());
+        }
+        let built = Self::build()?;
+        Ok(SHARED.get_or_init(|| built).clone())
     }
 
-    pub fn new() -> windows::core::Result<Self> {
+    fn build() -> windows::core::Result<Self> {
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-
-        let (private_collection, private_families) =
-            match crate::fonts::build_private_collection(&factory) {
-                Some(collection) => (
-                    Some(collection),
-                    crate::fonts::bundled_fonts()
-                        .iter()
-                        .map(|(_, name)| name.to_string())
-                        .collect(),
-                ),
-                None => {
-                    eprintln!("[notch] private font collection unavailable, using system fonts");
-                    (None, Vec::new())
-                }
-            };
-
-        Ok(Self {
+        let private_collection = crate::fonts::build_private_collection(&factory);
+        if private_collection.is_none() {
+            eprintln!("[notch] private font collection unavailable, using system fonts");
+        }
+        let mut engine = Self {
             factory,
             private_collection,
-            private_families,
-        })
+            icons: "Segoe MDL2 Assets",
+        };
+        if engine.system_has("Segoe Fluent Icons") {
+            engine.icons = "Segoe Fluent Icons";
+        }
+        Ok(engine)
     }
 
     /// Whether Windows has this font family installed.
@@ -88,12 +87,6 @@ impl TextEngine {
         }
     }
 
-    fn is_private(&self, family: &str) -> bool {
-        self.private_families
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case(family))
-    }
-
     /// The family to actually ask DirectWrite for, given what the user picked.
     pub fn resolve_family(requested: &str) -> &str {
         if requested.trim().is_empty() {
@@ -114,8 +107,9 @@ impl TextEngine {
 
         // Only hand DirectWrite the private collection when the requested
         // family actually lives in it; otherwise use the system family list.
-        let has_private = self.is_private(family) && self.private_collection.is_some();
-        if crate::fonts::is_bundled_family(family) && !has_private {
+        let bundled = crate::fonts::is_bundled_family(family);
+        let has_private = bundled && self.private_collection.is_some();
+        if bundled && !has_private {
             family = crate::fonts::SYSTEM_FALLBACK;
         }
         let family_hstr = HSTRING::from(family);
@@ -147,6 +141,13 @@ impl TextEngine {
     pub fn set_wrapping(format: &IDWriteTextFormat, wrapping: DWRITE_WORD_WRAPPING) {
         unsafe {
             let _ = format.SetWordWrapping(wrapping);
+        }
+    }
+
+    /// Centre a line inside the width it is laid out in.
+    pub fn center(format: &IDWriteTextFormat) {
+        unsafe {
+            let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
 

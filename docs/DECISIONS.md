@@ -2,6 +2,24 @@
 
 Trade-offs the owner decided, newest first. Each entry says what was chosen, what was rejected and why.
 
+## 2026-12-29 — Less background processor use
+
+- eframe is copied into `vendor/eframe` with one change: its event loop waits when the window due for a repaint is hidden. Rejected answering the hidden window’s paint requests from Venu, which would fight the event loop from outside, and upgrading egui, which is a much larger change. Check whether the copy is still needed at the next egui upgrade.
+- The banner is scrolled by the desktop compositor (DirectComposition). The cost is a graphics device held while a banner is on. Drawing every frame stays as the fallback for PCs without one, phrases too long for one texture, and clickable banners with a see-through background.
+- Settled moving text in the notch is scrolled the same way, in a small click-through window the notch owns. The faded ends are thin slices of falling opacity. Rejected Windows.UI.Composition, which can fade with a mask but ran 4% slow on a 120 Hz screen and does not report where the text is, so the text jumped when the notch took it back.
+- A chosen frame rate below the screen’s is stepped by Venu, because the compositor only runs at the screen’s own rate.
+- The Dock still re-reads its state every 850 ms while it is on. It covers many things Windows does not announce in one place, and the slow part already runs on another thread.
+
+## 2026-12-24 — One look for the whole app
+
+- The Dock, Control Center and menus take their accent and font from the notch. Rejected a separate accent and font for each, which meant three settings to keep matching by hand, and following the Windows accent, which would ignore a choice already made in Venu.
+- Sizes, text strengths and parts shared by the glass surfaces live in `src/design.rs`. They are defaults only: the user’s own roundness, opacity and scale always win, and a roundness of 0 is square all the way in.
+- An accent too dark to see on glass is lightened just enough to reach 4.5:1. The saved colour is not changed.
+- See-through themes get a soft dark backing behind small text. Rejected a stronger tint over the whole panel, which would undo the transparency the user picked.
+- Settings keeps its own accent, light and dark themes, and row layout. It shares only the sizes, corners and switch, because it is a window to read, not glass over the desktop.
+- Switch Windows captions use the notch font, and fall back to Segoe UI for a title that font cannot spell. The choice is made per title, so one caption never mixes two fonts.
+- A test fails when a Settings file uses a size outside the shared steps. Rejected a written rule alone, which is how the sizes drifted apart.
+
 ## 2026-12-24 — Windows draws the glass
 
 - Put a click-through window holding Windows’ own live blur directly under each glass surface, and stop hiding Venu from screen capture. The surfaces keep their painting, input and drag and drop. See [the spec](specs/host-backdrop-glass.md) and `src/underlay.rs`.

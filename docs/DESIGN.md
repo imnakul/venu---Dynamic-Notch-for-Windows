@@ -1,7 +1,41 @@
-# Settings design language
+# Venu design language
 
-The Settings window uses one small set of tokens and components. New UI should
-use these and should not paint its own controls.
+Everything Venu draws takes its sizes, corners and text strengths from
+`src/design.rs`. New UI uses these tokens and the shared parts below, and
+does not paint its own controls or pick its own numbers.
+
+## Shared tokens (`src/design.rs`)
+
+| Group | Tokens |
+| --- | --- |
+| Corners | `CHIP` 6, `CONTROL` 10, `CARD` 16, `PANEL` 24 |
+| Text size | `SMALL` 11, `BODY` 13, `HEADING` 15, `TITLE` 20, `NUMBER` 30 |
+| Icons | `ICON_SMALL` 12, `ICON` 16 |
+| Text strength on glass | `HIGH` .97, `MID` .74, `LOW` .60 |
+| Fills and lines on glass | `CARD_FILL` .08, `HOVER_FILL` .11, `TRACK_FILL` .19, `SEPARATOR` .16, `DIVIDER` .30 |
+| Status colours | `DANGER`, `WARNING` |
+| Parts | `menu`, `switch`, `slider`: the row, knob and track sizes every surface shares |
+
+## Rules for the notch, Dock, Control Center and menus
+
+- **Accent and font** come from the notch settings. An accent too dark for
+  glass goes through `design::on_glass` before it is painted.
+- **The user's settings win.** Roundness, opacity, size and spacing the user
+  picks override the tokens. Roundness 0 is square all the way in.
+- **Small text needs 4.5:1 contrast** against solid themes
+  ([WCAG 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)).
+  See-through themes put a soft dark backing behind small text.
+- **Apply opacity once.** Multiply a colour's strength where it is painted
+  or in the colour itself, never both.
+
+## The automatic check
+
+`settings_has_no_one_off_sizes` in `src/design.rs` runs with `cargo test`. It
+reads `src/gui/*.rs` and fails, naming the file and line, on a gap, corner or
+text size outside the shared steps. It covers Settings only: the notch, Dock
+and Control Center scale their sizes, so review those by eye.
+
+# Settings
 
 ## Colour tokens (`src/gui/theme.rs`)
 
@@ -36,9 +70,22 @@ controls look milky. The window and cards stay glass with the accent tint; cards
 
 ## Sizes
 
-- Control height `CONTROL_HEIGHT` 30, corners `CONTROL_RADIUS` 8, cards 12.
+- Control height `CONTROL_HEIGHT` 30, corners `CONTROL_RADIUS` 10 (`design::CONTROL`), Old View cards the same.
 - Type: Geist; body 13, button labels Medium 13, help 12, section titles SemiBold.
-- Spacing: 8 between items; rows are padded by `ROW_PAD_Y` inside cards.
+- Spacing: 2, 4, 8, 12, 16 or 24; 8 between items (`GAP_S`), 12 between parts of a group (`GAP_M`). Rows are padded by `ROW_PAD_Y` inside cards.
+
+## Rows (`src/gui/rows.rs`)
+
+Label and help on the left, one control at the right edge.
+
+| Row | Call |
+| --- | --- |
+| Slider | `row_slider`, or `slider_line` inside a group |
+| Dropdown | `row_select` |
+| Switch, with help | `feature_switch` |
+| Heading, with help | `section_title`, `section_help`, `row_group` |
+| Reset or match button | `row_action` |
+| Wide content under its label | `row_stacked` |
 
 ## Page layout
 

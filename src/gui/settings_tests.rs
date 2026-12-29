@@ -2460,7 +2460,7 @@ fn card_panels(app: &mut SettingsApp, ctx: &egui::Context) -> usize {
         .filter(|s| {
             matches!(&s.shape, egui::Shape::Rect(r)
                 if r.fill == card
-                    && r.rounding == Rounding::same(9.0)
+                    && r.rounding == Rounding::same(crate::design::CONTROL)
                     && r.rect.left() > SIDEBAR_WIDTH)
         })
         .count()

@@ -596,7 +596,7 @@ fn format_local_time(universal_time: i64) -> String {
         hour => hour,
     };
     let period = if system.wHour >= 12 { "PM" } else { "AM" };
-    format!("{hour:02}:{:02} {period}", system.wMinute)
+    format!("{hour}:{:02} {period}", system.wMinute)
 }
 
 #[cfg(test)]

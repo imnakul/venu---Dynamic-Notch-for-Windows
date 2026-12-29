@@ -42,7 +42,7 @@ impl SettingsApp {
             cx.cfg.notch.reset_controls();
             *cx.changed = true;
         }
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         Self::sec_opening(ui, cx);
         Self::divider(ui);
@@ -125,14 +125,14 @@ impl SettingsApp {
         if input.open_with.hovers() {
             *cx.changed |= Self::slider_line(
                 ui,
-                "Delay",
+                "Hover delay",
                 controls::Slider::new(
                     &mut input.hover_delay_ms,
                     0..=InputConfig::MAX_HOVER_DELAY_MS,
                 )
                 .suffix(" ms"),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             *cx.changed |= ui
                 .toggle(
                     &mut input.hover_in_fullscreen,
@@ -203,7 +203,7 @@ impl SettingsApp {
         if input.close_on_leave {
             *cx.changed |= Self::slider_line(
                 ui,
-                "After",
+                "Close after",
                 controls::Slider::new(&mut cx.cfg.notch.collapse_delay_ms, 0..=1500).suffix(" ms"),
             );
             ui.add_space(12.0);
@@ -279,7 +279,7 @@ impl SettingsApp {
             .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let input = &mut cx.cfg.notch.input;
         let rows: [(&str, &mut Option<Hotkey>); 3] = [
@@ -394,7 +394,7 @@ impl SettingsApp {
         );
         egui::Frame::none()
             .fill(theme::card())
-            .rounding(9.)
+            .rounding(10.0)
             .stroke(egui::Stroke::new(1., theme::outline()))
             .show(ui, |ui| Self::feature_list(ui, cx));
     }
@@ -616,7 +616,7 @@ impl SettingsApp {
                             .clicked();
                     }
                     if has_settings {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         let (spot, _) =
                             ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
                         Self::paint_chevron(ui.painter(), spot.center(), reveal);
@@ -653,9 +653,9 @@ impl SettingsApp {
                     line,
                     egui::Stroke::new(1.0, theme::divider()),
                 );
-                body.add_space(14.0);
+                body.add_space(12.0);
                 draw(&mut body);
-                body.add_space(14.0);
+                body.add_space(12.0);
                 let used = body.min_rect().height();
                 ui.ctx().data_mut(|d| d.insert_temp(full_id, used));
                 if (used - full).abs() > 0.5 {
@@ -713,10 +713,10 @@ impl SettingsApp {
         };
         ui.painter().set(
             background,
-            egui::Shape::rect_filled(rect, egui::Rounding::same(9.0), fill),
+            egui::Shape::rect_filled(rect, egui::Rounding::same(10.0), fill),
         );
         ui.painter()
-            .rect_stroke(rect, egui::Rounding::same(9.0), stroke);
+            .rect_stroke(rect, egui::Rounding::same(10.0), stroke);
 
         if toggled {
             if shown {
@@ -750,9 +750,9 @@ impl SettingsApp {
             .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        Self::row_stacked(
+        Self::row_group(
             ui,
             "Player size",
             Some(
@@ -786,7 +786,7 @@ impl SettingsApp {
             .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let shelf: &mut ShelfConfig = &mut cx.cfg.notch.shelf;
         let mut remove = None;
@@ -876,7 +876,7 @@ impl SettingsApp {
             .size(theme::SIZE_HELP)
             .color(theme::text_secondary()),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             let shown = if shelf.folder.trim().is_empty() {
                 "No folder".to_owned()
@@ -885,7 +885,7 @@ impl SettingsApp {
             };
             ui.label(RichText::new(shown).size(12.0).color(theme::text_primary()));
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if controls::button(ui, "Choose folder…").clicked() {
                 if let Some(path) = filedlg::pick_folder("Folder to peek into") {
@@ -910,7 +910,7 @@ impl SettingsApp {
         if !shelf.folder.is_empty() {
             *cx.changed |= Self::slider_line(
                 ui,
-                "Show",
+                "Files to show",
                 controls::Slider::new(&mut shelf.folder_count, 1..=ShelfConfig::MAX_FOLDER_COUNT)
                     .suffix(" files"),
             );
@@ -938,12 +938,12 @@ impl SettingsApp {
         if !usage.local {
             return;
         }
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         *cx.changed |= ui
             .toggle(&mut usage.live_codex, "Refresh limits through Codex")
             .changed();
         help(ui, "Lets your installed Codex contact OpenAI for the primary profile. Otherwise Venu shows the last limits recorded locally.");
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         Self::section_title(ui, "Second profiles");
         help(ui, "Choose a separate history folder for each second account. Accounts sharing a folder appear together. The small notch shows the primary profiles.");
         for (name, folder, path) in [
@@ -1002,18 +1002,18 @@ impl SettingsApp {
         if clip.enabled {
             *cx.changed |= Self::slider_line(
                 ui,
-                "Keep",
+                "Items to keep",
                 controls::Slider::new(&mut clip.max_items, 1..=ClipboardConfig::MAX)
                     .suffix(" items"),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if ui
                 .add(controls::Btn::new("Clear history now").danger())
                 .clicked()
             {
                 crate::notch::clipboard::clear();
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
     }
 }

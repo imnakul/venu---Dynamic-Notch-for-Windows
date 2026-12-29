@@ -164,7 +164,7 @@ pub(super) fn draw_finder(
             Frame::none()
                 .fill(theme::popup())
                 .stroke(Stroke::new(1.0, theme::outline()))
-                .rounding(Rounding::same(12.0))
+                .rounding(Rounding::same(16.0))
                 .inner_margin(Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.set_width(rect.width() - 20.0);
@@ -175,7 +175,7 @@ pub(super) fn draw_finder(
                             ui.cursor().min + Vec2::new(8.0, 15.0),
                             theme::text_tertiary(),
                         );
-                        ui.add_space(22.0);
+                        ui.add_space(24.0);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut finder.query)
                                 .id(input_id)
@@ -203,21 +203,21 @@ pub(super) fn draw_finder(
                     if finder.query.trim().is_empty() {
                         return;
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.painter().hline(
                         ui.max_rect().x_range(),
                         ui.cursor().top(),
                         Stroke::new(1.0, theme::divider()),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if hits.is_empty() {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new(FINDER_EMPTY)
                                 .font(theme::help_font())
                                 .color(theme::text_secondary()),
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         return;
                     }
                     let max = (rect.height() - 80.0).max(controls::MENU_ROW * 2.0);

@@ -1,5 +1,6 @@
-use super::{apps::Item, Config};
+use super::{apps::Item, Styled};
 use crate::{
+    design::{self, Rgba},
     notch::{
         backdrop::{exclude_from_capture, include_in_capture, BackdropCache},
         surface::D2DSurface,
@@ -269,7 +270,8 @@ impl Layer {
             },
         )?;
         if let Some(text) = hint {
-            layer.label(&t, text, w * 0.5, h * 0.5, scale * 0.74, false, w);
+            let font = crate::fonts::GEIST;
+            layer.label(&t, text, [w * 0.5, h * 0.5], scale * 0.74, None, font, w);
         }
         t.EndDraw(None, None)?;
         layer.present(at, size)?;
@@ -281,7 +283,7 @@ impl Layer {
         Ok(Self {
             hwnd: HWND::default(),
             surface: D2DSurface::lightweight()?,
-            text: TextEngine::system_only()?,
+            text: TextEngine::new()?,
             blur: false,
             under: None,
             shapes: vec![],
@@ -298,7 +300,7 @@ impl Layer {
         } else {
             D2DSurface::new()?
         };
-        let text = TextEngine::system_only()?;
+        let text = TextEngine::new()?;
         let h = GetModuleHandleW(None)?;
         let name = w!("VenuDockSurface");
         let _ = RegisterClassW(&WNDCLASSW {
@@ -394,7 +396,7 @@ impl Layer {
             underlay::punch(t, &geometry, 1.)?;
             self.shapes.push(Shape {
                 geometry,
-                opacity: 0.72,
+                opacity: design::BACKDROP,
             });
         }
         if self.blur
@@ -413,24 +415,17 @@ impl Layer {
                         M22: sy,
                         ..Default::default()
                     });
-                    brush.SetOpacity(0.72);
+                    brush.SetOpacity(design::BACKDROP);
                     Some((brush, Instant::now(), at))
                 });
         }
         if let Some((brush, _, _)) = &self.sample {
             t.FillRoundedRectangle(r, brush);
         }
-        let b = t.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 0.08,
-                g: 0.09,
-                b: 0.12,
-                a: tint,
-            },
-            None,
-        )?;
+        let [red, green, blue] = design::GLASS;
+        let b = t.CreateSolidColorBrush(&ink([red, green, blue, 1.], tint), None)?;
         t.FillRoundedRectangle(r, &b);
-        sheen(t, r)
+        sheen(t, r, 1.)
     }
     pub(super) unsafe fn begin(&mut self, size: SIZE) -> Result<ID2D1DCRenderTarget> {
         let prev = self.surface.generation();
@@ -484,7 +479,7 @@ impl Layer {
         &mut self,
         l: &Layout,
         items: &[Item],
-        cfg: &Config,
+        cfg: &Styled,
         selected: Option<usize>,
         pressed: Option<usize>,
     ) -> Result<()> {
@@ -564,20 +559,12 @@ impl Layer {
             let (item, r) = (&items[i], &l.rects[i]);
             let cx = (r.left + r.right) * 0.5;
             if item.divider() {
-                b.SetColor(&color(1., if selected == Some(i) { 0.85 } else { 0.34 }));
-                let pad = (p.bottom - p.top) * 0.19;
-                t.FillRoundedRectangle(
-                    &round(
-                        rect(
-                            cx - s * 0.7,
-                            p.top + pad,
-                            s * 1.4,
-                            p.bottom - p.top - 2. * pad,
-                        ),
-                        s,
-                    ),
-                    &b,
-                );
+                let alpha = if selected == Some(i) {
+                    0.85
+                } else {
+                    design::DIVIDER
+                };
+                divider(&t, &b, cx, [p.top, p.bottom], s, alpha);
                 continue;
             }
             let side = r.right - r.left;
@@ -642,10 +629,10 @@ impl Layer {
                 self.label(
                     &t,
                     &letter,
-                    cx,
-                    (r.bottom + r.top) * 0.5,
+                    [cx, (r.bottom + r.top) * 0.5],
                     s,
-                    false,
+                    None,
+                    &cfg.look.font,
                     l.size.cx as f32,
                 );
             }
@@ -667,32 +654,37 @@ impl Layer {
                 self.label(
                     &t,
                     &item.name,
-                    cx,
-                    p.top.min(r.top) - 22. * s,
+                    [cx, p.top.min(r.top) - 22. * s],
                     s,
-                    true,
+                    Some(design::inner_corner(design::CONTROL, cfg.roundness)),
+                    &cfg.look.font,
                     l.size.cx as f32,
                 );
             }
         }
         t.EndDraw(None, None)
     }
+    /// One centred line. `bubble` puts it on a dark plate with that corner.
     #[allow(clippy::too_many_arguments)]
     unsafe fn label(
         &self,
         t: &ID2D1DCRenderTarget,
         txt: &str,
-        cx: f32,
-        cy: f32,
+        [cx, cy]: [f32; 2],
         s: f32,
-        bubble: bool,
+        bubble: Option<f32>,
+        font: &str,
         extent: f32,
     ) {
-        let Ok(fmt) = self.text.format(
-            "Segoe UI",
-            if bubble { 13. } else { 19. } * s,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        ) else {
+        let size = if bubble.is_some() {
+            design::BODY
+        } else {
+            design::TITLE
+        };
+        let Ok(fmt) = self
+            .text
+            .format(font, size * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+        else {
             return;
         };
         self.text.set_ellipsis(&fmt);
@@ -707,10 +699,10 @@ impl Layer {
         let Ok(b) = t.CreateSolidColorBrush(&color(0.07, 0.91), None) else {
             return;
         };
-        if bubble {
+        if let Some(corner) = bubble {
             let r = round(
                 rect(x - 10. * s, cy - h / 2. - 5. * s, w + 20. * s, h + 10. * s),
-                9. * s,
+                corner * s,
             );
             t.FillRoundedRectangle(&r, &b);
             b.SetColor(&color(1., 0.22));
@@ -734,13 +726,47 @@ pub(super) fn color(c: f32, a: f32) -> D2D1_COLOR_F {
     }
 }
 
+/// A design colour at `strength` of its own alpha.
+pub(super) fn ink([r, g, b, a]: Rgba, strength: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r,
+        g,
+        b,
+        a: a * strength,
+    }
+}
+
+/// The hairline between two groups on a Dock plate, inset from both edges.
+pub(super) unsafe fn divider(
+    t: &ID2D1DCRenderTarget,
+    b: &ID2D1SolidColorBrush,
+    x: f32,
+    [top, bottom]: [f32; 2],
+    s: f32,
+    alpha: f32,
+) {
+    let pad = (bottom - top) * 0.19;
+    b.SetColor(&color(1., alpha));
+    t.FillRoundedRectangle(
+        &round(
+            rect(x - s * 0.7, top + pad, s * 1.4, bottom - top - 2. * pad),
+            s,
+        ),
+        b,
+    );
+}
+
 pub(super) fn radius(short_side: f32, roundness: u32) -> f32 {
     short_side.max(0.) * 0.5 * (roundness.min(100) as f32 / 100.)
 }
 
 // A bright lip and a faint lower reflection keep the edge readable on
 // either a light wallpaper or a dark one.
-unsafe fn sheen(t: &ID2D1DCRenderTarget, r: &D2D1_ROUNDED_RECT) -> Result<()> {
+pub(crate) unsafe fn sheen(
+    t: &ID2D1DCRenderTarget,
+    r: &D2D1_ROUNDED_RECT,
+    alpha: f32,
+) -> Result<()> {
     let p = r.rect;
     let gradient = |values: [f32; 4]| -> Result<ID2D1LinearGradientBrush> {
         let stops = [0., 0.19, 0.72, 1.]
@@ -748,7 +774,7 @@ unsafe fn sheen(t: &ID2D1DCRenderTarget, r: &D2D1_ROUNDED_RECT) -> Result<()> {
             .zip(values)
             .map(|(position, a)| D2D1_GRADIENT_STOP {
                 position,
-                color: color(1., a),
+                color: color(1., a * alpha),
             })
             .collect::<Vec<_>>();
         let stops =

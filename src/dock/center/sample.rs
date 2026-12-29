@@ -3,11 +3,14 @@ use super::*;
 use crate::dock::stage::Picture;
 use crate::notch::shelf;
 
+/// Size, roundness, opacity, clock style, tab and tab animation.
+type Settings = (SIZE, u32, u32, bool, usize, f32);
+
 pub(crate) struct Sample {
     panel: Center,
     wheel: f32,
     icons: Option<std::sync::mpsc::Receiver<Vec<tray::Entry>>>,
-    last: Option<(SIZE, u32, u32, bool, usize, f32)>,
+    last: Option<(Settings, design::Look)>,
 }
 
 impl Sample {
@@ -181,7 +184,12 @@ impl Sample {
             tab,
             indicator,
         );
-        if self.last == Some(key) && c.scale == s {
+        if c.scale == s
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|(last, look)| *last == key && look.matches(&cfg.notch))
+        {
             return Ok(None);
         }
         c.scale = s;
@@ -200,15 +208,15 @@ impl Sample {
         c.state.h24 = cfg.notch.clock_24h;
         c.indicator_pos = indicator;
         unsafe {
-            c.draw(&cfg.dock)?;
+            c.draw(&cfg.into())?;
         }
-        self.last = Some(key);
+        self.last = Some((key, (&cfg.notch).into()));
         Ok(Some(Picture::read(
             &c.layer,
             c.at,
             c.size,
             [7. * s, 6. * s, (WIDTH - 7.) * s, (HEIGHT - 8.) * s],
-            render::radius(48. * s, cfg.dock.roundness),
+            crate::design::panel_corner(cfg.dock.roundness) * s,
         )))
     }
     pub fn loading(&self) -> bool {

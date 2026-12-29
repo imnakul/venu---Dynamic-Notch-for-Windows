@@ -858,8 +858,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac2645a9bf4826eb4e91488b1f17b8eaddeef09396706b2f14066461338e24f"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3199,7 +3197,7 @@ checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
 name = "venu"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "dirs",
  "eframe",
@@ -3211,6 +3209,7 @@ dependencies = [
  "serde_json",
  "windows 0.58.0",
  "windows-core 0.58.0",
+ "winit",
  "winresource",
 ]
 

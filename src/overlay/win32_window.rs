@@ -1,25 +1,48 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetDC, IntersectRect, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, RegisterClassW,
-    SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, HMENU,
-    HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindow, GetWindowRect,
+    IsWindowVisible, RegisterClassW, SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos,
+    ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV, HMENU, HWND_NOTOPMOST, HWND_TOPMOST,
+    LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::AppConfig;
 use crate::overlay::d2d_renderer::{D2DRenderer, Edge};
+use crate::overlay::gpu_strip::{Compositor, GpuStrip};
 
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 const CLASS_NAME: &str = "VenuOverlayClass";
 
+fn ex_style(config: &AppConfig, composited: bool) -> WINDOW_EX_STYLE {
+    let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if config.always_on_top {
+        style |= WS_EX_TOPMOST;
+    }
+    if config.click_through {
+        style |= WS_EX_TRANSPARENT;
+    }
+    if composited {
+        style |= WS_EX_NOREDIRECTIONBITMAP;
+    }
+    style
+}
+
 pub struct Win32OverlayWindow {
     hwnd: HWND,
+    /// Scrolled by the desktop compositor; `None` draws every frame here.
+    gpu: Option<GpuStrip>,
+    /// Windows that stayed above this one after it was raised.
+    unbeaten: Vec<isize>,
     renderer: D2DRenderer,
     pub edge: Edge,
     offset: f32,
@@ -55,23 +78,20 @@ impl Win32OverlayWindow {
         Ok(())
     }
 
-    pub fn create(edge: Edge, config: &AppConfig) -> windows::core::Result<Self> {
+    pub fn create(
+        edge: Edge,
+        config: &AppConfig,
+        compositor: Option<&Compositor>,
+    ) -> windows::core::Result<Self> {
         Self::register_class()?;
 
-        let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if config.always_on_top {
-            ex_style |= WS_EX_TOPMOST;
-        }
-        if config.click_through {
-            ex_style |= WS_EX_TRANSPARENT;
-        }
-
+        let renderer = D2DRenderer::new()?;
         let class_name_hstr = HSTRING::from(CLASS_NAME);
         let title_hstr = HSTRING::from("VenuOverlay");
 
         let hwnd = unsafe {
             CreateWindowExW(
-                ex_style,
+                ex_style(config, compositor.is_some()),
                 PCWSTR(class_name_hstr.as_ptr()),
                 PCWSTR(title_hstr.as_ptr()),
                 WS_POPUP,
@@ -86,10 +106,11 @@ impl Win32OverlayWindow {
             )?
         };
 
-        let renderer = D2DRenderer::new()?;
-
+        // Owns the window from here on, so a failure below destroys it.
         let mut window = Self {
             hwnd,
+            gpu: None,
+            unbeaten: Vec::new(),
             renderer,
             edge,
             offset: 0.0,
@@ -99,10 +120,73 @@ impl Win32OverlayWindow {
             y: 0,
         };
 
+        if let Some(compositor) = compositor {
+            unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)? };
+            window.gpu = Some(GpuStrip::new(hwnd, compositor)?);
+        }
+
         window.recalculate_geometry(config);
         window.show(true);
 
         Ok(window)
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn is_composited(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Visible windows stacked above this one that share some of its area.
+    fn covered_by(&self, own: &[HWND]) -> Vec<isize> {
+        let strip = RECT {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.width as i32,
+            bottom: self.y + self.height as i32,
+        };
+        let mut above = Vec::new();
+        let mut at = self.hwnd;
+        unsafe {
+            while let Ok(next) = GetWindow(at, GW_HWNDPREV) {
+                at = next;
+                let (mut rect, mut shared) = (RECT::default(), RECT::default());
+                if !own.contains(&at)
+                    && IsWindowVisible(at).as_bool()
+                    && GetWindowRect(at, &mut rect).is_ok()
+                    && IntersectRect(&mut shared, &rect, &strip).as_bool()
+                {
+                    above.push(at.0 as isize);
+                }
+            }
+        }
+        above
+    }
+
+    /// Raise the strip when another window has come to cover it. Raising it
+    /// blindly on every frame made Windows restack the desktop each time.
+    pub fn stay_on_top(&mut self, own: &[HWND]) {
+        let above = self.covered_by(own);
+        // One that went away or dropped below gets no free pass next time.
+        self.unbeaten.retain(|w| above.contains(w));
+        if above.iter().all(|w| self.unbeaten.contains(w)) {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        // Windows keeps some of its own surfaces above every app.
+        self.unbeaten = self.covered_by(own);
     }
 
     pub fn recalculate_geometry(&mut self, config: &AppConfig) {
@@ -146,15 +230,8 @@ impl Win32OverlayWindow {
             self.height = h as u32;
 
             // Update window styles (click-through & always-on-top)
-            let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            if config.always_on_top {
-                ex_style |= WS_EX_TOPMOST;
-            }
-            if config.click_through {
-                ex_style |= WS_EX_TRANSPARENT;
-            }
-
-            SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex_style.0 as i32);
+            let style = ex_style(config, self.gpu.is_some());
+            SetWindowLongW(self.hwnd, GWL_EXSTYLE, style.0 as i32);
 
             let hwnd_insert_after = if config.always_on_top {
                 HWND_TOPMOST
@@ -174,17 +251,34 @@ impl Win32OverlayWindow {
         }
     }
 
-    pub fn update_and_render(&mut self, config: &AppConfig, dt: f32) -> windows::core::Result<()> {
+    /// Returns whether the text only keeps moving if this keeps being called.
+    /// `stale` asks for a repaint even if the text stands still.
+    pub fn update_and_render(
+        &mut self,
+        config: &AppConfig,
+        dt: f32,
+        smooth: bool,
+        stale: bool,
+    ) -> windows::core::Result<bool> {
         if self.width == 0 || self.height == 0 {
-            return Ok(());
+            return Ok(false);
+        }
+        if let Some(gpu) = &mut self.gpu {
+            return gpu.update(
+                &mut self.renderer,
+                self.width,
+                self.height,
+                config,
+                self.edge,
+                smooth,
+            );
         }
 
-        let speed = if config.animation.reverse {
-            -config.animation.speed
-        } else {
-            config.animation.speed
-        };
-
+        let speed = config.animation.velocity();
+        let moving = speed != 0.0;
+        if !moving && !stale {
+            return Ok(false);
+        }
         self.offset += speed * dt;
         if self.offset < 0.0 {
             self.offset += 100000.0;
@@ -213,22 +307,6 @@ impl Win32OverlayWindow {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
 
-                let hwnd_insert_after = if config.always_on_top {
-                    HWND_TOPMOST
-                } else {
-                    HWND_NOTOPMOST
-                };
-
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    hwnd_insert_after,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-
                 let res = UpdateLayeredWindow(
                     self.hwnd,
                     screen_dc,
@@ -252,7 +330,7 @@ impl Win32OverlayWindow {
             }
         }
 
-        Ok(())
+        Ok(moving)
     }
 
     pub fn show(&self, visible: bool) {

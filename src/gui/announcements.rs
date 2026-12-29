@@ -20,6 +20,24 @@ pub struct Announcement {
 /// Published cards, newest first. IDs never change once shipped.
 pub const RELEASES: &[Announcement] = &[
     Announcement {
+        id: "clearer-panels",
+        version: "0.11.1",
+        date: "29 Dec 2026",
+        title: "One matching look",
+        body: "The Dock, Control Center and menus now follow your notch’s accent and font, and small text in the notch is easier to read. Every Settings page now shares one tidy layout too.",
+        action: "Choose an accent",
+        target: ControlId("notch.surface.accent"),
+    },
+    Announcement {
+        id: "lighter-background",
+        version: "0.11.1",
+        date: "29 Dec 2026",
+        title: "Easier on your PC",
+        body: "Venu no longer keeps your processor busy after you close Settings, and moving text in the banner and notch takes far less work.",
+        action: "See the banner",
+        target: ControlId("settings.features.banner"),
+    },
+    Announcement {
         id: "window-swipe-side-buttons",
         version: "0.11.0",
         date: "24 Dec 2026",
@@ -256,7 +274,7 @@ mod tests {
     fn release_catalog_production_data_is_valid() {
         validate(RELEASES, UNRELEASED).unwrap();
         assert_eq!(RELEASES[0].version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(RELEASES.len(), 18);
+        assert_eq!(RELEASES.len(), 20);
         assert!(RELEASES
             .iter()
             .all(|c| !UNRELEASED.iter().any(|u| u.id == c.id)));

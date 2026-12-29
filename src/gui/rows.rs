@@ -4,6 +4,11 @@ use super::*;
 
 impl SettingsApp {
     pub(super) fn section_title(ui: &mut egui::Ui, title: &str) {
+        Self::group_title(ui, title, None);
+    }
+
+    /// A heading with an optional line of help, both above the group's rows.
+    fn group_title(ui: &mut egui::Ui, title: &str, help: Option<&str>) {
         if HEADING.with(|h| h.get().eq_ignore_ascii_case(title)) {
             return;
         }
@@ -18,6 +23,13 @@ impl SettingsApp {
                         .font(theme::semibold(theme::SIZE_HEADING))
                         .color(theme::text_primary()),
                 );
+                if let Some(help) = help {
+                    ui.label(
+                        RichText::new(help)
+                            .font(theme::help_font())
+                            .color(theme::text_secondary()),
+                    );
+                }
                 return;
             }
             ui.add_space(4.0);
@@ -36,7 +48,7 @@ impl SettingsApp {
         if Self::card_break(ui, |_| {}) {
             return;
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let width = ui.available_width();
         let (line, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
         ui.painter().hline(
@@ -73,25 +85,66 @@ impl SettingsApp {
             // the sliders on a page share both their edges.
             ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
             let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(160.0);
-            if NEW_VIEW.with(|v| v.get()) {
-                // The controls sit in a column at the right, so a row reads
-                // label, then value, and the tracks stay short.
-                let column = (SLIDER_LABEL_WIDTH + COMPACT_TRACK + SLIDER_VALUE_WIDTH)
-                    .min(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.add_space(ui.available_width() - column);
-                    ui.vertical(|ui| {
-                        ui.set_width(column);
-                        ui.spacing_mut().slider_width = column - SLIDER_VALUE_WIDTH;
-                        add_contents(ui);
-                    });
-                });
-            } else {
-                ui.spacing_mut().slider_width = full;
-                add_contents(ui);
-            }
+            ui.spacing_mut().slider_width = full;
+            add_contents(ui);
         });
         Self::row_end(ui, 18.0);
+    }
+
+    /// Several settings under one name. New View gives the group the heading
+    /// every group has, then a full row to each setting; Old View keeps them
+    /// together under one label.
+    pub(super) fn row_group(
+        ui: &mut egui::Ui,
+        label: &str,
+        help: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) {
+        if !NEW_VIEW.with(|v| v.get()) {
+            Self::row_stacked(ui, label, help, add_contents);
+            return;
+        }
+        Self::group_title(ui, label, help);
+        add_contents(ui);
+    }
+
+    /// A section's heading and its line of help. New View keeps them together
+    /// above the rows; Old View puts the help first in the card.
+    pub(super) fn section_help(ui: &mut egui::Ui, title: &str, help: &str) {
+        if Self::in_flat_card() {
+            Self::group_title(ui, title, Some(help));
+            return;
+        }
+        Self::section_title(ui, title);
+        ui.label(
+            RichText::new(help)
+                .font(theme::help_font())
+                .color(theme::text_secondary()),
+        );
+        ui.add_space(12.0);
+    }
+
+    /// A button that acts on the rows above it, such as a reset: at the
+    /// right like every control in New View, under the sliders in Old View.
+    pub(super) fn row_action(ui: &mut egui::Ui, text: &str) -> bool {
+        if NEW_VIEW.with(|v| v.get()) {
+            Self::row_begin(ui);
+            let clicked = ui
+                .horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        controls::small_button(ui, text).clicked()
+                    })
+                    .inner
+                })
+                .inner;
+            Self::row_end(ui, theme::GAP_M);
+            return clicked;
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(SLIDER_LABEL_WIDTH);
+            controls::small_button(ui, text).clicked()
+        })
+        .inner
     }
 
     /// One slider on its label's line in New View: the label and help at the
@@ -160,6 +213,11 @@ impl SettingsApp {
         label: &str,
         slider: controls::Slider<'_, impl egui::emath::Numeric>,
     ) -> bool {
+        if NEW_VIEW.with(|v| v.get()) {
+            let mut changed = false;
+            Self::row_slider(ui, label, None, |ui| changed = ui.add(slider).changed());
+            return changed;
+        }
         Self::row_begin(ui);
         let changed = ui
             .horizontal(|ui| {
@@ -179,16 +237,8 @@ impl SettingsApp {
                 );
                 ui.spacing_mut().interact_size.x = SLIDER_VALUE_BOX;
                 let full = (ui.available_width() - SLIDER_VALUE_WIDTH).max(120.0);
-                if NEW_VIEW.with(|v| v.get()) {
-                    // Pushed to the right edge; a right-to-left row would
-                    // put the value box before the track.
-                    ui.add_space(full - full.min(COMPACT_TRACK));
-                    ui.spacing_mut().slider_width = full.min(COMPACT_TRACK);
-                    ui.add(slider).changed()
-                } else {
-                    ui.spacing_mut().slider_width = full;
-                    ui.add(slider).changed()
-                }
+                ui.spacing_mut().slider_width = full;
+                ui.add(slider).changed()
             })
             .inner;
         Self::row_end(ui, 0.0);
@@ -269,7 +319,7 @@ impl SettingsApp {
                 .font(theme::setting_label())
                 .color(theme::text_primary()),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
         });
@@ -304,14 +354,11 @@ impl SettingsApp {
             "Height",
             controls::Slider::new(height, 0..=max_h).custom_formatter(|v, _| Self::size_text(v)),
         );
-        ui.horizontal(|ui| {
-            ui.add_space(SLIDER_LABEL_WIDTH);
-            if controls::small_button(ui, "Match notch").clicked() {
-                *width = 0;
-                *height = 0;
-                *changed = true;
-            }
-        });
+        if Self::row_action(ui, "Match notch") {
+            *width = 0;
+            *height = 0;
+            *changed = true;
+        }
     }
 
     pub(super) fn color_row(

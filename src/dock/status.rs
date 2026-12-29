@@ -1,9 +1,12 @@
 //! Separate, non-magnifying system controls. Explorer owns the flyouts.
 use super::{
-    render::{color, flush_plate, radius, rect, round},
-    Config, Layer,
+    render::{color, divider, flush_plate, radius, rect, round},
+    Layer, Styled,
 };
-use crate::notch::{text::TextEngine, toggles};
+use crate::{
+    design,
+    notch::{text::TextEngine, toggles},
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     core::{w, Result, VARIANT},
@@ -195,7 +198,13 @@ pub(super) struct View {
     pub(super) flush: bool,
 }
 impl View {
-    pub(super) fn new(area: RECT, scale: f32, cfg: &Config, icons: Indicators, h24: bool) -> Self {
+    pub(super) fn new(
+        area: RECT,
+        scale: f32,
+        cfg: &super::Config,
+        icons: Indicators,
+        h24: bool,
+    ) -> Self {
         let now = unsafe { GetLocalTime() };
         let gap = match cfg.spacing {
             super::Spacing::Compact => -5.,
@@ -242,7 +251,7 @@ impl View {
         &mut self,
         area: RECT,
         scale: f32,
-        cfg: &Config,
+        cfg: &super::Config,
         items: &[super::Item],
     ) -> RECT {
         let mut slots = area;
@@ -256,7 +265,7 @@ impl View {
         self.size.cy = (b * 1.48).round() as i32 + 2;
         self.at.y = area.bottom - self.size.cy + 1;
         // Preserve the resting height even when many pins force a smaller Dock.
-        let cap = (self.size.cy - 2) as f32 / 39.;
+        let cap = (self.size.cy - 2) as f32 / 46.;
         if self.scale > cap || self.clock > cap {
             let right = self.at.x + self.size.cx;
             let tray = (self.size.cx as f32 - CLOCK * self.clock) / self.scale;
@@ -305,7 +314,7 @@ impl Panel {
     pub fn lowest(&self) -> HWND {
         self.layer.lowest()
     }
-    pub unsafe fn update(&mut self, mut v: View, cfg: &Config, p: POINT) -> Result<()> {
+    pub unsafe fn update(&mut self, mut v: View, cfg: &Styled, p: POINT) -> Result<()> {
         v.hover = v.hit(p).filter(|_| super::mouse_hover());
         v.pressed = self.pressed;
         if self.last.as_ref() != Some(&v) {
@@ -335,7 +344,7 @@ impl Panel {
         }
         (true, None)
     }
-    pub(super) unsafe fn draw(layer: &mut Layer, v: &View, cfg: &Config) -> Result<()> {
+    pub(super) unsafe fn draw(layer: &mut Layer, v: &View, cfg: &Styled) -> Result<()> {
         let s = v.scale;
         let w = v.size.cx as f32;
         let h = v.size.cy as f32;
@@ -372,18 +381,17 @@ impl Panel {
                 &b,
             );
         }
-        b.SetColor(&color(1., 0.25));
-        t.FillRectangle(&rect(split, mid - 17. * s, s, 34. * s), &b);
+        divider(&t, &b, split, [1., h - 1.], s, design::DIVIDER);
         let engine = &layer.text;
         let text =
             |value: &str, font: &str, pt: f32, x: f32, cy: f32, alpha: f32, s: f32| -> Result<()> {
                 let fmt = engine.format(
                     font,
                     pt * s,
-                    if font == "Segoe UI" {
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD
-                    } else {
+                    if font == engine.icons {
                         DWRITE_FONT_WEIGHT_NORMAL
+                    } else {
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD
                     },
                 )?;
                 let l = engine.layout(value, &fmt, 128. * s, 34. * s)?;
@@ -400,8 +408,16 @@ impl Panel {
                 );
                 Ok(())
             };
-        let glyphs = "Segoe MDL2 Assets";
-        text("\u{e70e}", glyphs, 14., 25. * s, mid, 1., s)?;
+        let (glyphs, font) = (engine.icons, cfg.look.font.as_str());
+        text(
+            "\u{e70e}",
+            glyphs,
+            design::ICON_SMALL,
+            25. * s,
+            mid,
+            design::HIGH,
+            s,
+        )?;
         text(
             match v.icons.network {
                 Some(true) => "\u{e701}",
@@ -409,29 +425,29 @@ impl Panel {
                 None => "\u{e774}",
             },
             glyphs,
-            19.,
+            18.,
             (60. + v.gap) * s,
             mid,
-            1.,
+            design::HIGH,
             s,
         )?;
         text(
             toggles::Toggle::Sound.glyph(v.icons.sound != Some(false)),
             glyphs,
-            19.,
+            18.,
             (91. + 2. * v.gap) * s,
             mid,
-            1.,
+            design::HIGH,
             s,
         )?;
         if let Some(level) = v.icons.battery {
             text(
                 &format!("{level}%"),
-                "Segoe UI",
-                14.,
+                font,
+                design::BODY,
                 (131. + 3. * v.gap) * s,
                 mid,
-                1.,
+                design::HIGH,
                 s,
             )?;
         }
@@ -453,8 +469,16 @@ impl Panel {
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
         let date = format!("{} {} {}", day, months[month as usize - 1], year);
-        text(&clock, "Segoe UI", 21., x, mid - 8. * c, 1., c)?;
-        text(&date, "Segoe UI", 14., x, mid + 11. * c, 0.87, c)?;
+        text(
+            &clock,
+            font,
+            design::TITLE,
+            x,
+            mid - 9. * c,
+            design::HIGH,
+            c,
+        )?;
+        text(&date, font, design::BODY, x, mid + 11. * c, design::MID, c)?;
         t.EndDraw(None, None)
     }
 }
@@ -484,7 +508,7 @@ fn status_targets_do_not_move_on_hover() {
             let v = View::new(
                 area,
                 scale,
-                &Config::default(),
+                &Styled::default(),
                 Indicators {
                     battery,
                     ..Default::default()
@@ -535,7 +559,7 @@ fn panel_probe() {
                 right: -30000,
                 bottom: -30000,
             };
-            let cfg = Config {
+            let cfg = super::Config {
                 size,
                 spacing,
                 clock_scale,
@@ -555,7 +579,7 @@ fn panel_probe() {
             );
             v.fit(area, 1.5, &cfg, &[]);
             v.minute = [2026, 12, 18, 23, 58];
-            Panel::draw(&mut panel.layer, &v, &cfg).unwrap();
+            Panel::draw(&mut panel.layer, &v, &cfg.into()).unwrap();
             let mut data = vec![];
             let (w, h) = (v.size.cx as u32, v.size.cy as u32);
             panel.layer.surface.read_rgba(w, h, &mut data);
@@ -591,12 +615,12 @@ fn tray_and_plate_use_identical_visible_pixel_bounds() {
                     (super::Spacing::Standard, (60, 120)),
                 ] {
                     for size in [32, 48, 72] {
-                        let cfg = Config {
+                        let cfg = super::Config {
                             size,
                             spacing,
                             clock_scale,
                             icon_scale,
-                            ..Config::default()
+                            ..super::Config::default()
                         };
                         let mut v = View::new(area, scale, &cfg, Indicators::default(), true);
                         let slots = v.fit(area, scale, &cfg, &items);

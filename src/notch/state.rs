@@ -105,6 +105,9 @@ pub struct NotchState {
 
     /// Marquee scroll position, in pixels.
     pub marquee_offset: f32,
+    /// Windows is scrolling the text (see [`crate::notch::text_strip`]), so
+    /// the position stands still here and the painter leaves the text out.
+    pub marquee_held: bool,
 
     /// Free-running clock for ambient motion (the accent pulse).
     pub elapsed: f32,
@@ -182,6 +185,7 @@ impl NotchState {
             caret_on: true,
             caret_clock: 0.0,
             marquee_offset: 0.0,
+            marquee_held: false,
             elapsed: 0.0,
             selected_notification_id: None,
             dirty: false,
@@ -557,13 +561,8 @@ impl NotchState {
                             > 0.006
                 }));
 
-        if marquee_visible && cfg.marquee.scroll {
-            let speed = if cfg.animation.reverse {
-                -cfg.animation.speed
-            } else {
-                cfg.animation.speed
-            };
-            self.marquee_offset += speed * dt;
+        if marquee_visible && cfg.marquee.scroll && !self.marquee_held {
+            self.marquee_offset += cfg.animation.velocity() * dt;
             // Keep the accumulator small; the painter re-wraps it anyway.
             if self.marquee_offset.abs() > 1.0e6 {
                 self.marquee_offset = 0.0;

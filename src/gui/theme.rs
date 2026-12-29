@@ -358,7 +358,7 @@ pub fn help_font() -> egui::FontId {
 }
 pub fn setting_label() -> egui::FontId {
     if is_light() {
-        egui::FontId::proportional(15.)
+        egui::FontId::proportional(crate::design::HEADING)
     } else {
         medium(SIZE_LABEL)
     }
@@ -385,6 +385,10 @@ pub const SIZE_HEADING: f32 = 16.0;
 pub const SIZE_LABEL: f32 = 14.0;
 /// Help text under a label.
 pub const SIZE_HELP: f32 = 12.0;
+
+/// Gaps. Settings uses the same steps as the rest of Venu: see `design`.
+pub const GAP_S: f32 = 8.0;
+pub const GAP_M: f32 = 12.0;
 
 /// Use the chosen accent only when the label remains legible on the selection.
 pub fn accent_text() -> Color32 {

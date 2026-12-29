@@ -4,10 +4,13 @@
 use super::{
     apps::Item,
     genie,
-    render::{color, radius, rect, round},
-    Config, Dock, Layer, Layout,
+    render::{color, rect, round},
+    Dock, Layer, Layout, Styled,
 };
-use crate::notch::{shelf::Icon, text::TextEngine};
+use crate::{
+    design,
+    notch::{shelf::Icon, text::TextEngine},
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -92,7 +95,7 @@ struct Grid {
 }
 impl Grid {
     fn new(count: usize, aspect: Option<f32>, area: RECT, s: f32) -> Self {
-        let (pad, gap) = (8. * s, 8. * s);
+        let (pad, gap) = (12. * s, 12. * s);
         let single = count == 1;
         let room = (area.right - area.left) as f32 - 2. * pad;
         let mut slot = if single { 228. * s } else { 176. * s };
@@ -103,7 +106,7 @@ impl Grid {
             Some(k) => (slot * k).min(146. * s),
             None => 104. * s,
         };
-        let bar = if count > shown { 6. * s } else { 0. };
+        let bar = if count > shown { 8. * s } else { 0. };
         Self {
             shown,
             slot,
@@ -112,7 +115,7 @@ impl Grid {
             gap,
             size: SIZE {
                 cx: (2. * pad + shown as f32 * slot + (shown - 1) as f32 * gap).ceil() as i32,
-                cy: (pad + thumb + 34. * s + bar).ceil() as i32,
+                cy: (pad + thumb + 38. * s + bar).ceil() as i32,
             },
         }
     }
@@ -312,7 +315,7 @@ impl Preview {
         dock: &[Item],
         layout: Option<&Layout>,
         area: RECT,
-        cfg: &Config,
+        cfg: &Styled,
         genie: &genie::Genie,
         p: POINT,
     ) -> bool {
@@ -464,23 +467,26 @@ unsafe fn draw(
     hover: Option<usize>,
     at: POINT,
     s: f32,
-    cfg: &Config,
+    cfg: &Styled,
 ) -> Result<()> {
     let (width, height) = (g.size.cx as f32, g.size.cy as f32);
     let t = layer.begin(g.size)?;
-    let rad = radius(40. * s, cfg.roundness);
+    let rad = design::panel_corner(cfg.roundness) * s;
     layer.glass(
         &t,
         at,
         g.size,
         &round(rect(1., 1., width - 2., height - 2.), rad),
-        0.72,
+        design::BACKDROP,
     )?;
-    let inner = (rad - 6. * s).max(0.);
+    let inner = design::inner_corner(design::CONTROL, cfg.roundness) * s;
+    let edge = 6. * s;
     let b = t.CreateSolidColorBrush(&color(1., 0.96), None)?;
-    let fmt = layer
-        .text
-        .format("Segoe UI", 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+    let fmt = layer.text.format(
+        &cfg.look.font,
+        design::BODY * s,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    )?;
     layer.text.set_ellipsis(&fmt);
     let single = slots.len() == 1;
     let app_icon = match icon {
@@ -492,21 +498,26 @@ unsafe fn draw(
         let Some(slot) = slots.get_mut(k) else { break };
         let x0 = g.pad + j as f32 * (g.slot + g.gap);
         if hover == Some(k) && !single {
-            b.SetColor(&color(1., 0.12));
+            b.SetColor(&color(1., design::HOVER_FILL));
             t.FillRoundedRectangle(
                 &round(
                     rect(
-                        x0 - 4. * s,
-                        4. * s,
-                        g.slot + 8. * s,
-                        g.pad + g.thumb + 26. * s,
+                        x0 - edge,
+                        g.pad - edge,
+                        g.slot + 2. * edge,
+                        g.thumb + 32. * s + edge,
                     ),
-                    inner,
+                    design::inner_corner(design::CARD, cfg.roundness) * s,
                 ),
                 &b,
             );
         }
         let top = g.pad;
+        if !single {
+            // Every window gets the same frame, whatever its shape.
+            b.SetColor(&color(1., 0.06));
+            t.FillRoundedRectangle(&round(rect(x0, top, g.slot, g.thumb), inner), &b);
+        }
         match &slot.pic {
             Pic::Ready(img) => {
                 if slot.bitmap.is_none() {
@@ -530,8 +541,10 @@ unsafe fn draw(
             pic => {
                 // A quiet card while the snapshot loads, or the app's icon
                 // when there is no snapshot to show.
-                b.SetColor(&color(1., 0.06));
-                t.FillRoundedRectangle(&round(rect(x0, top, g.slot, g.thumb), inner), &b);
+                if single {
+                    b.SetColor(&color(1., 0.06));
+                    t.FillRoundedRectangle(&round(rect(x0, top, g.slot, g.thumb), inner), &b);
+                }
                 if matches!(pic, Pic::Missing) {
                     if let Some(bmp) = &app_icon {
                         let size = (40. * s).min(g.thumb * 0.6);
@@ -561,9 +574,9 @@ unsafe fn draw(
         b.SetColor(&color(
             1.,
             if hover == Some(k) || single {
-                0.96
+                design::HIGH
             } else {
-                0.8
+                design::MID
             },
         ));
         t.DrawTextLayout(
@@ -580,20 +593,20 @@ unsafe fn draw(
         // Where the visible windows sit among all of them.
         let track = width - 2. * g.pad - 16. * s;
         let k = track / slots.len() as f32;
-        b.SetColor(&color(1., 0.14));
+        b.SetColor(&color(1., design::TRACK_FILL));
         t.FillRoundedRectangle(
             &round(
-                rect(g.pad + 8. * s, height - 9. * s, track, 3. * s),
+                rect(g.pad + 8. * s, height - 11. * s, track, 3. * s),
                 1.5 * s,
             ),
             &b,
         );
-        b.SetColor(&color(1., 0.55));
+        b.SetColor(&color(1., design::MID));
         t.FillRoundedRectangle(
             &round(
                 rect(
                     g.pad + 8. * s + scroll as f32 * k,
-                    height - 9. * s,
+                    height - 11. * s,
                     g.shown as f32 * k,
                     3. * s,
                 ),
@@ -671,7 +684,7 @@ fn preview_probe() {
                 Some(2),
                 at,
                 1.5,
-                &Config::default(),
+                &Styled::default(),
             )
             .unwrap();
             let (w, h) = layer.surface.size();

@@ -3,7 +3,7 @@
 use super::{Background, Trigger, Window};
 use crate::dock::SwitchPlate;
 use windows::{
-    core::w,
+    core::{w, HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
@@ -180,9 +180,46 @@ fn fit(card: RECT, view: RECT, size: SIZE) -> Option<(RECT, RECT)> {
     (src.right > src.left).then_some((src, dst))
 }
 
+unsafe fn caption_font(unit: i32, family: &str) -> HFONT {
+    CreateFontW(
+        -unit * 5 / 4,
+        0,
+        0,
+        0,
+        FW_SEMIBOLD.0 as i32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        &HSTRING::from(family),
+    )
+}
+
+/// Whether the font in `dc` has a letter for everything in `title`. GDI
+/// draws an empty box for one it lacks instead of borrowing it elsewhere.
+unsafe fn covers(dc: HDC, title: &[u16]) -> bool {
+    let mut glyphs = vec![0u16; title.len()];
+    let mut text = title.to_vec();
+    text.push(0);
+    let found = GetGlyphIndicesW(
+        dc,
+        PCWSTR(text.as_ptr()),
+        title.len() as i32,
+        glyphs.as_mut_ptr(),
+        GGI_MARK_NONEXISTING_GLYPHS,
+    );
+    title.is_empty() || (found != GDI_ERROR as u32 && !glyphs.contains(&0xffff))
+}
+
 struct Paint {
     buffered: bool,
+    /// The notch's font, and Windows' own for titles it has no letters for.
     font: HFONT,
+    fallback: HFONT,
     accent: COLORREF,
     unit: i32,
     selected: usize,
@@ -190,6 +227,14 @@ struct Paint {
 }
 
 impl Paint {
+    /// Put the font this title can be written in onto `dc`.
+    unsafe fn use_font(&self, dc: HDC, title: &[u16]) {
+        SelectObject(dc, self.font);
+        if !covers(dc, title) {
+            SelectObject(dc, self.fallback);
+        }
+    }
+
     /// Keep the thumbnail host opaque. Cut out the gaps so the separate
     /// backdrop (or the actual desktop) shows through between the cards.
     unsafe fn clip(&self, hwnd: HWND) {
@@ -210,6 +255,7 @@ impl Paint {
             CombineRgn(region, region, frame, RGN_OR);
             let _ = DeleteObject(frame);
             if slide.image.is_some() {
+                self.use_font(dc, &slide.title);
                 let mut measured = SIZE::default();
                 let _ = GetTextExtentPoint32W(dc, &slide.title, &mut measured);
                 let cx = (r.left + r.right) / 2;
@@ -236,27 +282,14 @@ impl Paint {
         }
     }
 
-    unsafe fn new(unit: i32, accent: [f32; 4]) -> Self {
+    unsafe fn new(unit: i32, accent: [f32; 4], family: &str) -> Self {
         let [r, g, b, _] = accent.map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
-        let font = CreateFontW(
-            -unit * 5 / 4,
-            0,
-            0,
-            0,
-            FW_SEMIBOLD.0 as i32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            w!("Segoe UI"),
-        );
+        let font = caption_font(unit, crate::fonts::gdi_family(family));
+        let fallback = caption_font(unit, crate::fonts::SYSTEM_FALLBACK);
         Self {
             buffered: BufferedPaintInit().is_ok(),
             font,
+            fallback,
             accent: COLORREF(r | g << 8 | b << 16),
             unit,
             selected: 0,
@@ -351,6 +384,7 @@ impl Paint {
                     COLORREF(0xc1b6ba)
                 },
             );
+            self.use_font(dc, &slide.title);
             let mut buf = [0; 300];
             let len = slide.title.len().min(buf.len());
             buf[..len].copy_from_slice(&slide.title[..len]);
@@ -384,6 +418,7 @@ impl Drop for Panel {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             self.paint.slides.clear();
             let _ = DeleteObject(self.paint.font);
+            let _ = DeleteObject(self.paint.fallback);
             let _ = DestroyWindow(self.hwnd);
             if self.paint.buffered {
                 let _ = BufferedPaintUnInit();
@@ -418,6 +453,7 @@ impl Panel {
         start: POINT,
         settings: &crate::config::SettingsWindowConfig,
         background: Background,
+        family: &str,
     ) -> Option<Self> {
         let screen = MonitorFromPoint(start, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
@@ -486,7 +522,7 @@ impl Panel {
             screen: info.rcMonitor,
             scale,
             reduced: settings.reduce_motion || crate::gui::motion::system_reduced(),
-            paint: Box::new(Paint::new(inset, settings.accent)),
+            paint: Box::new(Paint::new(inset, settings.accent, family)),
             last: None,
         })
     }
@@ -624,6 +660,36 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 mod tests {
     use super::*;
 
+    /// The notch's font is really the one in use, and a title it has no
+    /// letters for goes to the fallback instead of showing boxes.
+    #[test]
+    fn captions_use_the_notch_font_where_it_can_spell_the_title() {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let face = |family: &str, title: &str| {
+                let paint = Paint::new(12, [1.; 4], family);
+                let title: Vec<u16> = title.encode_utf16().collect();
+                let old = SelectObject(dc, paint.font);
+                paint.use_font(dc, &title);
+                let mut name = [0u16; 64];
+                let len = GetTextFaceW(dc, Some(&mut name)).max(1) as usize;
+                SelectObject(dc, old);
+                let _ = DeleteObject(paint.font);
+                let _ = DeleteObject(paint.fallback);
+                if paint.buffered {
+                    let _ = BufferedPaintUnInit();
+                }
+                String::from_utf16_lossy(&name[..len - 1])
+            };
+            assert_eq!(face("Geist", "Notes"), "Geist SemiBold");
+            assert_eq!(face("Geist Mono", "Notes"), "Geist Mono");
+            assert_eq!(face("Geist", ""), "Geist SemiBold");
+            assert_eq!(face("Geist", "\u{8A2D}\u{5B9A}"), "Segoe UI");
+            assert_eq!(face("Geist", "\u{0938}\u{0947}"), "Segoe UI");
+            let _ = DeleteDC(dc);
+        }
+    }
+
     #[test]
     #[ignore = "uses four disposable offscreen windows on a Windows desktop"]
     fn swipe_preview_probe() {
@@ -713,7 +779,8 @@ mod tests {
                 Background::Solid,
                 Background::Frosted,
             ] {
-                let mut probe = Panel::new(POINT::default(), &Default::default(), mode).unwrap();
+                let mut probe =
+                    Panel::new(POINT::default(), &Default::default(), mode, "Geist").unwrap();
                 SetWindowPos(
                     probe.hwnd,
                     None,
@@ -748,8 +815,13 @@ mod tests {
                 }
                 assert_eq!(GetForegroundWindow(), before);
             }
-            let mut panel =
-                Panel::new(POINT::default(), &Default::default(), Background::Frosted).unwrap();
+            let mut panel = Panel::new(
+                POINT::default(),
+                &Default::default(),
+                Background::Frosted,
+                "Geist",
+            )
+            .unwrap();
             SetWindowPos(
                 panel.hwnd,
                 None,
@@ -883,8 +955,13 @@ mod tests {
             drop(panel);
             assert!(!IsWindow(popup).as_bool());
             for (steps, expected) in [(vec![-2], 3), (vec![-2, 1], 2)] {
-                let mut preview =
-                    Panel::new(POINT::default(), &Default::default(), Background::None).unwrap();
+                let mut preview = Panel::new(
+                    POINT::default(),
+                    &Default::default(),
+                    Background::None,
+                    "Geist",
+                )
+                .unwrap();
                 SetWindowPos(
                     preview.hwnd,
                     None,

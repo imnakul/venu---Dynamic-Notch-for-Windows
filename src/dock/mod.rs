@@ -4,6 +4,7 @@ mod center;
 mod floor;
 mod genie;
 mod gpu;
+pub(crate) use gpu::new_d3d;
 mod menu;
 mod order;
 mod pins;
@@ -32,7 +33,7 @@ use crate::{
 };
 use apps::{Item, Worker};
 use parking_lot::RwLock;
-pub(crate) use render::Layer as SwitchPlate;
+pub(crate) use render::{sheen, Layer as SwitchPlate};
 use render::{Layer, Layout};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, time::Instant};
@@ -48,6 +49,46 @@ use windows::{
         },
     },
 };
+
+/// The Dock's own settings, with the accent and font it takes from the notch.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Styled {
+    dock: Config,
+    look: crate::design::Look,
+}
+impl Styled {
+    fn matches(&self, cfg: &AppConfig) -> bool {
+        self.dock == cfg.dock && self.look.matches(&cfg.notch)
+    }
+}
+impl From<&AppConfig> for Styled {
+    fn from(cfg: &AppConfig) -> Self {
+        Self {
+            dock: cfg.dock.clone(),
+            look: (&cfg.notch).into(),
+        }
+    }
+}
+#[cfg(test)]
+impl From<Config> for Styled {
+    fn from(dock: Config) -> Self {
+        Self {
+            dock,
+            look: Default::default(),
+        }
+    }
+}
+impl std::ops::Deref for Styled {
+    type Target = Config;
+    fn deref(&self) -> &Config {
+        &self.dock
+    }
+}
+impl std::ops::DerefMut for Styled {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.dock
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GenieMode {
@@ -336,15 +377,18 @@ impl Manager {
         }
         let dock = self.dock.as_mut()?;
         let index = cfg.notch.monitor_index;
-        if dock.cfg != cfg.dock || dock.index != index {
+        if !dock.cfg.matches(&cfg) || dock.index != index {
             dock.dirty = true;
-            if dock.cfg.roundness != cfg.dock.roundness || dock.cfg.opacity != cfg.dock.opacity {
+            if dock.cfg.roundness != cfg.dock.roundness
+                || dock.cfg.opacity != cfg.dock.opacity
+                || !dock.cfg.look.matches(&cfg.notch)
+            {
                 dock.tray = None;
             }
             if dock.cfg.genie != cfg.dock.genie {
                 dock.genie = Default::default();
             }
-            dock.cfg = cfg.dock.clone();
+            dock.cfg = Styled::from(&*cfg);
             dock.index = index;
             dock.refresh = None;
             dock.press = None;
@@ -392,7 +436,7 @@ struct Dock {
     /// moment they go instead of at its next regular check.
     closing: Vec<(isize, Instant)>,
     stale: bool,
-    cfg: Config,
+    cfg: Styled,
     index: usize,
     area: RECT,
     scale: f32,
@@ -467,7 +511,7 @@ impl Dock {
             waiting: false,
             closing: Vec::new(),
             stale: false,
-            cfg: Config::default(),
+            cfg: Styled::default(),
             index: 0,
             area: Default::default(),
             scale: 1.,

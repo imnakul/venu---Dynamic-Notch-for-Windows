@@ -26,6 +26,39 @@ static BUNDLED_FONTS: [(&[u8], &str); 4] = [
     ),
 ];
 
+/// Heavier Geist, for text drawn without DirectWrite: neither egui nor GDI
+/// can take a weight from the variable file.
+pub static GEIST_SEMIBOLD: &[u8] = include_bytes!("../fonts/Geist-SemiBold.ttf");
+
+/// The name to give GDI for `family`. A font that ships inside Venu is made
+/// available to this process first, once.
+pub fn gdi_family(family: &str) -> &str {
+    use std::sync::Once;
+    use windows::Win32::Graphics::Gdi::AddFontMemResourceEx;
+    static LOADED: Once = Once::new();
+    if !is_bundled_family(family) {
+        return family;
+    }
+    LOADED.call_once(|| {
+        for data in bundled_fonts()
+            .iter()
+            .map(|(data, _)| *data)
+            .chain([GEIST_SEMIBOLD])
+        {
+            let count = 0u32;
+            // Private to this process, and gone with it.
+            unsafe {
+                let _ = AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, None, &count);
+            }
+        }
+    });
+    if family.trim().eq_ignore_ascii_case(GEIST) {
+        "Geist SemiBold"
+    } else {
+        family
+    }
+}
+
 pub fn bundled_fonts() -> &'static [(&'static [u8], &'static str)] {
     &BUNDLED_FONTS
 }

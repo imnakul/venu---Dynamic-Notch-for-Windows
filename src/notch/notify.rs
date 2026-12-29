@@ -118,7 +118,7 @@ fn current_time_formatted() -> (u64, String) {
             st.wHour
         };
         let ampm = if st.wHour >= 12 { "PM" } else { "AM" };
-        format!("{:02}:{:02} {}", hour, st.wMinute, ampm)
+        format!("{}:{:02} {}", hour, st.wMinute, ampm)
     };
 
     (epoch, local)

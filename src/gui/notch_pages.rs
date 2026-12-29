@@ -11,8 +11,9 @@ impl SettingsApp {
             *changed = true;
         }
 
-        ui.add_space(8.0);
-        Self::row_inline(ui, "Default collapsed face", |ui| {
+        let help =
+            "When you move your cursor away and the notch collapses, it returns to this face.";
+        Self::row_select(ui, "Default collapsed face", Some(help), |ui| {
             let current = cfg.notch.default_collapsed;
             controls::combo("default_collapsed_face")
                 .selected_text(current.label())
@@ -26,24 +27,15 @@ impl SettingsApp {
                     }
                 });
         });
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(
-                "When you move your cursor away and the notch collapses, it returns to this face.",
-            )
-            .font(theme::help_font())
-            .color(theme::text_secondary()),
-        );
     }
 
     pub(super) fn sec_notch_size(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         Self::section_title(ui, "Size");
 
         let n = &mut cfg.notch;
-        let collapsed = "The resting pill. Padding is the room round what it shows: V \
-                         above and below, H to the sides. The pill grows taller if \
-                         its content needs it.";
-        Self::row_stacked(ui, "Collapsed", Some(collapsed), |ui| {
+        let collapsed = "The resting pill. Padding is the room around what it shows. The \
+                         pill grows taller if its content needs it.";
+        Self::row_group(ui, "Collapsed", Some(collapsed), |ui| {
             *changed |= Self::slider_line(
                 ui,
                 "Width",
@@ -56,19 +48,19 @@ impl SettingsApp {
             );
             *changed |= Self::slider_line(
                 ui,
-                "Padding (V)",
+                "Vertical padding",
                 controls::Slider::new(&mut n.pill_padding_y, 0..=NotchConfig::MAX_PILL_PADDING)
                     .suffix(" px"),
             );
             *changed |= Self::slider_line(
                 ui,
-                "Padding (H)",
+                "Side padding",
                 controls::Slider::new(&mut n.pill_padding_x, 0..=NotchConfig::MAX_PILL_PADDING_X)
                     .suffix(" px"),
             );
         });
 
-        Self::row_stacked(ui, "Expanded", Some("The panel it opens into."), |ui| {
+        Self::row_group(ui, "Expanded", Some("The panel it opens into."), |ui| {
             *changed |= Self::slider_line(
                 ui,
                 "Width",
@@ -135,19 +127,20 @@ impl SettingsApp {
         // New View keeps the float gap in Appearance › Shape, beside the
         // shoulder curve it switches off, so only Sideways stays here.
         if cfg.settings_window.view != SettingsView::Old {
-            Self::row_stacked(
+            Self::row_slider(
                 ui,
-                "Offset",
+                "Sideways offset",
                 Some(
-                    "Moves the notch sideways from where Align puts it. To lower it, turn on \
-                     Float below the top edge in Appearance › Shape.",
+                    "Moves the notch from where Align puts it. To lower it, turn on Float \
+                     below the top edge in Appearance › Shape.",
                 ),
                 |ui| {
-                    *changed |= Self::slider_line(
-                        ui,
-                        "Sideways",
-                        controls::Slider::new(&mut cfg.notch.offset_x, -2000..=2000).suffix(" px"),
-                    );
+                    *changed |= ui
+                        .add(
+                            controls::Slider::new(&mut cfg.notch.offset_x, -2000..=2000)
+                                .suffix(" px"),
+                        )
+                        .changed();
                 },
             );
             return;
@@ -182,7 +175,7 @@ impl SettingsApp {
     pub(super) fn sec_notch_surface(ui: &mut egui::Ui, cfg: &mut AppConfig, changed: &mut bool) {
         if cfg.settings_window.view != SettingsView::Old {
             ui.label(RichText::new("Material").font(theme::semibold(16.)));
-            ui.add_space(5.);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.;
                 let width = (ui.available_width() - 50.) / 6.;
@@ -201,7 +194,7 @@ impl SettingsApp {
                     let focus = selected || response.hovered() || response.has_focus();
                     ui.painter().rect(
                         r,
-                        9.,
+                        10.,
                         if selected {
                             theme::accent_wash()
                         } else {
@@ -249,7 +242,7 @@ impl SettingsApp {
                     }
                 }
             });
-            ui.add_space(14.);
+            ui.add_space(12.0);
             ui.label(RichText::new("Fine-tune").font(theme::semibold(16.)));
         } else {
             Self::row_select(
@@ -388,7 +381,7 @@ impl SettingsApp {
                 notch_preview::Mode::Pill,
                 notch_preview::Content::Layout,
             );
-            ui.add_space(18.0);
+            ui.add_space(16.0);
         }
         Self::section_title(ui, "Split pill");
         let split = &mut cfg.notch.split;
@@ -419,7 +412,7 @@ impl SettingsApp {
                     "Hovering a side opens onto that slide",
                 )
                 .changed();
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // Opening onto a side needs its slide in the carousel; say so.
             let missing: Vec<SlideKind> = [split.left, split.right]
@@ -486,7 +479,7 @@ impl SettingsApp {
             );
 
             if pods.calendar {
-                Self::row_stacked(
+                Self::row_slider(
                     ui,
                     "Meeting lead time",
                     Some("How early an upcoming event gets its pod."),
@@ -547,7 +540,7 @@ impl SettingsApp {
                 cfg.notch.accent,
                 &cfg.notch.shape,
             );
-            ui.add_space(18.0);
+            ui.add_space(16.0);
         }
         // No caption: Old View's section is already called "Border effects",
         // and in the newer views a small caption clashed with the bold
@@ -613,7 +606,7 @@ impl SettingsApp {
         }
 
         if fx.effect != BorderEffect::Off && !fx.continuous {
-            Self::row_stacked(
+            Self::row_slider(
                 ui,
                 "Play every",
                 Some("Seconds from the end of one run to the start of the next."),
@@ -642,7 +635,7 @@ impl SettingsApp {
             } else {
                 ("Duration", "How long one run lasts.")
             };
-            Self::row_stacked(ui, label, Some(help), |ui| {
+            Self::row_slider(ui, label, Some(help), |ui| {
                 if ui
                     .add(
                         controls::Slider::new(&mut fx.duration_secs, 0.8..=8.0)

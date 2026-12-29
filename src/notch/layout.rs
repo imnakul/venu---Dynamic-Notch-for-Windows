@@ -455,6 +455,13 @@ pub fn shelf_layout(body: Rect, pinned: usize, recent: usize) -> ShelfLayout {
     let step = step.min(SHELF_TILE_W + SHELF_GAP * 3.0);
     let row_h = SHELF_TILE_H + SHELF_GAP;
     let rows_fit = (((body.height() - SHELF_HEADER + SHELF_GAP) / row_h).floor() as usize).max(1);
+    // One section has room to let its heading breathe; two need every pixel.
+    let header = if pinned > 0 && recent > 0 {
+        SHELF_HEADER
+    } else {
+        let spare = body.height() - SHELF_HEADER - (rows_fit as f32 * row_h - SHELF_GAP);
+        SHELF_HEADER + spare.clamp(0.0, 6.0)
+    };
 
     let mut sections: Vec<(ShelfRow, usize, usize)> = Vec::new();
     match (pinned > 0, recent > 0) {
@@ -470,11 +477,11 @@ pub fn shelf_layout(body: Rect, pinned: usize, recent: usize) -> ShelfLayout {
 
     let mut y = body.top;
     for (row, count, rows) in sections {
-        if y + SHELF_HEADER + SHELF_TILE_H > body.bottom + 0.5 {
+        if y + header + SHELF_TILE_H > body.bottom + 0.5 {
             break;
         }
         layout.headings.push((row, body.left, y));
-        y += SHELF_HEADER;
+        y += header;
         let mut rows_used = 0;
         let capacity = per_row * rows;
         for index in 0..count.min(capacity) {
@@ -527,13 +534,14 @@ pub fn clipboard_rows(body: Rect, count: usize) -> Vec<Rect> {
         .collect()
 }
 
-/// The Clear button in the clipboard heading.
+/// "Clear all" in the clipboard heading, in the same place as on the
+/// Notifications page.
 pub fn clipboard_clear_button(body: Rect) -> Rect {
     Rect::new(
-        body.right - 52.0,
-        body.top - 2.0,
-        body.right,
-        body.top + 16.0,
+        body.right - 54.0,
+        body.top - 4.0,
+        body.right + 10.0,
+        body.top + 18.0,
     )
 }
 

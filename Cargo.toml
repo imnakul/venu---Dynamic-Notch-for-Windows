@@ -1,6 +1,6 @@
 [package]
 name = "venu"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 description = "A sleek, hardware-accelerated Dynamic Notch for Windows with live background blur, media controls, multi-glass finishes, and desktop notifications."
 license = "MIT"
@@ -104,9 +104,20 @@ features = [
 # Start Menu and the installer can all see what they are looking at.
 winresource = "0.1"
 
+[dev-dependencies]
+# Already part of eframe; tests/hidden_window.rs runs a window off the main
+# thread, which only winit's own option allows.
+winit = { version = "0.30", default-features = false }
+
 # epaint 0.29.1 with one change: light mode bakes the font atlas with
 # `alpha = coverage` instead of the dark-mode 0.55 curve, which made dark
 # text on light look smudged. egui 0.32 ships the same fix (emilk/egui#7290);
 # drop this patch when egui is upgraded. Changes are marked `VENU PATCH`.
+#
+# eframe 0.29.1 with one change: its event loop waits instead of polling when
+# the window due for a repaint is hidden, which kept a whole core busy after
+# Settings closed to the tray. The change is in `src/native/run.rs`, marked the
+# same way. Check whether upstream still needs it when egui is upgraded.
 [patch.crates-io]
+eframe = { path = "vendor/eframe" }
 epaint = { path = "vendor/epaint" }

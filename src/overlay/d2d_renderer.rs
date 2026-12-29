@@ -29,6 +29,33 @@ pub enum Edge {
     Right,
 }
 
+impl Edge {
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
+/// A saved colour as the strips have always handed it to Direct2D.
+pub(super) fn premultiplied(c: [f32; 4]) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c[0] * c[3],
+        g: c[1] * c[3],
+        b: c[2] * c[3],
+        a: c[3],
+    }
+}
+
+/// Where the text starts on an unscrolled strip.
+pub(super) fn text_origin(width: u32, height: u32, font_size: f32, edge: Edge) -> (f32, f32) {
+    let across = if edge.is_vertical() { width } else { height };
+    let centered = ((across as f32 - font_size) / 2.0).max(0.0);
+    if edge.is_vertical() {
+        (centered, 0.0)
+    } else {
+        (0.0, centered)
+    }
+}
+
 /// Text shaping depends on content and layout, never on scroll position.
 struct CachedText {
     text: String,
@@ -46,6 +73,8 @@ pub struct D2DRenderer {
     dwrite_factory: IDWriteFactory,
     font_collection: Option<IDWriteFontCollection>,
     dc_target: Option<ID2D1DCRenderTarget>,
+    /// Belongs to `dc_target`; recoloured rather than made again.
+    brush: Option<ID2D1SolidColorBrush>,
     mem_dc: HDC,
     hbitmap: HBITMAP,
     old_hbitmap: HBITMAP,
@@ -74,6 +103,7 @@ impl D2DRenderer {
             dwrite_factory,
             font_collection,
             dc_target: None,
+            brush: None,
             mem_dc: HDC::default(),
             hbitmap: HBITMAP::default(),
             old_hbitmap: HBITMAP::default(),
@@ -154,6 +184,7 @@ impl D2DRenderer {
 
     fn cleanup_buffer(&mut self) {
         unsafe {
+            self.brush = None;
             self.dc_target = None;
             if !self.mem_dc.is_invalid() {
                 if !self.old_hbitmap.is_invalid() {
@@ -173,7 +204,8 @@ impl D2DRenderer {
         }
     }
 
-    fn text_layout(
+    /// The repeated text, and the width of one phrase of it.
+    pub(super) fn text_layout(
         &mut self,
         width: u32,
         height: u32,
@@ -232,7 +264,7 @@ impl D2DRenderer {
             let spacing_str = " ".repeat(config.phrase_spacing as usize);
             let single_phrase_with_spacing = format!("{}{}", config.text, spacing_str);
 
-            let is_vertical = matches!(edge, Edge::Left | Edge::Right);
+            let is_vertical = edge.is_vertical();
             let screen_extent = if is_vertical {
                 height as f32
             } else {
@@ -312,8 +344,6 @@ impl D2DRenderer {
 
         self.ensure_buffer(width, height)?;
         let (text_layout, single_width) = self.text_layout(width, height, config, edge)?;
-        let is_vertical = matches!(edge, Edge::Left | Edge::Right);
-
         let dc_target = match self.dc_target.as_ref() {
             Some(target) => target,
             None => return Ok(None),
@@ -322,60 +352,33 @@ impl D2DRenderer {
         unsafe {
             dc_target.BeginDraw();
 
-            // Background color (premultiplied alpha)
-            let bg = config.colors.bg_color;
-            let bg_color = D2D1_COLOR_F {
-                r: bg[0] * bg[3],
-                g: bg[1] * bg[3],
-                b: bg[2] * bg[3],
-                a: bg[3],
+            dc_target.Clear(Some(&premultiplied(config.colors.bg_color)));
+
+            let color = premultiplied(config.colors.text_color);
+            let brush = match &self.brush {
+                Some(brush) => {
+                    brush.SetColor(&color);
+                    brush
+                }
+                None => {
+                    let made = dc_target.CreateSolidColorBrush(&color, None)?;
+                    self.brush.insert(made)
+                }
             };
-            dc_target.Clear(Some(&bg_color));
 
-            // Text Brush (premultiplied alpha)
-            let fg = config.colors.text_color;
-            let fg_color = D2D1_COLOR_F {
-                r: fg[0] * fg[3],
-                g: fg[1] * fg[3],
-                b: fg[2] * fg[3],
-                a: fg[3],
-            };
-            let text_brush: ID2D1SolidColorBrush =
-                dc_target.CreateSolidColorBrush(&fg_color, None)?;
-
-            let current_scroll = offset % single_width;
-
-            if is_vertical {
-                let y_start = -current_scroll;
-                let x_center = (width as f32 - config.font.size) / 2.0;
-
-                let point = D2D_POINT_2F {
-                    x: x_center.max(0.0),
-                    y: y_start,
-                };
-
-                dc_target.DrawTextLayout(
-                    point,
-                    &text_layout,
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                );
+            let scrolled = offset % single_width;
+            let (x, y) = text_origin(width, height, config.font.size, edge);
+            let point = if edge.is_vertical() {
+                D2D_POINT_2F { x, y: y - scrolled }
             } else {
-                let x_start = -current_scroll;
-                let y_center = (height as f32 - config.font.size) / 2.0;
-
-                let point = D2D_POINT_2F {
-                    x: x_start,
-                    y: y_center.max(0.0),
-                };
-
-                dc_target.DrawTextLayout(
-                    point,
-                    &text_layout,
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                );
-            }
+                D2D_POINT_2F { x: x - scrolled, y }
+            };
+            dc_target.DrawTextLayout(
+                point,
+                &text_layout,
+                &*brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
 
             dc_target.EndDraw(None, None)?;
         }
