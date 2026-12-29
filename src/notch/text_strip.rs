@@ -164,13 +164,13 @@ impl TextStrip {
             return Err(E_BOUNDS.into());
         }
         let (text, mask) = painter.moving_pictures(&look.text, (x, y), size)?;
-        let scroll = Scroll {
+        let mut scroll = Scroll {
             from: offset.rem_euclid(look.text.period),
             since: Instant::now(),
             speed: look.velocity,
             period: look.text.period,
         };
-        self.place(&text, &mask, &scroll)?;
+        self.place(&text, &mask, &mut scroll)?;
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -201,7 +201,7 @@ impl TextStrip {
     /// Give the compositor the text and its movement. The fade at the ends is
     /// made of thin upright slices, each showing the same text a little
     /// fainter, because the compositor can fade a slice but not a gradient.
-    fn place(&self, text: &Picture, mask: &Picture, scroll: &Scroll) -> Result<()> {
+    fn place(&self, text: &Picture, mask: &Picture, scroll: &mut Scroll) -> Result<()> {
         let device = &self.compositor.device;
         let surface = self
             .compositor
@@ -263,6 +263,9 @@ impl TextStrip {
                 root.AddVisual(&slice, true, None::<&IDCompositionVisual>)?;
             }
             self.target.SetRoot(&root)?;
+            // The movement starts here, not before the upload above, which can
+            // take long enough on a busy computer to put the clock out of step.
+            scroll.since = Instant::now();
             device.Commit()
         }
     }

@@ -2280,6 +2280,7 @@ impl NotchWindow {
             if strip.look() == Some(&look) {
                 // Both are on screen, in step, until Windows is sure to be
                 // showing the strip. Then the notch stops drawing its own.
+                self.state.marquee_offset = strip.offset();
                 if strip.shown_for() >= STRIP_OVERLAP {
                     self.state.marquee_held = true;
                 }
@@ -2651,6 +2652,8 @@ mod tests {
                 band.width() as i32 + 40,
                 band.height() as i32 + 30,
             );
+            // Saving held the notch up; let text drawn here catch up first.
+            run(&mut notch, &mut cfg, 0.1);
 
             // Brightness of the text, column by column and slightly blurred so
             // a shift by part of a pixel still lines up.
